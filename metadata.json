@@ -1,0 +1,6 @@
+{
+  "name": "استوديو الذكاء الاصطناعي الشامل",
+  "description": "منصة ذكاء اصطناعي عربية متكاملة لتلخيص النصوص، صناعة المحتوى، الترجمة والتدقيق اللغوي، والمساعدة البرمجية والمعرفية عبر Gemini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
