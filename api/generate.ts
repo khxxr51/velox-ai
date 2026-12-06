@@ -7,11 +7,11 @@ export default async function handler(req: any, res: any) {
   try {
     const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
-    const { prompt, contents, text, input, message, query, model, systemInstruction } = body;
+    const { prompt, contents, text, input, message, query, systemInstruction } = body;
     const finalContents = contents || prompt || text || input || message || query || (typeof body === 'string' ? body : '');
 
     const response = await ai.models.generateContent({
-      model: model || 'gemini-2.5-flash',
+      model: 'gemini-3.5-flash-lite',
       contents: finalContents,
       config: systemInstruction ? { systemInstruction } : undefined,
     });
