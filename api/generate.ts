@@ -15,7 +15,16 @@ export default async function handler(req: any, res: any) {
       contents: finalContents,
       config: systemInstruction ? { systemInstruction } : undefined,
     });
-    return res.status(200).json({ text: response.text });
+
+    const outputText = response.text || '';
+    return res.status(200).json({
+      text: outputText,
+      result: outputText,
+      output: outputText,
+      response: outputText,
+      content: outputText,
+      data: outputText,
+    });
   } catch (error: any) {
     return res.status(500).json({ error: error.message || 'Server error' });
   }
