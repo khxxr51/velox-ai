@@ -10,22 +10,28 @@ export default async function handler(req: any, res: any) {
     const { prompt, contents, text, input, message, query, systemInstruction } = body;
     const finalContents = contents || prompt || text || input || message || query || (typeof body === 'string' ? body : '');
 
-    const response = await ai.models.generateContent({
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+
+    const responseStream = await ai.models.generateContentStream({
       model: 'gemini-3.5-flash-lite',
       contents: finalContents,
       config: systemInstruction ? { systemInstruction } : undefined,
     });
 
-    const outputText = response.text || '';
-    return res.status(200).json({
-      text: outputText,
-      result: outputText,
-      output: outputText,
-      response: outputText,
-      content: outputText,
-      data: outputText,
-    });
+    for await (const chunk of responseStream) {
+      if (chunk.text) {
+        res.write(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
+      }
+    }
+    res.write('data: [DONE]\n\n');
+    return res.end();
   } catch (error: any) {
-    return res.status(500).json({ error: error.message || 'Server error' });
+    if (!res.headersSent) {
+      return res.status(500).json({ error: error.message || 'Server error' });
+    }
+    res.write(`data: ${JSON.stringify({ error: error.message || 'Stream error' })}\n\n`);
+    return res.end();
   }
 }
