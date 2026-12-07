@@ -409,4 +409,22 @@ export function App() {
               />
               {loading ? (
                 <button onClick={stopGeneration} className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-medium">⏹ إيقاف</button>
-              ) : (
+            ) : (
+             <button
+               onClick={() => sendMessage()}
+               disabled={!input.trim() && !attachment}
+               className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-sm font-medium"
+             >
+               {imageMode ? 'رسم' : 'إرسال'}
+             </button>
+           )}
+         </div>
+       </div>
+     </div>
+   </main>
+ </div>
+  );
+}
+
+export default App;
+       
