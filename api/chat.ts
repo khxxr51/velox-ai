@@ -1,0 +1,168 @@
+import { GoogleGenAI } from '@google/genai';
+
+const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash-lite';
+
+const MAX_BODY_BYTES = 25 * 1024 * 1024;
+const MAX_MESSAGES = 20;
+const MAX_MESSAGE_CHARS = 20000;
+const MAX_ATTACHMENT_CHARS = 21 * 1024 * 1024;
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX_REQUESTS = 20;
+
+interface ChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+interface ChatAttachment {
+  mimeType: string;
+  data: string;
+  name?: string;
+}
+
+type HandlerRequest = {
+  method?: string;
+  body?: { messages?: unknown; attachment?: unknown; settings?: { tone?: unknown; customInstructions?: unknown } } | string;
+  headers?: Record<string, unknown>;
+  ip?: string;
+  socket?: { remoteAddress?: string };
+};
+
+type HandlerResponse = {
+  status: (code: number) => HandlerResponse;
+  json: (body: unknown) => unknown;
+  setHeader?: (name: string, value: string) => unknown;
+};
+
+const hits = new Map<string, number[]>();
+
+function isRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const recent = (hits.get(ip) || []).filter((t) => now - t < RATE_WINDOW_MS);
+  if (recent.length >= RATE_MAX_REQUESTS) {
+    hits.set(ip, recent);
+    return true;
+  }
+  recent.push(now);
+  hits.set(ip, recent);
+  if (hits.size > 5000) {
+    for (const [key, stamps] of hits) {
+      if (!stamps.some((t) => now - t < RATE_WINDOW_MS)) hits.delete(key);
+    }
+  }
+  return false;
+}
+
+function cleanText(value: string): string {
+  return value
+    .replace(/\u0000/g, '')
+    .replace(/<\s*(script|style|iframe|object|embed)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+    .trim();
+}
+
+function normalizeMessages(raw: unknown): ChatMessage[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_MESSAGES) return null;
+  const messages: ChatMessage[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') return null;
+    const { role, content } = item as { role?: unknown; content?: unknown };
+    if ((role !== 'user' && role !== 'assistant') || typeof content !== 'string') return null;
+    const text = cleanText(content).slice(0, MAX_MESSAGE_CHARS);
+    if (!text) return null;
+    messages.push({ role, content: text });
+  }
+  return messages;
+}
+
+function normalizeAttachment(raw: unknown): ChatAttachment | null | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object') return null;
+  const { mimeType, data } = raw as { mimeType?: unknown; data?: unknown; name?: unknown };
+  if (typeof mimeType !== 'string' || typeof data !== 'string') return null;
+  if (!/^(image\/(png|jpe?g|gif|webp|heic|heif)|application\/pdf)$/i.test(mimeType)) return null;
+  if (!/^[a-zA-Z0-9+/=]+$/.test(data) || data.length > MAX_ATTACHMENT_CHARS) return null;
+  const name = typeof (raw as { name?: unknown }).name === 'string' ? cleanText(String((raw as { name?: unknown }).name)).slice(0, 120) : undefined;
+  return { mimeType, data, name };
+}
+
+function mapError(error: unknown): { status: number; message: string } {
+  const raw = error instanceof Error ? error.message : String(error);
+  console.error('[api/chat] upstream error:', raw);
+  if (raw.includes('API_KEY_INVALID') || raw.includes('PERMISSION_DENIED') || raw.includes('403') || raw.includes('401')) {
+    return { status: 403, message: 'تعذّر التحقق من مفتاح الخادم. راجع إعدادات المفتاح.' };
+  }
+  if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
+    return { status: 429, message: 'تم تجاوز حد الطلبات حالياً. انتظر قليلاً ثم أعد المحاولة.' };
+  }
+  if (raw.includes('NOT_FOUND') || raw.includes('404')) {
+    return { status: 502, message: 'تعذّر الوصول إلى النموذج المحدد على الخادم.' };
+  }
+  return { status: 500, message: 'حدث خطأ أثناء معالجة الطلب على الخادم.' };
+}
+
+export default async function handler(req: HandlerRequest, res: HandlerResponse) {
+  if (req.method !== 'POST') {
+    res.setHeader?.('Allow', 'POST');
+    return res.status(405).json({ error: 'طريقة الطلب غير مدعومة.' });
+  }
+
+  const contentLength = Number(req.headers?.['content-length'] || 0);
+  if (contentLength > MAX_BODY_BYTES) {
+    return res.status(413).json({ error: 'حجم البيانات كبير جداً. الحد الأقصى 25 ميجابايت.' });
+  }
+
+  const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+  if (isRateLimited(ip)) {
+    return res.status(429).json({ error: 'طلبات كثيرة جداً. انتظر دقيقة ثم أعد المحاولة.' });
+  }
+
+  const body = typeof req.body === 'object' && req.body !== null ? req.body : {};
+  const messages = normalizeMessages(body.messages);
+  if (!messages) {
+    return res.status(400).json({ error: 'بيانات الرسائل غير صالحة (الحد الأقصى 20 رسالة و20,000 حرف لكل رسالة).' });
+  }
+
+  const attachment = normalizeAttachment(body.attachment);
+  if (attachment === null) {
+    return res.status(400).json({ error: 'المرفق غير صالح أو يتجاوز الحد المسموح.' });
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.status(500).json({ error: 'مفتاح Gemini API غير مهيأ على الخادم.' });
+  }
+
+  const tone = typeof body.settings?.tone === 'string' ? cleanText(body.settings.tone).slice(0, 80) : 'متوازن وودود';
+  const custom = typeof body.settings?.customInstructions === 'string' ? cleanText(body.settings.customInstructions).slice(0, 2000) : '';
+  const systemInstruction = `أنت Velox AI، مساعد ذكي عربي. أسلوبك: ${tone}.${custom ? ` ${custom}` : ''} أجب دائماً باللغة العربية. نسّق ردودك باستخدام Markdown عند الحاجة، وضع الأكواد داخل كتل محددة باللغة.`;
+
+  type Part = { text: string } | { inlineData: { mimeType: string; data: string } };
+  const contents: Array<{ role: 'user' | 'model'; parts: Part[] }> = messages.map((m) => ({
+    role: m.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: m.content }],
+  }));
+
+  if (attachment) {
+    const lastUser = [...contents].reverse().find((c) => c.role === 'user');
+    if (lastUser) {
+      lastUser.parts.push({ inlineData: { mimeType: attachment.mimeType, data: attachment.data } });
+    }
+  }
+
+  try {
+    const ai = new GoogleGenAI({ apiKey });
+    const result = await ai.models.generateContent({
+      model: MODEL,
+      contents,
+      config: { systemInstruction },
+    });
+    const text = typeof result.text === 'string' ? result.text : '';
+    if (!text.trim()) {
+      return res.status(502).json({ error: 'لم يصل رد من النموذج. أعد المحاولة.' });
+    }
+    return res.status(200).json({ text });
+  } catch (error) {
+    const mapped = mapError(error);
+    return res.status(mapped.status).json({ error: mapped.message });
+  }
+}

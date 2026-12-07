@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { UserAccount, UserSettings } from '../types';
+import { UserAccount, UserSettings } from './types';
 
 interface SettingsModalProps {
   isOpen: boolean;

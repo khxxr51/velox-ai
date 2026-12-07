@@ -6,6 +6,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import type { ToolId } from "./src/types/studio.ts";
+import chatHandler from "./api/chat.ts";
 
 dotenv.config();
 
@@ -146,10 +147,14 @@ function mapGeminiError(error: unknown): { status: number; message: string } {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: "1mb" }));
+  app.use(express.json({ limit: "25mb" }));
 
   app.get("/api/health", (_req: Request, res: Response) => {
     res.json({ ok: true, model: MODEL_NAME });
+  });
+
+  app.all("/api/chat", (req: Request, res: Response) => {
+    void chatHandler(req, res);
   });
 
   app.post("/api/generate", async (req: Request, res: Response) => {
