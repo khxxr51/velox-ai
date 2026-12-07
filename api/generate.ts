@@ -8,7 +8,7 @@ const IMAGE_FETCH_HEADERS = {
 };
 
 async function fetchImageAsBase64(prompt: string, seed: number): Promise<string | null> {
-  const url = `${POLLINATIONS_PROMPT_URL}/${encodeURIComponent(prompt)}?width=1024&height=1024&nologo=true&seed=${seed}`;
+  const url = `${POLLINATIONS_PROMPT_URL}/${encodeURIComponent(prompt)}?width=512&height=512&nologo=true&seed=${seed}`;
   const response = await fetch(url, { headers: IMAGE_FETCH_HEADERS });
   const contentType = response.headers.get('content-type') || '';
 
