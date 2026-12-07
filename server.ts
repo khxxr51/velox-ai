@@ -7,6 +7,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import type { ToolId } from "./src/types/studio.ts";
 import chatHandler from "./api/chat.ts";
+import hordeHandler from "./api/horde.ts";
 
 dotenv.config();
 
@@ -155,6 +156,10 @@ async function startServer() {
 
   app.all("/api/chat", (req: Request, res: Response) => {
     void chatHandler(req, res);
+  });
+
+  app.all("/api/horde", (req: Request, res: Response) => {
+    void hordeHandler(req, res);
   });
 
   app.post("/api/generate", async (req: Request, res: Response) => {

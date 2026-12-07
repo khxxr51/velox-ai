@@ -22,7 +22,7 @@ interface ChatAttachment {
 
 type HandlerRequest = {
   method?: string;
-  body?: { messages?: unknown; attachment?: unknown; settings?: { tone?: unknown; customInstructions?: unknown } } | string;
+  body?: { mode?: unknown; text?: unknown; messages?: unknown; attachment?: unknown; settings?: { tone?: unknown; customInstructions?: unknown } } | string;
   headers?: Record<string, unknown>;
   ip?: string;
   socket?: { remoteAddress?: string };
@@ -117,6 +117,34 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   }
 
   const body = typeof req.body === 'object' && req.body !== null ? req.body : {};
+
+  if (body.mode === 'translate') {
+    const source = typeof body.text === 'string' ? cleanText(body.text).slice(0, 4000) : '';
+    if (!source) {
+      return res.status(400).json({ error: 'يرجى إرسال النص المطلوب ترجمته.' });
+    }
+    const translateKey = process.env.GEMINI_API_KEY;
+    if (!translateKey) {
+      return res.status(500).json({ error: 'مفتاح Gemini API غير مهيأ على الخادم.' });
+    }
+    try {
+      const ai = new GoogleGenAI({ apiKey: translateKey });
+      const result = await ai.models.generateContent({
+        model: MODEL,
+        contents: `Translate the following Arabic image request into a concise, vivid English image-generation prompt. Keep concrete visual details: subject, scene, style, colors and lighting. Return ONLY the English prompt without quotes or explanations:\n\n${source}`,
+        config: { systemInstruction: 'You translate image-generation prompts into English. Output only the translated prompt.' },
+      });
+      const text = typeof result.text === 'string' ? result.text.trim().replace(/^["']+|["']+$/g, '') : '';
+      if (!text) {
+        return res.status(502).json({ error: 'تعذّرت ترجمة وصف الصورة.' });
+      }
+      return res.status(200).json({ text });
+    } catch (error) {
+      const mapped = mapError(error);
+      return res.status(mapped.status).json({ error: mapped.message });
+    }
+  }
+
   const messages = normalizeMessages(body.messages);
   if (!messages) {
     return res.status(400).json({ error: 'بيانات الرسائل غير صالحة (الحد الأقصى 20 رسالة و20,000 حرف لكل رسالة).' });

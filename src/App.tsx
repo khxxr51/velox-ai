@@ -53,6 +53,57 @@ function sanitizeText(value: string): string {
     .replace(/javascript:/gi, '');
 }
 
+const IMAGE_REQUEST_RE = /(^|[\s،,.!?؟:؛"'])(صورة|صوره|صمم|أرسم|ارسم)(?=$|[\s،,.!?؟:؛"'])/;
+
+async function generateHordeImage(userPrompt: string, patch: (next: Partial<Message>) => void): Promise<void> {
+  try {
+    let english = '';
+    try {
+      const translateRes = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'translate', text: userPrompt }),
+      });
+      const translateData = await translateRes.json().catch(() => null);
+      if (translateRes.ok && translateData && typeof translateData.text === 'string') english = translateData.text.trim();
+    } catch {}
+
+    const prompt = english || userPrompt;
+    const submitRes = await fetch('/api/horde', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'generate', prompt }),
+    });
+    const submitData = await submitRes.json().catch(() => null);
+    if (!submitRes.ok || !submitData || typeof submitData.id !== 'string') {
+      throw new Error((submitData && typeof submitData.error === 'string' && submitData.error) || `فشل إرسال طلب الرسم (${submitRes.status})`);
+    }
+    const jobId = submitData.id;
+
+    const deadline = Date.now() + 240_000;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      const statusRes = await fetch('/api/horde', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'status', id: jobId }),
+      });
+      const status = await statusRes.json().catch(() => null);
+      if (!statusRes.ok || !status) {
+        throw new Error((status && typeof status.error === 'string' && status.error) || `تعذّر فحص حالة الرسم (${statusRes.status})`);
+      }
+      if (status.done && typeof status.img === 'string' && status.img) {
+        patch({ content: english ? `🖼️ الصورة جاهزة — الوصف: ${english}` : '🖼️ الصورة جاهزة:', image: status.img });
+        return;
+      }
+    }
+    throw new Error('انتهت مهلة الانتظار (4 دقائق). جرّب مرة أخرى.');
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'حاول مرة أخرى';
+    patch({ content: `⚠️ خطأ في توليد الصورة: ${sanitizeText(message)}` });
+  }
+}
+
 function readLoginGuard(): Record<string, LoginGuardEntry> {
   try { return JSON.parse(localStorage.getItem(LOGIN_GUARD_KEY) || '{}'); } catch { return {}; }
 }
@@ -263,6 +314,25 @@ export default function App() {
       updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: historyForAI, updatedAt: Date.now() } : s)) }));
     }
 
+    if (!att && IMAGE_REQUEST_RE.test(question)) {
+      const placeholder: Message = {
+        id: (Date.now() + 1).toString(),
+        role: 'assistant',
+        content: '🎨 جاري رسم الصورة عبر AI Horde (قد يستغرق 30-50 ثانية)...',
+        timestamp: Date.now(),
+      };
+      if (isTempChat) setTempMessages((p) => [...p, placeholder]);
+      else updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: [...s.messages, placeholder], updatedAt: Date.now() } : s)) }));
+
+      const patchMessage = (next: Partial<Message>) => {
+        if (isTempChat) setTempMessages((p) => p.map((m) => (m.id === placeholder.id ? { ...m, ...next } : m)));
+        else updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: s.messages.map((m) => (m.id === placeholder.id ? { ...m, ...next } : m)), updatedAt: Date.now() } : s)) }));
+      };
+
+      void generateHordeImage(question, patchMessage);
+      return placeholder.content;
+    }
+
     setIsLoading(true);
     try {
       const res = await fetch('/api/chat', {
@@ -348,6 +418,25 @@ export default function App() {
     setSpeakingId(message.id);
     const ok = speakText(message.content, { onEnd: () => setSpeakingId(null), onError: () => setSpeakingId(null) });
     if (!ok) setSpeakingId(null);
+  };
+
+  const downloadAssistantImage = async (message: Message) => {
+    if (!message.image) return;
+    try {
+      const res = await fetch(message.image);
+      if (!res.ok) throw new Error('failed');
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const extMatch = /^data:image\/([a-z0-9.+-]+)/i.exec(message.image);
+      const ext = (extMatch?.[1] || 'webp').replace('jpeg', 'jpg');
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = `velox-image-${message.id}.${ext}`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
+    } catch {
+      window.open(message.image, '_blank', 'noopener');
+    }
   };
 
   const commitRename = (id: string) => {
@@ -476,6 +565,11 @@ export default function App() {
                   {m.role === 'assistant' ? <MarkdownRenderer content={m.content} /> : <p>{m.content}</p>}
                   {m.image && (
                     <img src={m.image} alt={m.fileName || 'مرفق'} className="mt-2 rounded-xl max-w-full max-h-72 object-contain border border-white/20" />
+                  )}
+                  {m.role === 'assistant' && m.image && (
+                    <div className="mt-2 flex">
+                      <button onClick={() => downloadAssistantImage(m)} className="text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white">⬇️ تحميل الصورة</button>
+                    </div>
                   )}
                   {m.fileName && (
                     <div className={`mt-2 inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg ${m.role === 'user' ? 'bg-black/20' : 'bg-black/10'}`}>📄 {m.fileName}</div>
