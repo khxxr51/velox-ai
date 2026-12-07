@@ -13,24 +13,35 @@ export default async function handler(req: any, res: any) {
       return res.status(200).json({ ok: true });
     }
 
-    // 1. توليد الصور وتحويلها إلى Base64 لكي تظهر وتتحمل فوراً
+    // 1. توليد الصور عبر Cloudflare Workers AI (نموذج FLUX.1 Schnell المجاني يومياً)
     if (mode === 'image') {
       const lastMsg = messages?.[messages.length - 1]?.content || 'beautiful sunset';
-      const url = new URL('https://pollinations.ai');
-      url.pathname = '/prompt/' + encodeURIComponent(lastMsg);
-      url.searchParams.set('width', '1024');
-      url.searchParams.set('height', '1024');
-      url.searchParams.set('seed', String(Math.floor(Math.random() * 1000000)));
-      url.searchParams.set('nologo', 'true');
+      const accountId = (process.env.CF_ACCOUNT_ID || '').trim();
+      const apiToken = (process.env.CF_API_TOKEN || '').trim();
 
-      const imgRes = await fetch(url.toString());
-      if (!imgRes.ok) throw new Error('تعذر توليد الصورة من الخادم، حاول مرة أخرى');
-      const arrayBuffer = await imgRes.arrayBuffer();
-      const base64 = Buffer.from(arrayBuffer).toString('base64');
-      return res.status(200).json({ image: 'data:image/jpeg;base64,' + base64 });
+      if (!accountId || !apiToken) {
+        throw new Error('مفاتيح Cloudflare غير مضافة في إعدادات Vercel');
+      }
+
+      const cfUrl = `https://cloudflare.com{accountId}/ai/run/@cf/black-forest-labs/flux-1-schnell`;
+      const cfRes = await fetch(cfUrl, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ prompt: lastMsg }),
+      });
+
+      const cfData = await cfRes.json();
+      if (!cfRes.ok || !cfData?.result?.image) {
+        throw new Error(cfData?.errors?.[0]?.message || 'فشل توليد الصورة من Cloudflare');
+      }
+
+      return res.status(200).json({ image: `data:image/jpeg;base64,${cfData.result.image}` });
     }
 
-    // 2. الدردشة النصية السريعة وتحليل الصور والملفات عبر Gemini
+    // 2. الدردشة النصية وتحليل الملفات عبر Gemini مع تبديل تلقائي عند الضغط
     const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
     const finalContents = (messages || []).map((m: any, idx: number) => {
@@ -50,15 +61,28 @@ export default async function handler(req: any, res: any) {
       };
     });
 
+    const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+    let responseStream: any = null;
+    let lastErr: any = null;
+
+    for (const modelName of modelsToTry) {
+      try {
+        responseStream = await ai.models.generateContentStream({
+          model: modelName,
+          contents: finalContents,
+          config: systemInstruction ? { systemInstruction } : undefined,
+        });
+        break;
+      } catch (e: any) {
+        lastErr = e;
+      }
+    }
+
+    if (!responseStream) throw lastErr || new Error('جميع النماذج مشغولة حالياً، حاول بعد قليل');
+
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
-
-    const responseStream = await ai.models.generateContentStream({
-      model: 'gemini-3.5-flash-lite',
-      contents: finalContents,
-      config: systemInstruction ? { systemInstruction } : undefined,
-    });
 
     for await (const chunk of responseStream) {
       if (chunk.text) {
