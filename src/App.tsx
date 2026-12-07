@@ -144,6 +144,21 @@ export default function App() {
     } finally { setIsLoading(false); }
   };
 
+  const downloadImage = async (url: string) => {
+    try {
+      const res = await fetch(url);
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = `velox-image-${Date.now()}.png`;
+      a.click();
+      URL.revokeObjectURL(blobUrl);
+    } catch {
+      window.open(url, '_blank');
+    }
+  };
+
   if (!currentUser) {
     return (
       <div dir="rtl" className="min-h-screen bg-[#131314] text-gray-100 flex items-center justify-center p-4">
@@ -173,10 +188,10 @@ export default function App() {
       <div dir="rtl" className="min-h-screen bg-[#131314] text-gray-100 flex items-center justify-center p-4">
         <div className="bg-[#1e1f20] border border-gray-800 rounded-2xl w-full max-w-sm p-6 text-center space-y-4">
           <h2 className="text-lg font-bold">🔒 أدخل رمز PIN</h2>
-          <input type="password" maxLength={6} value={pinInput} onChange={(e) => setPinInput(e.target.value)} className="w-full text-center px-4 py-2 rounded-xl bg-[#131314] border border-gray-700" />
+                    <input type="password" maxLength={6} value={pinInput} onChange={(e) => setPinInput(e.target.value)} className="w-full text-center px-4 py-2 rounded-xl bg-[#131314] border border-gray-700" />
           <div className="flex gap-2">
             <button onClick={() => pinInput === currentUser.settings.pinCode ? setIsUnlocked(true) : alert('خطأ')} className="flex-1 py-2 rounded-xl bg-emerald-600 text-sm">فتح</button>
-                        <button onClick={() => setActiveUserId(null)} className="px-4 py-2 rounded-xl bg-gray-800 text-xs">خروج</button>
+            <button onClick={() => setActiveUserId(null)} className="px-4 py-2 rounded-xl bg-gray-800 text-xs">خروج</button>
           </div>
         </div>
       </div>
@@ -233,7 +248,7 @@ export default function App() {
                   {m.image && (
                     <div className="mt-3 space-y-2">
                       <img src={m.image} alt="Nano Banana" className="rounded-xl max-w-full border border-gray-700" />
-                      <a href={m.image} download="velox-image.png" target="_blank" rel="noreferrer" className="inline-block text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white">تحميل الصورة ⬇</a>
+                      <button onClick={() => downloadImage(m.image!)} className="inline-block text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer">تحميل الصورة ⬇</button>
                     </div>
                   )}
                 </div>
