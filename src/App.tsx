@@ -21,7 +21,7 @@ interface ChatSession {
 }
 
 function FormattedText({ text }: { text: string }) {
-  const parts = text.split(/(```[\s\S]*?```)/g);
+  const parts = text.split(/(```[\s\(\S\)]*?```)/g);
   return (
     <div className="space-y-2 leading-relaxed">
       {parts.map((part, i) => {
@@ -144,7 +144,6 @@ export function App() {
       setLoading(false);
     }
   };
-
   const sendMessage = async (customText?: string) => {
     const textToSend = (customText ?? input).trim();
     if ((!textToSend && !attachment) || loading) return;
@@ -238,3 +237,176 @@ export function App() {
                 setSessions((prev) => prev.map((s) => {
                   if (s.id !== sessionId) return s;
                   const msgs = [...s.messages];
+                  msgs[msgs.length - 1] = { role: 'assistant', content: assistantReply };
+                  return { ...s, messages: msgs };
+                }));
+              }
+            } catch (e: any) {
+              if (e.message && e.message !== 'Unexpected end of JSON input') throw e;
+            }
+          }
+        }
+      }
+    } catch (err: any) {
+      if (err.name !== 'AbortError') {
+        setSessions((prev) => prev.map((s) => {
+          if (s.id !== sessionId) return s;
+          const msgs = [...s.messages];
+          msgs[msgs.length - 1] = { role: 'assistant', content: '⚠️ ' + err.message };
+          return { ...s, messages: msgs };
+        }));
+      }
+    } finally {
+      setLoading(false);
+      abortRef.current = null;
+    }
+  };
+  if (!savedPass) {
+    return (
+      <div dir="rtl" className="flex h-screen items-center justify-center bg-[#171717] text-gray-100 px-4">
+        <form onSubmit={handleLogin} className="w-full max-w-sm rounded-2xl bg-[#212121] border border-gray-800 p-6 space-y-4 shadow-xl">
+          <div className="text-center space-y-1">
+            <div className="text-3xl">🔒</div>
+            <h2 className="text-xl font-bold">Velox AI محمي</h2>
+            <p className="text-xs text-gray-400">أدخل كلمة المرور السرية لفتح التطبيق</p>
+          </div>
+          <input
+            type="password"
+            value={passInput}
+            onChange={(e) => setPassInput(e.target.value)}
+            placeholder="كلمة المرور..."
+            className="w-full rounded-xl bg-[#2f2f2f] border border-gray-700 px-4 py-2.5 text-sm focus:outline-none focus:border-emerald-500 text-center"
+            autoFocus
+          />
+          {passError && <p className="text-xs text-red-400 text-center">{passError}</p>}
+          <button type="submit" disabled={checkingAuth} className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-medium transition">
+            {checkingAuth ? 'جارٍ التحقق...' : 'دخول'}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <div dir="rtl" className={`flex h-screen ${darkMode ? 'bg-[#212121] text-gray-100' : 'bg-white text-gray-900'}`}>
+      {sidebarOpen && (
+        <aside className={`w-64 flex flex-col border-l ${darkMode ? 'bg-[#171717] border-gray-800' : 'bg-gray-50 border-gray-200'}`}>
+          <div className="p-3">
+            <button onClick={() => { setCurrentId(null); setInput(''); setAttachment(null); setImageMode(false); }} className="w-full px-3 py-2.5 rounded-lg border border-gray-700 hover:bg-gray-800 text-sm font-medium text-right">
+              + محادثة جديدة
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto px-2 space-y-1">
+            {sessions.map((s) => (
+              <div key={s.id} onClick={() => setCurrentId(s.id)} className={`flex items-center justify-between px-3 py-2 rounded-lg text-sm cursor-pointer ${currentId === s.id ? 'bg-gray-800 text-white' : 'hover:bg-gray-800/50 text-gray-300'}`}>
+                <span className="truncate">{s.title}</span>
+                <button onClick={(e) => { e.stopPropagation(); setSessions((prev) => prev.filter((item) => item.id !== s.id)); if (currentId === s.id) setCurrentId(null); }} className="text-xs text-red-400 px-1">✕</button>
+              </div>
+            ))}
+          </div>
+          <div className="p-3 border-t border-gray-800 space-y-2">
+            <button onClick={() => setShowSettings(true)} className="w-full py-2 px-3 rounded-lg text-xs bg-gray-800 hover:bg-gray-700 text-right">
+              ⚙️ شخصية المساعد والإعدادات
+            </button>
+            <button onClick={() => setDarkMode(!darkMode)} className="w-full py-2 px-3 rounded-lg text-xs bg-gray-800 hover:bg-gray-700 text-right">
+              {darkMode ? '☀️ الوضع النهاري' : '🌙 الوضع الليلي'}
+            </button>
+            <button onClick={() => { localStorage.removeItem('velox_pass'); setSavedPass(''); }} className="w-full py-1.5 px-3 rounded-lg text-xs text-red-400 hover:bg-red-500/10 text-right">
+              🔒 قفل التطبيق
+            </button>
+          </div>
+        </aside>
+      )}
+      <main className="flex-1 flex flex-col h-full">
+        <header className="h-14 flex items-center justify-between px-4 border-b border-gray-800">
+          <div className="flex items-center gap-3">
+            <button onClick={() => setSidebarOpen(!sidebarOpen)} className="p-2 rounded-lg hover:bg-gray-800">☰</button>
+            <span className="font-bold text-lg">Velox AI</span>
+          </div>
+        </header>
+
+        {showSettings && (
+          <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
+            <div className="w-full max-w-md rounded-2xl bg-[#212121] border border-gray-700 p-5 space-y-4">
+              <h3 className="text-lg font-bold">⚙️ تخصيص شخصية المساعد</h3>
+              <p className="text-xs text-gray-400">اكتب التعليمات الدائمة التي تريد أن يلتزم بها Velox AI في كل محادثاتك:</p>
+              <textarea rows={4} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} className="w-full rounded-xl bg-[#2f2f2f] border border-gray-700 p-3 text-sm focus:outline-none" />
+              <div className="flex justify-end gap-2">
+                <button onClick={() => setShowSettings(false)} className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium">
+                  حفظ وإغلاق
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="flex-1 overflow-y-auto px-4 py-6">
+          <div className="max-w-3xl mx-auto space-y-6">
+            {messages.length === 0 && (
+              <div className="text-center mt-20 space-y-6">
+                <h1 className="text-3xl font-bold">كيف يمكنني مساعدتك اليوم؟</h1>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-xl mx-auto">
+                  {['لخّص لي نصاً طويلاً في نقاط واضحة', 'اكتب لي برومت احترافي لتوليد صورة سينمائية', 'ساعدني في صياغة رسالة عمل احترافية', 'أعطني أفكار مشاريع إبداعية جديدة'].map((item, i) => (
+                    <button key={i} onClick={() => sendMessage(item)} className="p-3.5 rounded-xl border border-gray-700 hover:bg-gray-800 text-sm text-right">{item}</button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {messages.map((m, idx) => (
+              <div key={idx} className={`flex ${m.role === 'user' ? 'justify-start' : 'justify-end'}`}>
+                <div className={`max-w-[85%] rounded-2xl px-4 py-3 ${m.role === 'user' ? 'bg-[#2f2f2f] text-white whitespace-pre-wrap' : 'border border-gray-800 text-gray-100'}`}>
+                  <div className="text-xs font-semibold mb-1 opacity-60">{m.role === 'user' ? 'أنت' : 'Velox AI'}</div>
+                  {m.attachmentName && <div className="mb-2 px-3 py-1.5 rounded-lg bg-black/30 text-xs inline-block">📄 {m.attachmentName}</div>}
+                  {m.image && (
+                    <div className="my-2 space-y-2">
+                      <img src={m.image} alt="AI Media" className="max-h-80 rounded-xl border border-gray-700" />
+                      {m.role === 'assistant' && (
+                        <a href={m.image} download={`velox-ai-${Date.now()}.jpg`} className="inline-block text-xs px-3 py-1.5 rounded-lg bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600/30">
+                          ⬇️ تحميل الصورة
+                        </a>
+                      )}
+                    </div>
+                  )}
+                  {m.role === 'user' ? <div>{m.content}</div> : (m.content ? <FormattedText text={m.content} /> : (loading && idx === messages.length - 1 ? (imageMode ? '🎨 جارٍ رسم الصورة...' : 'جارٍ الكتابة...') : ''))}
+                  {m.role === 'assistant' && m.content && !m.image && (
+                    <div className="mt-2 pt-2 border-t border-gray-700/30 flex justify-end">
+                      <button onClick={() => { navigator.clipboard.writeText(m.content); setCopiedIdx(idx); setTimeout(() => setCopiedIdx(null), 1500); }} className="text-xs opacity-70 hover:opacity-100">
+                        {copiedIdx === idx ? '✓ تم النسخ' : '📋 نسخ الرد'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+            <div ref={bottomRef} />
+          </div>
+        </div>
+
+        <div className="p-4">
+          <div className="max-w-3xl mx-auto space-y-2">
+            {attachment && (
+              <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#2f2f2f] border border-gray-700 text-xs">
+                <div className="flex items-center gap-2">
+                  {attachment.previewUrl ? <img src={attachment.previewUrl} alt="preview" className="w-8 h-8 rounded object-cover" /> : <span>📄</span>}
+                  <span className="truncate max-w-xs">{attachment.name}</span>
+                </div>
+                <button onClick={() => setAttachment(null)} className="text-red-400 hover:text-red-300 px-2">✕ إزالة</button>
+              </div>
+            )}
+
+            <div className={`flex items-end gap-2 rounded-2xl border p-2 ${imageMode ? 'border-purple-500 bg-purple-950/20' : 'border-gray-700 bg-[#2f2f2f]'}`}>
+              <input type="file" ref={fileInputRef} onChange={handleFileChange} accept="image/*,.pdf,.txt,.csv,.json" className="hidden" />
+              <button type="button" onClick={() => fileInputRef.current?.click()} className="p-2 rounded-xl hover:bg-gray-700 text-gray-300 transition" title="إرفاق صورة أو ملف PDF">📎</button>
+              <button type="button" onClick={() => setImageMode(!imageMode)} className={`p-2 rounded-xl transition ${imageMode ? 'bg-purple-600 text-white' : 'hover:bg-gray-700 text-gray-300'}`} title="وضع توليد الصور بالذكاء الاصطناعي">🎨</button>
+              <textarea
+                rows={1}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } }}
+                placeholder={imageMode ? 'اكتب وصف الصورة التي تريد رسمها...' : 'اكتب رسالتك هنا لـ Velox AI...'}
+                className="flex-1 bg-transparent resize-none border-0 focus:outline-none px-2 py-1.5 text-sm"
+              />
+              {loading ? (
+                <button onClick={stopGeneration} className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-medium">⏹ إيقاف</button>
+              ) : (
