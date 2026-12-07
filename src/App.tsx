@@ -9,7 +9,6 @@ interface ChatSession {
   id: string;
   title: string;
   messages: Message[];
-  updatedAt: number;
 }
 
 export function App() {
@@ -40,17 +39,6 @@ export function App() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading]);
 
-  const startNewChat = () => {
-    setCurrentId(null);
-    setInput('');
-  };
-
-  const deleteChat = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    setSessions((prev) => prev.filter((s) => s.id !== id));
-    if (currentId === id) setCurrentId(null);
-  };
-
   const copyText = (text: string, idx: number) => {
     navigator.clipboard.writeText(text);
     setCopiedIdx(idx);
@@ -66,21 +54,20 @@ export function App() {
 
     if (!sessionId) {
       sessionId = Date.now().toString();
-      const newSession: ChatSession = {
-        id: sessionId,
-        title: textToSend.slice(0, 32) + (textToSend.length > 32 ? '...' : ''),
-        messages: [],
-        updatedAt: Date.now(),
-      };
-      updatedSessions = [newSession, ...updatedSessions];
+      updatedSessions = [
+        {
+          id: sessionId,
+          title: textToSend.slice(0, 30) + (textToSend.length > 30 ? '...' : ''),
+          messages: [],
+        },
+        ...updatedSessions,
+      ];
       setCurrentId(sessionId);
     }
 
-    const userMsg: Message = { role: 'user', content: textToSend };
-    const nextMessages = [...messages, userMsg];
-
+    const nextMessages: Message[] = [...messages, { role: 'user', content: textToSend }];
     updatedSessions = updatedSessions.map((s) =>
-      s.id === sessionId ? { ...s, messages: [...nextMessages, { role: 'assistant', content: '' }], updatedAt: Date.now() } : s
+      s.id === sessionId ? { ...s, messages: [...nextMessages, { role: 'assistant', content: '' }] } : s
     );
     setSessions(updatedSessions);
     setInput('');
@@ -105,11 +92,10 @@ export function App() {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        const chunk = decoder.decode(value, { stream: true });
-        const lines = chunk.split('\n');
+        const lines = decoder.decode(value, { stream: true }).split('\n');
         for (const line of lines) {
           if (line.startsWith('data: ')) {
-            const dataStr = line.replace('data: ', '').trim();
+            const dataStr = line.slice(6).trim();
             if (dataStr === '[DONE]') break;
             try {
               const parsed = JSON.parse(dataStr);
@@ -143,13 +129,13 @@ export function App() {
   };
 
   return (
-    <div dir="rtl" className={`flex h-screen ${darkMode ? 'bg-[#212121] text-gray-100' : 'bg-white text-gray-900'} font-sans`}>
+    <div dir="rtl" className={`flex h-screen ${darkMode ? 'bg-[#212121] text-gray-100' : 'bg-white text-gray-900'}`}>
       {sidebarOpen && (
-        <aside className={`w-64 flex-shrink-0 flex flex-col border-l ${darkMode ? 'bg-[#171717] border-gray-800' : 'bg-gray-50 border-gray-200'}`}>
+        <aside className={`w-64 flex flex-col border-l ${darkMode ? 'bg-[#171717] border-gray-800' : 'bg-gray-50 border-gray-200'}`}>
           <div className="p-3">
             <button
-              onClick={startNewChat}
-              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg border text-sm font-medium transition ${
+              onClick={() => { setCurrentId(null); setInput(''); }}
+              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg border text-sm font-medium ${
                 darkMode ? 'border-gray-700 hover:bg-gray-800' : 'border-gray-300 hover:bg-gray-200'
               }`}
             >
@@ -157,13 +143,12 @@ export function App() {
               <span className="text-xs opacity-60">Velox</span>
             </button>
           </div>
-
           <div className="flex-1 overflow-y-auto px-2 space-y-1">
             {sessions.map((s) => (
               <div
                 key={s.id}
                 onClick={() => setCurrentId(s.id)}
-                className={`group flex items-center justify-between px-3 py-2 rounded-lg text-sm cursor-pointer transition ${
+                className={`group flex items-center justify-between px-3 py-2 rounded-lg text-sm cursor-pointer ${
                   currentId === s.id
                     ? darkMode ? 'bg-gray-800 text-white' : 'bg-gray-200 text-black'
                     : darkMode ? 'hover:bg-gray-800/50 text-gray-300' : 'hover:bg-gray-100 text-gray-700'
@@ -171,24 +156,26 @@ export function App() {
               >
                 <span className="truncate">{s.title}</span>
                 <button
-                  onClick={(e) => deleteChat(s.id, e)}
-                  className="opacity-0 group-hover:opacity-100 text-xs text-red-400 hover:text-red-500 px-1"
-                  title="حذف"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSessions((prev) => prev.filter((item) => item.id !== s.id));
+                    if (currentId === s.id) setCurrentId(null);
+                  }}
+                  className="opacity-0 group-hover:opacity-100 text-xs text-red-400 px-1"
                 >
                   ✕
                 </button>
               </div>
             ))}
           </div>
-
           <div className={`p-3 border-t ${darkMode ? 'border-gray-800' : 'border-gray-200'}`}>
             <button
               onClick={() => setDarkMode(!darkMode)}
-              className={`w-full py-2 px-3 rounded-lg text-xs font-medium text-center transition ${
+              className={`w-full py-2 px-3 rounded-lg text-xs font-medium ${
                 darkMode ? 'bg-gray-800 hover:bg-gray-700' : 'bg-gray-200 hover:bg-gray-300'
               }`}
             >
-              {darkMode ? '☀️ التبديل للوضع النهاري' : '🌙 التبديل للوضع الليلي'}
+              {darkMode ? '☀️ الوضع النهاري' : '🌙 الوضع الليلي'}
             </button>
           </div>
         </aside>
@@ -197,23 +184,19 @@ export function App() {
       <main className="flex-1 flex flex-col h-full overflow-hidden">
         <header className={`h-14 flex items-center justify-between px-4 border-b ${darkMode ? 'border-gray-800' : 'border-gray-200'}`}>
           <div className="flex items-center gap-3">
-            <button
-              onClick={() => setSidebarOpen(!sidebarOpen)}
-              className={`p-2 rounded-lg ${darkMode ? 'hover:bg-gray-800' : 'hover:bg-gray-100'}`}
-              title="إظهار/إخفاء القائمة"
-            >
+            <button onClick={() => setSidebarOpen(!sidebarOpen)} className="p-2 rounded-lg hover:bg-gray-800/40">
               ☰
             </button>
-            <span className="font-bold text-lg tracking-wide">Velox AI</span>
+            <span className="font-bold text-lg">Velox AI</span>
           </div>
-          <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 font-medium">
+          <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400">
             متصل • Gemini 3.5
           </span>
         </header>
 
         <div className="flex-1 overflow-y-auto px-4 py-6">
           <div className="max-w-3xl mx-auto space-y-6">
-            {messages.length === 0 ? (
+            {messages.length === 0 && (
               <div className="text-center mt-20 space-y-6">
                 <h1 className="text-3xl font-bold">كيف يمكنني مساعدتك اليوم؟</h1>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-xl mx-auto text-right">
@@ -226,7 +209,7 @@ export function App() {
                     <button
                       key={i}
                       onClick={() => sendMessage(suggestion)}
-                      className={`p-3.5 rounded-xl border text-sm transition text-right ${
+                      className={`p-3.5 rounded-xl border text-sm text-right ${
                         darkMode ? 'border-gray-700 hover:bg-gray-800' : 'border-gray-200 hover:bg-gray-50'
                       }`}
                     >
@@ -234,3 +217,16 @@ export function App() {
                     </button>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {messages.map((m, idx) => (
+              <div key={idx} className={`flex ${m.role === 'user' ? 'justify-start' : 'justify-end'}`}>
+                <div
+                  className={`max-w-[85%] rounded-2xl px-4 py-3 leading-relaxed whitespace-pre-wrap ${
+                    m.role === 'user'
+                      ? darkMode ? 'bg-[#2f2f2f] text-white' : 'bg-blue-600 text-white'
+                      : darkMode ? 'border border-gray-800 text-gray-100' : 'bg-gray-100 text-gray-900'
+                  }`}
+                >
+                  <div className="text-xs font-semibold mb-1 opacity-60">
