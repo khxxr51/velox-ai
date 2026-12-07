@@ -116,7 +116,7 @@ export function App() {
             <button onClick={() => setSidebarOpen(!sidebarOpen)} className="p-2 rounded-lg hover:bg-gray-800">☰</button>
             <span className="font-bold text-lg">Velox AI</span>
           </div>
-          <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400">متصل • Gemini 3.5</span>
+         
         </header>
         <div className="flex-1 overflow-y-auto px-4 py-6">
           <div className="max-w-3xl mx-auto space-y-6">
