@@ -13,14 +13,17 @@ export default async function handler(req: any, res: any) {
       return res.status(200).json({ ok: true });
     }
 
-    // 1. توليد الصور وتحويلها إلى Base64 لكي يعمل زر التحميل مباشرة دون حظر المتصفح
+    // 1. توليد الصور وتحويلها إلى Base64 لكي تظهر وتتحمل فوراً
     if (mode === 'image') {
       const lastMsg = messages?.[messages.length - 1]?.content || 'beautiful sunset';
-      const encodedPrompt = encodeURIComponent(lastMsg);
-      const seed = Math.floor(Math.random() * 1000000);
-      const imageUrl = 'https://pollinations.ai' + encodedPrompt + '?width=1024&height=1024&seed=' + seed + '&nologo=true';
+      const url = new URL('https://pollinations.ai');
+      url.pathname = '/prompt/' + encodeURIComponent(lastMsg);
+      url.searchParams.set('width', '1024');
+      url.searchParams.set('height', '1024');
+      url.searchParams.set('seed', String(Math.floor(Math.random() * 1000000)));
+      url.searchParams.set('nologo', 'true');
 
-      const imgRes = await fetch(imageUrl);
+      const imgRes = await fetch(url.toString());
       if (!imgRes.ok) throw new Error('تعذر توليد الصورة من الخادم، حاول مرة أخرى');
       const arrayBuffer = await imgRes.arrayBuffer();
       const base64 = Buffer.from(arrayBuffer).toString('base64');
