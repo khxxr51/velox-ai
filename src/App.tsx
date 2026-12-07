@@ -12,7 +12,7 @@ interface ChatSession {
   updatedAt: number;
 }
 
-export default function App() {
+export function App() {
   const [sessions, setSessions] = useState<ChatSession[]>(() => {
     try {
       const saved = localStorage.getItem('velox_chats');
@@ -144,7 +144,6 @@ export default function App() {
 
   return (
     <div dir="rtl" className={`flex h-screen ${darkMode ? 'bg-[#212121] text-gray-100' : 'bg-white text-gray-900'} font-sans`}>
-      {/* القائمة الجانبية */}
       {sidebarOpen && (
         <aside className={`w-64 flex-shrink-0 flex flex-col border-l ${darkMode ? 'bg-[#171717] border-gray-800' : 'bg-gray-50 border-gray-200'}`}>
           <div className="p-3">
@@ -195,9 +194,7 @@ export default function App() {
         </aside>
       )}
 
-      {/* مساحة المحادثة الرئيسية */}
       <main className="flex-1 flex flex-col h-full overflow-hidden">
-        {/* الشريط العلوي */}
         <header className={`h-14 flex items-center justify-between px-4 border-b ${darkMode ? 'border-gray-800' : 'border-gray-200'}`}>
           <div className="flex items-center gap-3">
             <button
@@ -214,7 +211,6 @@ export default function App() {
           </span>
         </header>
 
-        {/* الرسائل */}
         <div className="flex-1 overflow-y-auto px-4 py-6">
           <div className="max-w-3xl mx-auto space-y-6">
             {messages.length === 0 ? (
@@ -238,3 +234,6 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+              </div>
+            ) : (
+              messages.map((m, idx) => (
