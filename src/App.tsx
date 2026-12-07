@@ -1,4 +1,4 @@
- import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { GoogleGenAI } from '@google/genai';
 
 interface Message {
@@ -40,7 +40,7 @@ export default function App() {
         if (apiKey) {
           try {
             const trans = await ai.models.generateContent({
-              model: 'gemini-2.5-flash',
+              model: 'gemini-3.5-flash-lite',
               contents: `Translate to detailed English image prompt ONLY: "${trimmed}"`,
             });
             if (trans.text) englishPrompt = trans.text.trim();
@@ -50,7 +50,7 @@ export default function App() {
         const imageUrl = `https://pollinations.ai{encodeURIComponent(englishPrompt)}?width=1024&height=1024&model=flux&nologo=true&seed=${seed}`;
         setMessages((prev) => [...prev, { id: (Date.now() + 1).toString(), role: 'assistant', content: `تم التصميم: "${trimmed}"`, image: imageUrl }]);
       } else {
-        const res = await ai.models.generateContent({ model: 'gemini-2.5-flash', contents: trimmed });
+        const res = await ai.models.generateContent({ model: 'gemini-3.5-flash-lite', contents: trimmed });
         setMessages((prev) => [...prev, { id: (Date.now() + 1).toString(), role: 'assistant', content: res.text || 'لا يوجد رد.' }]);
       }
     } catch (e: any) {
@@ -59,7 +59,7 @@ export default function App() {
       setIsLoading(false);
     }
   };
-   return (
+ return (
     <div dir="rtl" className="flex flex-col h-screen bg-[#131314] text-gray-100">
       <header className="flex items-center justify-between px-6 py-4 border-b border-gray-800 bg-[#1e1f20]">
         <h1 className="text-lg font-bold">Velox AI</h1>
@@ -93,4 +93,3 @@ export default function App() {
     </div>
   );
 }
-
