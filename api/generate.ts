@@ -13,12 +13,12 @@ export default async function handler(req: any, res: any) {
       return res.status(200).json({ ok: true });
     }
 
-    // 1. توليد الصور مجاناً 100% بدون أي بطاقة دفع أو حد يومي
+    // 1. توليد الصور مجاناً 100% برابط مباشر مضمون
     if (mode === 'image') {
-      const lastMsg = messages?.[messages.length - 1]?.content || '';
+      const lastMsg = messages?.[messages.length - 1]?.content || 'beautiful sunset';
       const encodedPrompt = encodeURIComponent(lastMsg);
       const seed = Math.floor(Math.random() * 1000000);
-      const imageUrl = `https://pollinations.ai{encodedPrompt}?width=1024&height=1024&seed=${seed}&nologo=true`;
+      const imageUrl = 'https://pollinations.ai' + encodedPrompt + '?width=1024&height=1024&seed=' + seed + '&nologo=true';
       return res.status(200).json({ image: imageUrl });
     }
 
