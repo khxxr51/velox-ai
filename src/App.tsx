@@ -31,7 +31,7 @@ function FormattedText({ text }: { text: string }) {
             <div key={i} dir="ltr" className="my-2 rounded-xl bg-black/50 border border-gray-700 overflow-hidden text-left">
               <div className="flex justify-between items-center px-3 py-1.5 bg-gray-800/80 text-xs text-gray-300">
                 <span>Code</span>
-                <button onClick={() => navigator.clipboard.writeText(codeContent)} className="hover:text-white transition">
+                <button onClick={() => navigator.clipboard.writeText(codeContent)} className="hover:text-white">
                   📋 نسخ الكود
                 </button>
               </div>
@@ -39,23 +39,22 @@ function FormattedText({ text }: { text: string }) {
             </div>
           );
         }
-        const lines = part.split('\n');
         return (
           <div key={i} className="space-y-1">
-            {lines.map((line, lineIdx) => {
-              const isHeading = line.startsWith('### ') || line.startsWith('## ') || line.startsWith('# ');
+            {part.split('\n').map((line, lineIdx) => {
               const cleanLine = line.replace(/^#{1,3}\s+/, '');
               const boldParts = cleanLine.split(/(\*\*.*?\*\*)/g);
-              const renderedLine = boldParts.map((b, bIdx) => {
-                if (b.startsWith('**') && b.endsWith('**')) {
-                  return <strong key={bIdx} className="font-bold text-emerald-300">{b.slice(2, -2)}</strong>;
-                }
-                return <span key={bIdx}>{b}</span>;
-              });
-              if (isHeading) {
-                return <h3 key={lineIdx} className="text-base font-bold text-white mt-2">{renderedLine}</h3>;
-              }
-              return <div key={lineIdx}>{renderedLine}</div>;
+              return (
+                <div key={lineIdx}>
+                  {boldParts.map((b, bIdx) =>
+                    b.startsWith('**') && b.endsWith('**') ? (
+                      <strong key={bIdx} className="font-bold text-emerald-300">{b.slice(2, -2)}</strong>
+                    ) : (
+                      <span key={bIdx}>{b}</span>
+                    )
+                  )}
+                </div>
+              );
             })}
           </div>
         );
@@ -238,3 +237,14 @@ export function App() {
                 setSessions((prev) => prev.map((s) => {
                   if (s.id !== sessionId) return s;
                   const msgs = [...s.messages];
+                  msgs[msgs.length - 1] = { role: 'assistant', content: assistantReply };
+                  return { ...s, messages: msgs };
+                }));
+              }
+            } catch (e: any) {
+              if (e.message && e.message !== 'Unexpected end of JSON input') throw e;
+            }
+          }
+        }
+      }
+    } catch (err: any) {
