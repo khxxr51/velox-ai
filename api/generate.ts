@@ -13,23 +13,17 @@ export default async function handler(req: any, res: any) {
       return res.status(200).json({ ok: true });
     }
 
-    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-
-    // توليد الصور عبر نموذج Gemini 2.5 Flash Image المدعوم في Google AI Studio
+    // 1. توليد الصور مجاناً 100% بدون أي بطاقة دفع أو حد يومي
     if (mode === 'image') {
       const lastMsg = messages?.[messages.length - 1]?.content || '';
-      const imgResponse = await ai.models.generateContent({
-        model: 'gemini-2.5-flash-image',
-        contents: lastMsg,
-      });
-      const parts = imgResponse.candidates?.[0]?.content?.parts || [];
-      const imgPart = parts.find((p: any) => p.inlineData?.data);
-      if (!imgPart?.inlineData?.data) {
-        throw new Error('لم يتم إرجاع صورة من النموذج، جرّب وصفاً آخر');
-      }
-      const mime = imgPart.inlineData.mimeType || 'image/png';
-      return res.status(200).json({ image: `data:${mime};base64,${imgPart.inlineData.data}` });
+      const encodedPrompt = encodeURIComponent(lastMsg);
+      const seed = Math.floor(Math.random() * 1000000);
+      const imageUrl = `https://pollinations.ai{encodedPrompt}?width=1024&height=1024&seed=${seed}&nologo=true`;
+      return res.status(200).json({ image: imageUrl });
     }
+
+    // 2. الدردشة النصية السريعة وتحليل الصور والملفات عبر Gemini
+    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
     const finalContents = (messages || []).map((m: any, idx: number) => {
       const parts: any[] = [];
