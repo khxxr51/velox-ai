@@ -158,7 +158,6 @@ export default function App() {
       window.open(url, '_blank');
     }
   };
-
   if (!currentUser) {
     return (
       <div dir="rtl" className="min-h-screen bg-[#131314] text-gray-100 flex items-center justify-center p-4">
@@ -188,7 +187,7 @@ export default function App() {
       <div dir="rtl" className="min-h-screen bg-[#131314] text-gray-100 flex items-center justify-center p-4">
         <div className="bg-[#1e1f20] border border-gray-800 rounded-2xl w-full max-w-sm p-6 text-center space-y-4">
           <h2 className="text-lg font-bold">🔒 أدخل رمز PIN</h2>
-                    <input type="password" maxLength={6} value={pinInput} onChange={(e) => setPinInput(e.target.value)} className="w-full text-center px-4 py-2 rounded-xl bg-[#131314] border border-gray-700" />
+          <input type="password" maxLength={6} value={pinInput} onChange={(e) => setPinInput(e.target.value)} className="w-full text-center px-4 py-2 rounded-xl bg-[#131314] border border-gray-700" />
           <div className="flex gap-2">
             <button onClick={() => pinInput === currentUser.settings.pinCode ? setIsUnlocked(true) : alert('خطأ')} className="flex-1 py-2 rounded-xl bg-emerald-600 text-sm">فتح</button>
             <button onClick={() => setActiveUserId(null)} className="px-4 py-2 rounded-xl bg-gray-800 text-xs">خروج</button>
@@ -230,6 +229,7 @@ export default function App() {
           <button onClick={() => { setActiveUserId(null); setIsUnlocked(false); }} className="w-full py-1.5 rounded-lg text-red-400 hover:bg-red-500/10">تسجيل الخروج</button>
         </div>
       </aside>
+
       <div className="flex-1 flex flex-col min-w-0">
         <header className={`flex items-center justify-between px-4 py-3 border-b ${isDark ? 'border-gray-800 bg-[#1e1f20]' : 'border-gray-200 bg-gray-50'}`}>
           <div className="flex items-center gap-2">
@@ -281,7 +281,7 @@ export default function App() {
               <div>
                 <label className="block text-gray-400 mb-1">المظهر:</label>
                 <select value={currentUser.settings.theme} onChange={(e) => updateCurrentUser((u) => ({ ...u, settings: { ...u.settings, theme: e.target.value as 'dark' | 'light' } }))} className="w-full p-2 rounded-lg bg-[#131314] border border-gray-700">
-                  <option value="dark">داكن</option><option value="light">فاتح</option>
+  <option value="dark">داكن</option><option value="light">فاتح</option>
                 </select>
               </div>
               <div>
@@ -300,4 +300,3 @@ export default function App() {
     </div>
   );
 }
-
