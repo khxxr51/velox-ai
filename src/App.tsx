@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { GoogleGenAI } from '@google/genai';
 
-interface Message { id: string; role: 'user' | 'assistant'; content: string; image?: string; timestamp: number; }
+interface Message { id: string; role: 'user' | 'assistant'; content: string; image?: string; fileName?: string; timestamp: number; }
 interface ChatSession { id: string; title: string; messages: Message[]; updatedAt: number; pinned?: boolean; }
 interface UserSettings { customInstructions: string; assistantTone: string; theme: 'dark' | 'light'; pinCode: string; }
 interface UserAccount { id: string; name: string; password: string; settings: UserSettings; sessions: ChatSession[]; }
@@ -26,11 +26,13 @@ export default function App() {
   const [isTempChat, setIsTempChat] = useState(false);
   const [tempMessages, setTempMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
+  const [attachment, setAttachment] = useState<{ dataUrl: string; base64: string; mimeType: string; name: string; isPdf: boolean } | null>(null);
   const [search, setSearch] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(accounts)); } catch {} }, [accounts]);
   useEffect(() => {
@@ -73,11 +75,41 @@ export default function App() {
     setNameInput(''); setPassInput('');
   };
 
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    const isImage = file.type.startsWith('image/');
+    if (!isPdf && !isImage) return;
+    if (file.size > 15 * 1024 * 1024) {
+      alert('حجم الملف كبير. الحد الأقصى 15 ميجابايت.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const base64 = dataUrl.split(',')[1] || '';
+      if (!base64) return;
+      setAttachment({ dataUrl, base64, mimeType: isPdf ? 'application/pdf' : file.type, name: file.name, isPdf });
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleSend = async () => {
     const trimmed = input.trim();
-    if (!trimmed || isLoading || !currentUser) return;
-    const userMsg: Message = { id: Date.now().toString(), role: 'user', content: trimmed, timestamp: Date.now() };
-    setInput(''); setIsLoading(true);
+    const currentAttachment = attachment;
+    if ((!trimmed && !currentAttachment) || isLoading || !currentUser) return;
+    const question = trimmed || 'حلّل هذا الملف من فضلك.';
+    const userMsg: Message = {
+      id: Date.now().toString(),
+      role: 'user',
+      content: question,
+      image: currentAttachment && !currentAttachment.isPdf ? currentAttachment.dataUrl : undefined,
+      fileName: currentAttachment?.isPdf ? currentAttachment.name : undefined,
+      timestamp: Date.now(),
+    };
+    setInput(''); setAttachment(null); setIsLoading(true);
     let sessionId = activeSessionId;
     const historyForAI = [...displayedMessages, userMsg];
 
@@ -85,48 +117,28 @@ export default function App() {
     else if (!sessionId) {
       sessionId = Date.now().toString();
       setActiveSessionId(sessionId);
-      updateCurrentUser((u) => ({ ...u, sessions: [{ id: sessionId!, title: trimmed.slice(0, 35), messages: historyForAI, updatedAt: Date.now() }, ...u.sessions] }));
+      updateCurrentUser((u) => ({ ...u, sessions: [{ id: sessionId!, title: (trimmed || currentAttachment?.name || 'محادثة جديدة').slice(0, 35), messages: historyForAI, updatedAt: Date.now() }, ...u.sessions] }));
     } else {
       updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: historyForAI, updatedAt: Date.now() } : s)) }));
     }
 
-    const wantsImage = ['صورة', 'صوره', 'صمم', 'ارسم', 'رسم', 'image', 'draw', 'picture'].some((k) => trimmed.toLowerCase().includes(k));
-
     try {
       const apiKey = import.meta.env.VITE_GEMINI_API_KEY || import.meta.env.VITE_API_KEY || '';
       let botMsg: Message;
+      const ai = new GoogleGenAI({ apiKey });
+      const sys = `أنت Velox AI. أسلوبك: ${currentUser.settings.assistantTone}. ${currentUser.settings.customInstructions}. أجب دائماً باللغة العربية.`;
+      const context = historyForAI.slice(-10).map((m) => `${m.role === 'user' ? 'المستخدم' : 'المساعد'}: ${m.content}`).join('\n');
 
-      if (wantsImage) {
-        let enPrompt = '';
-        try {
-          const ai = new GoogleGenAI({ apiKey });
-          const tr = await ai.models.generateContent({
-            model: 'gemini-3.5-flash-lite',
-            contents: `Translate this Arabic image description into a simple, clear English image prompt. Return ONLY the English prompt without quotes or extra text: "${trimmed}"`,
-          });
-          enPrompt = tr.text?.trim().replace(/^["']+|["']+$/g, '') || '';
-        } catch {}
-
-        if (!enPrompt) {
-          botMsg = {
-            id: (Date.now() + 1).toString(),
-            role: 'assistant',
-            content: '⚠️ تعذّرت ترجمة وصف الصورة إلى الإنجليزية. تأكد من تهيئة مفتاح Gemini (VITE_GEMINI_API_KEY) ثم حاول مجدداً.',
-            timestamp: Date.now(),
-          };
-        } else {
-          botMsg = {
-            id: (Date.now() + 1).toString(),
-            role: 'assistant',
-            content: `تم تصميم الصورة: "${trimmed}"`,
-            image: `https://image.pollinations.ai/prompt/${encodeURIComponent(enPrompt)}?width=512&height=512&nologo=true&seed=${Date.now()}`,
-            timestamp: Date.now(),
-          };
-        }
+      if (currentAttachment) {
+        const res = await ai.models.generateContent({
+          model: 'gemini-3.5-flash-lite',
+          contents: [
+            { text: `${sys}\n\nسياق المحادثة:\n${context}\n\nالمستخدم أرفق الملف «${currentAttachment.name}». اقرأ محتواه وحلّله وأجب عن سؤاله بالعربية. المساعد:` },
+            { inlineData: { mimeType: currentAttachment.mimeType, data: currentAttachment.base64 } },
+          ],
+        });
+        botMsg = { id: (Date.now() + 1).toString(), role: 'assistant', content: res.text || 'لا يوجد رد.', timestamp: Date.now() };
       } else {
-        const ai = new GoogleGenAI({ apiKey });
-        const sys = `أنت Velox AI. أسلوبك: ${currentUser.settings.assistantTone}. ${currentUser.settings.customInstructions}`;
-        const context = historyForAI.slice(-10).map((m) => `${m.role === 'user' ? 'المستخدم' : 'المساعد'}: ${m.content}`).join('\n');
         const res = await ai.models.generateContent({ model: 'gemini-3.5-flash-lite', contents: `${sys}\n\n${context}\n\nالمساعد:` });
         botMsg = { id: (Date.now() + 1).toString(), role: 'assistant', content: res.text || 'لا يوجد رد.', timestamp: Date.now() };
       }
@@ -136,39 +148,8 @@ export default function App() {
     } catch (err: any) {
       const errMsg: Message = { id: (Date.now() + 1).toString(), role: 'assistant', content: `⚠️ خطأ: ${err?.message || 'حاول مرة أخرى'}`, timestamp: Date.now() };
       if (isTempChat) setTempMessages((p) => [...p, errMsg]);
-      else updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: [...s.messages, errMsg] } : s)) }));
+      else updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: [...s.messages, errMsg], updatedAt: Date.now() } : s)) }));
     } finally { setIsLoading(false); }
-  };
-
-  const downloadImage = async (url: string) => {
-    try {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      await new Promise<void>((resolve, reject) => {
-        img.onload = () => resolve();
-        img.onerror = () => reject(new Error('image load failed'));
-        img.src = url;
-      });
-
-      const canvas = document.createElement('canvas');
-      canvas.width = img.naturalWidth;
-      canvas.height = img.naturalHeight;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('canvas unavailable');
-      ctx.drawImage(img, 0, 0);
-
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-      if (!blob) throw new Error('canvas export failed');
-
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = 'velox-image.png';
-      a.click();
-      URL.revokeObjectURL(blobUrl);
-    } catch {
-      window.open(url, '_blank');
-    }
   };
   if (!currentUser) {
     return (
@@ -252,16 +233,16 @@ export default function App() {
         </header>
         <main className="flex-1 overflow-y-auto p-4">
           <div className="max-w-3xl mx-auto space-y-4">
-            {displayedMessages.length === 0 && <div className="text-center mt-24 text-gray-400 text-sm">أهلاً {currentUser.name} 👋 ابدأ محادثتك أو اطلب تصميم صورة</div>}
+            {displayedMessages.length === 0 && <div className="text-center mt-24 text-gray-400 text-sm">أهلاً {currentUser.name} 👋 ابدأ محادثتك أو أرفق صورة/PDF للتحليل</div>}
             {displayedMessages.map((m) => (
               <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-start' : 'items-end'}`}>
                 <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap ${m.role === 'user' ? 'bg-emerald-600 text-white' : isDark ? 'bg-[#1e1f20] border border-gray-800' : 'bg-gray-100'}`}>
                   <p>{m.content}</p>
                   {m.image && (
-                    <div className="mt-3 space-y-2">
-                      <img src={m.image} alt="صورة مولدة بواسطة Velox AI" crossOrigin="anonymous" loading="lazy" className="rounded-xl max-w-full border border-gray-700" />
-                      <button onClick={() => downloadImage(m.image!)} className="inline-block text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer">تحميل الصورة ⬇</button>
-                    </div>
+                    <img src={m.image} alt={m.fileName || 'مرفق'} className="mt-2 rounded-xl max-w-full max-h-72 object-contain border border-white/20" />
+                  )}
+                  {m.fileName && (
+                    <div className={`mt-2 inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg ${m.role === 'user' ? 'bg-black/20' : 'bg-black/10'}`}>📄 {m.fileName}</div>
                   )}
                 </div>
               </div>
@@ -271,9 +252,23 @@ export default function App() {
           </div>
         </main>
         <footer className="p-4">
-          <div className={`max-w-3xl mx-auto flex gap-2 border rounded-2xl px-4 py-2 ${isDark ? 'bg-[#1e1f20] border-gray-700' : 'bg-gray-50 border-gray-300'}`}>
-            <input type="text" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSend()} placeholder="اكتب رسالتك أو اطلب صورة..." className="flex-1 bg-transparent text-sm focus:outline-none" />
-            <button onClick={handleSend} disabled={isLoading || !input.trim()} className="px-4 py-1.5 rounded-xl bg-emerald-600 text-white text-sm">إرسال</button>
+          <div className="max-w-3xl mx-auto">
+            {attachment && (
+              <div className="flex items-center gap-2 mb-2">
+                {attachment.isPdf ? (
+                  <div className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl bg-[#2b2c2f] text-gray-200 border border-gray-700">📄 {attachment.name}</div>
+                ) : (
+                  <img src={attachment.dataUrl} alt="معاينة المرفق" className="h-16 w-16 object-cover rounded-xl border border-gray-700" />
+                )}
+                <button onClick={() => setAttachment(null)} title="إلغاء المرفق" className="w-7 h-7 rounded-full bg-gray-800 hover:bg-gray-700 text-gray-300 text-xs">✕</button>
+              </div>
+            )}
+            <div className={`flex items-center gap-2 border rounded-2xl px-3 py-2 ${isDark ? 'bg-[#1e1f20] border-gray-700' : 'bg-gray-50 border-gray-300'}`}>
+              <button onClick={() => fileInputRef.current?.click()} title="إرفاق صورة أو PDF" className="text-lg leading-none px-1 text-gray-400 hover:text-emerald-400">📎</button>
+              <input ref={fileInputRef} type="file" accept="image/*,application/pdf" onChange={handleFileSelect} className="hidden" />
+              <input type="text" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSend()} placeholder="اكتب رسالتك أو أرفق صورة/PDF للتحليل..." className="flex-1 bg-transparent text-sm focus:outline-none px-1" />
+              <button onClick={handleSend} disabled={isLoading || (!input.trim() && !attachment)} className="px-4 py-1.5 rounded-xl bg-emerald-600 text-white text-sm">إرسال</button>
+            </div>
           </div>
         </footer>
       </div>
