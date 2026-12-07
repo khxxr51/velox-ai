@@ -131,12 +131,21 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
       const ai = new GoogleGenAI({ apiKey: translateKey });
       const result = await ai.models.generateContent({
         model: MODEL,
-        contents: `Translate the following Arabic image request into a concise, vivid English image-generation prompt. Keep concrete visual details: subject, scene, style, colors and lighting. Return ONLY the English prompt without quotes or explanations:\n\n${source}`,
-        config: { systemInstruction: 'You translate image-generation prompts into English. Output only the translated prompt.' },
+        contents: `Translate this image request into a clear, detailed English Stable Diffusion prompt ONLY (no Arabic, no explanation, no quotes): ${source}`,
+        config: {
+          systemInstruction:
+            'You convert image requests into English Stable Diffusion prompts. Output ONLY the English prompt. Never output Arabic, explanations, quotes or code fences.',
+        },
       });
-      const text = typeof result.text === 'string' ? result.text.trim().replace(/^["']+|["']+$/g, '') : '';
+      const raw = typeof result.text === 'string' ? result.text : '';
+      const text = raw
+        .replace(/```[a-z]*|```/gi, ' ')
+        .replace(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/g, ' ')
+        .replace(/^["'“”‘’]+|["'“”‘’]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
       if (!text) {
-        return res.status(502).json({ error: 'تعذّرت ترجمة وصف الصورة.' });
+        return res.status(502).json({ error: 'تعذّرت ترجمة وصف الصورة إلى الإنجليزية. أعد صياغة الطلب.' });
       }
       return res.status(200).json({ text });
     } catch (error) {

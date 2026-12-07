@@ -69,6 +69,7 @@ function cleanPrompt(value: string): string {
   return value
     .replace(/\u0000/g, '')
     .replace(/<\s*(script|style|iframe|object|embed)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+    .replace(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, MAX_PROMPT_CHARS);
@@ -103,9 +104,10 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
             height: IMAGE_SIZE,
             steps: 25,
             n: 1,
-            cfg_scale: 7,
-            sampler_name: 'k_euler',
+            cfg_scale: 7.5,
+            sampler_name: 'k_euler_a',
           },
+          models: ['AlbedoBase XL (SDXL)', 'DreamShaper XL', 'stable_diffusion'],
           nsfw: false,
           censor_nsfw: true,
           trusted_workers: false,

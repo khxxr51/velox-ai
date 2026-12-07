@@ -57,22 +57,21 @@ const IMAGE_REQUEST_RE = /(^|[\s،,.!?؟:؛"'])(صورة|صوره|صمم|أرس�
 
 async function generateHordeImage(userPrompt: string, patch: (next: Partial<Message>) => void): Promise<void> {
   try {
-    let english = '';
-    try {
-      const translateRes = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'translate', text: userPrompt }),
-      });
-      const translateData = await translateRes.json().catch(() => null);
-      if (translateRes.ok && translateData && typeof translateData.text === 'string') english = translateData.text.trim();
-    } catch {}
+    const translateRes = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'translate', text: userPrompt }),
+    });
+    const translateData = await translateRes.json().catch(() => null);
+    const english = translateRes.ok && translateData && typeof translateData.text === 'string' ? translateData.text.trim() : '';
+    if (!english || /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(english)) {
+      throw new Error('تعذّرت ترجمة الوصف إلى إنجليزية نقية. أعد صياغة طلب الصورة.');
+    }
 
-    const prompt = english || userPrompt;
     const submitRes = await fetch('/api/horde', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'generate', prompt }),
+      body: JSON.stringify({ action: 'generate', prompt: english }),
     });
     const submitData = await submitRes.json().catch(() => null);
     if (!submitRes.ok || !submitData || typeof submitData.id !== 'string') {
@@ -93,7 +92,7 @@ async function generateHordeImage(userPrompt: string, patch: (next: Partial<Mess
         throw new Error((status && typeof status.error === 'string' && status.error) || `تعذّر فحص حالة الرسم (${statusRes.status})`);
       }
       if (status.done && typeof status.img === 'string' && status.img) {
-        patch({ content: english ? `🖼️ الصورة جاهزة — الوصف: ${english}` : '🖼️ الصورة جاهزة:', image: status.img });
+        patch({ content: `🖼️ الصورة جاهزة — الوصف الإنجليزي المستخدم:\n\n${english}`, image: status.img });
         return;
       }
     }
@@ -562,8 +561,11 @@ export default function App() {
             {displayedMessages.map((m) => (
               <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-start' : 'items-end'}`}>
                 <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm ${m.role === 'user' ? 'bg-emerald-600 text-white whitespace-pre-wrap' : isDark ? 'bg-[#1e1f20] border border-gray-800' : 'bg-gray-100'}`}>
+                  {m.role === 'assistant' && m.image && (
+                    <img src={m.image} alt={m.fileName || 'الصورة المولّدة'} className="rounded-xl max-w-full max-h-72 object-contain border border-white/20 mb-2" />
+                  )}
                   {m.role === 'assistant' ? <MarkdownRenderer content={m.content} /> : <p>{m.content}</p>}
-                  {m.image && (
+                  {m.role === 'user' && m.image && (
                     <img src={m.image} alt={m.fileName || 'مرفق'} className="mt-2 rounded-xl max-w-full max-h-72 object-contain border border-white/20" />
                   )}
                   {m.role === 'assistant' && m.image && (
