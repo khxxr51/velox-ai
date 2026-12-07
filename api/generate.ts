@@ -1,101 +1,49 @@
+import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { GoogleGenAI } from '@google/genai';
 
-export default async function handler(req: any, res: any) {
+export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
   try {
-    const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
-    const { mode, messages, systemInstruction, attachment } = body;
-
-    if (mode === 'auth') {
-      return res.status(200).json({ ok: true });
+    const { prompt } = req.body;
+    if (!prompt) {
+      return res.status(400).json({ error: 'يرجى كتابة وصف الصورة' });
     }
 
-    // 1. توليد الصور عبر Cloudflare Workers AI (نموذج FLUX.1 Schnell المجاني يومياً)
-    if (mode === 'image') {
-      const lastMsg = messages?.[messages.length - 1]?.content || 'beautiful sunset';
-      const accountId = (process.env.CF_ACCOUNT_ID || '').trim();
-      const apiToken = (process.env.CF_API_TOKEN || '').trim();
-
-      if (!accountId || !apiToken) {
-        throw new Error('مفاتيح Cloudflare غير مضافة في إعدادات Vercel');
-      }
-
-      const cfUrl = `https://cloudflare.com{accountId}/ai/run/@cf/black-forest-labs/flux-1-schnell`;
-      const cfRes = await fetch(cfUrl, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${apiToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ prompt: lastMsg }),
-      });
-
-      const cfData = await cfRes.json();
-      if (!cfRes.ok || !cfData?.result?.image) {
-        throw new Error(cfData?.errors?.[0]?.message || 'فشل توليد الصورة من Cloudflare');
-      }
-
-      return res.status(200).json({ image: `data:image/jpeg;base64,${cfData.result.image}` });
-    }
-
-    // 2. الدردشة النصية وتحليل الملفات عبر Gemini مع تبديل تلقائي عند الضغط
     const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
-    const finalContents = (messages || []).map((m: any, idx: number) => {
-      const parts: any[] = [];
-      if (m.content) parts.push({ text: m.content });
-      if (idx === messages.length - 1 && attachment?.data && attachment?.mimeType) {
-        parts.push({
-          inlineData: {
-            data: attachment.data,
-            mimeType: attachment.mimeType,
-          },
-        });
-      }
-      return {
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts,
-      };
+    // 1. ترجمة وصف المستخدم العربي إلى وصف إنجليزي دقيق
+    const translation = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents: `Translate this image request into a detailed, realistic English image generation prompt. Return ONLY the English prompt without any extra text: "${prompt}"`,
     });
 
-    const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash'];
-    let responseStream: any = null;
-    let lastErr: any = null;
+    const englishPrompt = translation.text?.trim() || prompt;
 
-    for (const modelName of modelsToTry) {
-      try {
-        responseStream = await ai.models.generateContentStream({
-          model: modelName,
-          contents: finalContents,
-          config: systemInstruction ? { systemInstruction } : undefined,
-        });
-        break;
-      } catch (e: any) {
-        lastErr = e;
-      }
+    // 2. توليد الصورة باستخدام نموذج Gemini المجاني
+    const imageResponse = await ai.models.generateContent({
+      model: 'gemini-2.5-flash-image',
+      contents: englishPrompt,
+      config: {
+        responseModalities: ['IMAGE'],
+      },
+    });
+
+    const part = imageResponse.candidates?.[0]?.content?.parts?.[0];
+    if (part?.inlineData) {
+      const mimeType = part.inlineData.mimeType || 'image/png';
+      const dataUrl = `data:${mimeType};base64,${part.inlineData.data}`;
+      return res.status(200).json({ image: dataUrl });
     }
 
-    if (!responseStream) throw lastErr || new Error('جميع النماذج مشغولة حالياً، حاول بعد قليل');
+    // 3. خيار احتياطي تلقائي في حال تعذر التوليد
+    const seed = Math.floor(Math.random() * 1000000);
+    const fallbackUrl = `https://pollinations.ai{encodeURIComponent(englishPrompt)}?width=1024&height=1024&model=flux&nologo=true&seed=${seed}`;
+    return res.status(200).json({ image: fallbackUrl });
 
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-
-    for await (const chunk of responseStream) {
-      if (chunk.text) {
-        res.write(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
-      }
-    }
-    res.write('data: [DONE]\n\n');
-    return res.end();
   } catch (error: any) {
-    if (!res.headersSent) {
-      return res.status(500).json({ error: error.message || 'حدث خطأ في الخادم' });
-    }
-    res.write(`data: ${JSON.stringify({ error: error.message || 'Stream error' })}\n\n`);
-    return res.end();
+    return res.status(500).json({ error: error.message || 'حدث خطأ أثناء توليد الصورة' });
   }
 }
