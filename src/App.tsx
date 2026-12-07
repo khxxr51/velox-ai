@@ -31,7 +31,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => { localStorage.setItem(STORAGE_KEY, JSON.stringify(accounts)); }, [accounts]);
+  useEffect(() => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(accounts)); } catch {} }, [accounts]);
   useEffect(() => {
     if (activeUserId) localStorage.setItem(ACTIVE_USER_KEY, activeUserId);
     else localStorage.removeItem(ACTIVE_USER_KEY);
@@ -93,18 +93,22 @@ export default function App() {
 
     try {
       const apiKey = import.meta.env.VITE_GEMINI_API_KEY || import.meta.env.VITE_API_KEY || '';
-      const ai = new GoogleGenAI({ apiKey });
       let botMsg: Message;
 
       if (wantsImage) {
-        const tr = await ai.models.generateContent({
-          model: 'gemini-3.5-flash-lite',
-          contents: `Translate this image description into a detailed English prompt ONLY without quotes: "${trimmed}"`,
-        });
-        const enPrompt = tr.text?.trim() || trimmed;
+        let enPrompt = trimmed;
+        try {
+          const ai = new GoogleGenAI({ apiKey });
+          const tr = await ai.models.generateContent({
+            model: 'gemini-3.5-flash-lite',
+            contents: `Translate this image request into a detailed, realistic English image-generation prompt. Return ONLY the English prompt without quotes or extra text: "${trimmed}"`,
+          });
+          enPrompt = tr.text?.trim() || trimmed;
+        } catch {}
 
         let imgUrl = '';
         try {
+          const ai = new GoogleGenAI({ apiKey });
           const nanoRes = await ai.models.generateContent({
             model: 'gemini-2.5-flash-image',
             contents: enPrompt,
@@ -118,7 +122,7 @@ export default function App() {
         } catch {}
 
         if (!imgUrl) {
-          imgUrl = `https://pollinations.ai{encodeURIComponent(enPrompt)}?width=1024&height=1024&model=flux&nologo=true&seed=${Date.now()}`;
+          imgUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(enPrompt)}?width=1024&height=1024&model=flux&nologo=true&seed=${Date.now()}`;
         }
 
         botMsg = {
@@ -129,6 +133,7 @@ export default function App() {
           timestamp: Date.now(),
         };
       } else {
+        const ai = new GoogleGenAI({ apiKey });
         const sys = `أنت Velox AI. أسلوبك: ${currentUser.settings.assistantTone}. ${currentUser.settings.customInstructions}`;
         const context = historyForAI.slice(-10).map((m) => `${m.role === 'user' ? 'المستخدم' : 'المساعد'}: ${m.content}`).join('\n');
         const res = await ai.models.generateContent({ model: 'gemini-3.5-flash-lite', contents: `${sys}\n\n${context}\n\nالمساعد:` });

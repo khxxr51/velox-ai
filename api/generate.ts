@@ -16,7 +16,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // 1. ترجمة وصف المستخدم العربي إلى وصف إنجليزي دقيق
     const translation = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.5-flash-lite',
       contents: `Translate this image request into a detailed, realistic English image generation prompt. Return ONLY the English prompt without any extra text: "${prompt}"`,
     });
 
@@ -40,7 +40,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // 3. خيار احتياطي تلقائي في حال تعذر التوليد
     const seed = Math.floor(Math.random() * 1000000);
-    const fallbackUrl = `https://pollinations.ai{encodeURIComponent(englishPrompt)}?width=1024&height=1024&model=flux&nologo=true&seed=${seed}`;
+    const fallbackUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(englishPrompt)}?width=1024&height=1024&model=flux&nologo=true&seed=${seed}`;
     return res.status(200).json({ image: fallbackUrl });
 
   } catch (error: any) {
