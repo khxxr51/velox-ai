@@ -234,6 +234,3 @@ export function App() {
                     </button>
                   ))}
                 </div>
-              </div>
-            ) : (
-              messages.map((m, idx) => (
