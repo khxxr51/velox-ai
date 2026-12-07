@@ -97,48 +97,25 @@ export default function App() {
       let botMsg: Message;
 
       if (wantsImage) {
-        let enPrompt = '';
-        try {
-          const ai = new GoogleGenAI({ apiKey });
-          const tr = await ai.models.generateContent({
-            model: 'gemini-3.5-flash-lite',
-            contents: `Translate this image request into a detailed, realistic English image-generation prompt. Return ONLY the English prompt without quotes or extra text: "${trimmed}"`,
-          });
-          enPrompt = tr.text?.trim().replace(/^["']+|["']+$/g, '') || '';
-        } catch {}
-
-        if (!enPrompt) {
+        const res = await fetch('/api/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: trimmed }),
+        });
+        const data = await res.json().catch(() => ({}) as any);
+        if (!res.ok || !data.image) {
           botMsg = {
             id: (Date.now() + 1).toString(),
             role: 'assistant',
-            content: '⚠️ تعذّرت ترجمة وصف الصورة إلى الإنجليزية، ولم يُرسَل الطلب لتجنّب رفضه. تأكد من تهيئة مفتاح Gemini API (VITE_GEMINI_API_KEY) ثم حاول مجدداً.',
+            content: `⚠️ تعذّر توليد الصورة: ${data.error || `HTTP ${res.status}`}`,
             timestamp: Date.now(),
           };
         } else {
-          let imgUrl = '';
-          try {
-            const ai = new GoogleGenAI({ apiKey });
-            const nanoRes = await ai.models.generateContent({
-              model: 'gemini-2.5-flash-image',
-              contents: enPrompt,
-              config: { responseModalities: ['IMAGE'] },
-            });
-            const parts = nanoRes.candidates?.[0]?.content?.parts || [];
-            const imgPart = parts.find((p: any) => p.inlineData);
-            if (imgPart?.inlineData) {
-              imgUrl = `data:${imgPart.inlineData.mimeType || 'image/png'};base64,${imgPart.inlineData.data}`;
-            }
-          } catch {}
-
-          if (!imgUrl) {
-            imgUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(enPrompt)}?width=1024&height=1024&nologo=true&seed=${Date.now()}`;
-          }
-
           botMsg = {
             id: (Date.now() + 1).toString(),
             role: 'assistant',
             content: `تم تصميم الصورة: "${trimmed}"`,
-            image: imgUrl,
+            image: data.image,
             timestamp: Date.now(),
           };
         }
