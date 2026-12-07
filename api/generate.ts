@@ -13,13 +13,18 @@ export default async function handler(req: any, res: any) {
       return res.status(200).json({ ok: true });
     }
 
-    // 1. توليد الصور مجاناً 100% برابط مباشر مضمون
+    // 1. توليد الصور وتحويلها إلى Base64 لكي يعمل زر التحميل مباشرة دون حظر المتصفح
     if (mode === 'image') {
       const lastMsg = messages?.[messages.length - 1]?.content || 'beautiful sunset';
       const encodedPrompt = encodeURIComponent(lastMsg);
       const seed = Math.floor(Math.random() * 1000000);
       const imageUrl = 'https://pollinations.ai' + encodedPrompt + '?width=1024&height=1024&seed=' + seed + '&nologo=true';
-      return res.status(200).json({ image: imageUrl });
+
+      const imgRes = await fetch(imageUrl);
+      if (!imgRes.ok) throw new Error('تعذر توليد الصورة من الخادم، حاول مرة أخرى');
+      const arrayBuffer = await imgRes.arrayBuffer();
+      const base64 = Buffer.from(arrayBuffer).toString('base64');
+      return res.status(200).json({ image: 'data:image/jpeg;base64,' + base64 });
     }
 
     // 2. الدردشة النصية السريعة وتحليل الصور والملفات عبر Gemini
