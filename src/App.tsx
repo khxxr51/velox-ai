@@ -55,18 +55,38 @@ function sanitizeText(value: string): string {
 
 const IMAGE_REQUEST_RE = /(^|[\s،,.!?؟:؛"'])(صورة|صوره|صمم|أرسم|ارسم)(?=$|[\s،,.!?؟:؛"'])/;
 
-async function generateHordeImage(userPrompt: string, patch: (next: Partial<Message>) => void): Promise<void> {
+function stripArabic(value: string): string {
+  return value.replace(/[\u0600-\u06FF]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+async function translateImagePrompt(userText: string): Promise<string> {
   try {
     const translateRes = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'translate', text: userPrompt }),
+      body: JSON.stringify({ mode: 'translate', text: userText }),
     });
     const translateData = await translateRes.json().catch(() => null);
-    const english = translateRes.ok && translateData && typeof translateData.text === 'string' ? translateData.text.trim() : '';
-    if (!english || /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(english)) {
-      throw new Error('تعذّرت ترجمة الوصف إلى إنجليزية نقية. أعد صياغة طلب الصورة.');
-    }
+    const cleaned = translateRes.ok && translateData && typeof translateData.text === 'string' ? stripArabic(translateData.text) : '';
+    if (cleaned) return cleaned;
+  } catch {}
+
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(userText)}`;
+    const res = await fetch(url);
+    const data = await res.json().catch(() => null);
+    const segments = Array.isArray(data) && Array.isArray(data[0]) ? (data[0] as unknown[]) : [];
+    const translated = segments.map((seg) => (Array.isArray(seg) ? String(seg[0] ?? '') : '')).join(' ');
+    const cleaned = stripArabic(translated);
+    if (cleaned) return cleaned;
+  } catch {}
+
+  return stripArabic(userText) || 'digital artwork, highly detailed, vibrant colors';
+}
+
+async function generateHordeImage(userPrompt: string, patch: (next: Partial<Message>) => void): Promise<void> {
+  try {
+    const english = await translateImagePrompt(userPrompt);
 
     const submitRes = await fetch('/api/horde', {
       method: 'POST',
