@@ -15,16 +15,20 @@ export default async function handler(req: any, res: any) {
 
     const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
+    // توليد الصور عبر نموذج Gemini 2.5 Flash Image المدعوم في Google AI Studio
     if (mode === 'image') {
       const lastMsg = messages?.[messages.length - 1]?.content || '';
-      const imgResponse = await ai.models.generateImages({
-        model: 'imagen-3.0-generate-002',
-        prompt: lastMsg,
-        config: { numberOfImages: 1, outputMimeType: 'image/jpeg' },
+      const imgResponse = await ai.models.generateContent({
+        model: 'gemini-2.5-flash-image',
+        contents: lastMsg,
       });
-      const base64Img = imgResponse.generatedImages?.[0]?.image?.imageBytes;
-      if (!base64Img) throw new Error('لم يتمكن النموذج من توليد الصورة');
-      return res.status(200).json({ image: `data:image/jpeg;base64,${base64Img}` });
+      const parts = imgResponse.candidates?.[0]?.content?.parts || [];
+      const imgPart = parts.find((p: any) => p.inlineData?.data);
+      if (!imgPart?.inlineData?.data) {
+        throw new Error('لم يتم إرجاع صورة من النموذج، جرّب وصفاً آخر');
+      }
+      const mime = imgPart.inlineData.mimeType || 'image/png';
+      return res.status(200).json({ image: `data:${mime};base64,${imgPart.inlineData.data}` });
     }
 
     const finalContents = (messages || []).map((m: any, idx: number) => {
@@ -69,4 +73,3 @@ export default async function handler(req: any, res: any) {
     return res.end();
   }
 }
-
