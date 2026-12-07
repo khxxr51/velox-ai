@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { GoogleGenAI } from '@google/genai';
 
-interface Message { id: string; role: 'user' | 'assistant'; content: string; timestamp: number; }
+interface Message { id: string; role: 'user' | 'assistant'; content: string; image?: string; timestamp: number; }
 interface ChatSession { id: string; title: string; messages: Message[]; updatedAt: number; pinned?: boolean; }
 interface UserSettings { customInstructions: string; assistantTone: string; theme: 'dark' | 'light'; pinCode: string; }
 interface UserAccount { id: string; name: string; password: string; settings: UserSettings; sessions: ChatSession[]; }
@@ -20,6 +20,7 @@ export default function App() {
   const [nameInput, setNameInput] = useState('');
   const [passInput, setPassInput] = useState('');
   const [authError, setAuthError] = useState('');
+
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [isTempChat, setIsTempChat] = useState(false);
   const [tempMessages, setTempMessages] = useState<Message[]>([]);
@@ -88,22 +89,62 @@ export default function App() {
       updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: historyForAI, updatedAt: Date.now() } : s)) }));
     }
 
+    const wantsImage = ['صورة', 'صوره', 'صمم', 'ارسم', 'رسم', 'image', 'draw', 'picture'].some((k) => trimmed.toLowerCase().includes(k));
+
     try {
       const apiKey = import.meta.env.VITE_GEMINI_API_KEY || import.meta.env.VITE_API_KEY || '';
       const ai = new GoogleGenAI({ apiKey });
-      const sys = `أنت Velox AI. أسلوبك: ${currentUser.settings.assistantTone}. ${currentUser.settings.customInstructions}`;
-      const context = historyForAI.slice(-10).map((m) => `${m.role === 'user' ? 'المستخدم' : 'المساعد'}: ${m.content}`).join('\n');
-      const res = await ai.models.generateContent({ model: 'gemini-3.5-flash-lite', contents: `${sys}\n\n${context}\n\nالمساعد:` });
-      const botMsg: Message = { id: (Date.now() + 1).toString(), role: 'assistant', content: res.text || 'لا يوجد رد.', timestamp: Date.now() };
+      let botMsg: Message;
+
+      if (wantsImage) {
+        const tr = await ai.models.generateContent({
+          model: 'gemini-3.5-flash-lite',
+          contents: `Translate this image description into a detailed English prompt ONLY without quotes: "${trimmed}"`,
+        });
+        const enPrompt = tr.text?.trim() || trimmed;
+
+        let imgUrl = '';
+        try {
+          const nanoRes = await ai.models.generateContent({
+            model: 'gemini-2.5-flash-image',
+            contents: enPrompt,
+            config: { responseModalities: ['IMAGE'] },
+          });
+          const parts = nanoRes.candidates?.[0]?.content?.parts || [];
+          const imgPart = parts.find((p: any) => p.inlineData);
+          if (imgPart?.inlineData) {
+            imgUrl = `data:${imgPart.inlineData.mimeType || 'image/png'};base64,${imgPart.inlineData.data}`;
+          }
+        } catch {}
+
+        if (!imgUrl) {
+          imgUrl = `https://pollinations.ai{encodeURIComponent(enPrompt)}?width=1024&height=1024&model=flux&nologo=true&seed=${Date.now()}`;
+        }
+
+        botMsg = {
+          id: (Date.now() + 1).toString(),
+          role: 'assistant',
+          content: `تم تصميم الصورة: "${trimmed}"`,
+          image: imgUrl,
+          timestamp: Date.now(),
+        };
+      } else {
+        const sys = `أنت Velox AI. أسلوبك: ${currentUser.settings.assistantTone}. ${currentUser.settings.customInstructions}`;
+        const context = historyForAI.slice(-10).map((m) => `${m.role === 'user' ? 'المستخدم' : 'المساعد'}: ${m.content}`).join('\n');
+        const res = await ai.models.generateContent({ model: 'gemini-3.5-flash-lite', contents: `${sys}\n\n${context}\n\nالمساعد:` });
+        botMsg = { id: (Date.now() + 1).toString(), role: 'assistant', content: res.text || 'لا يوجد رد.', timestamp: Date.now() };
+      }
+
       if (isTempChat) setTempMessages((p) => [...p, botMsg]);
       else updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: [...s.messages, botMsg], updatedAt: Date.now() } : s)) }));
     } catch (err: any) {
-      const errMsg: Message = { id: (Date.now() + 1).toString(), role: 'assistant', content: `⚠️ خطأ: ${err?.message || 'تحقق من المفتاح'}`, timestamp: Date.now() };
+      const errMsg: Message = { id: (Date.now() + 1).toString(), role: 'assistant', content: `⚠️ خطأ: ${err?.message || 'حاول مرة أخرى'}`, timestamp: Date.now() };
       if (isTempChat) setTempMessages((p) => [...p, errMsg]);
       else updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: [...s.messages, errMsg] } : s)) }));
     } finally { setIsLoading(false); }
   };
-    if (!currentUser) {
+
+  if (!currentUser) {
     return (
       <div dir="rtl" className="min-h-screen bg-[#131314] text-gray-100 flex items-center justify-center p-4">
         <div className="bg-[#1e1f20] border border-gray-800 rounded-2xl w-full max-w-md p-6 space-y-4">
@@ -135,7 +176,7 @@ export default function App() {
           <input type="password" maxLength={6} value={pinInput} onChange={(e) => setPinInput(e.target.value)} className="w-full text-center px-4 py-2 rounded-xl bg-[#131314] border border-gray-700" />
           <div className="flex gap-2">
             <button onClick={() => pinInput === currentUser.settings.pinCode ? setIsUnlocked(true) : alert('خطأ')} className="flex-1 py-2 rounded-xl bg-emerald-600 text-sm">فتح</button>
-            <button onClick={() => setActiveUserId(null)} className="px-4 py-2 rounded-xl bg-gray-800 text-xs">خروج</button>
+                        <button onClick={() => setActiveUserId(null)} className="px-4 py-2 rounded-xl bg-gray-800 text-xs">خروج</button>
           </div>
         </div>
       </div>
@@ -174,7 +215,6 @@ export default function App() {
           <button onClick={() => { setActiveUserId(null); setIsUnlocked(false); }} className="w-full py-1.5 rounded-lg text-red-400 hover:bg-red-500/10">تسجيل الخروج</button>
         </div>
       </aside>
-
       <div className="flex-1 flex flex-col min-w-0">
         <header className={`flex items-center justify-between px-4 py-3 border-b ${isDark ? 'border-gray-800 bg-[#1e1f20]' : 'border-gray-200 bg-gray-50'}`}>
           <div className="flex items-center gap-2">
@@ -185,19 +225,27 @@ export default function App() {
         </header>
         <main className="flex-1 overflow-y-auto p-4">
           <div className="max-w-3xl mx-auto space-y-4">
-            {displayedMessages.length === 0 && <div className="text-center mt-24 text-gray-400 text-sm">أهلاً {currentUser.name} 👋 ابدأ محادثتك الآن</div>}
+            {displayedMessages.length === 0 && <div className="text-center mt-24 text-gray-400 text-sm">أهلاً {currentUser.name} 👋 ابدأ محادثتك أو اطلب تصميم صورة</div>}
             {displayedMessages.map((m) => (
               <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-start' : 'items-end'}`}>
-                <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap ${m.role === 'user' ? 'bg-emerald-600 text-white' : isDark ? 'bg-[#1e1f20] border border-gray-800' : 'bg-gray-100'}`}>{m.content}</div>
+                <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap ${m.role === 'user' ? 'bg-emerald-600 text-white' : isDark ? 'bg-[#1e1f20] border border-gray-800' : 'bg-gray-100'}`}>
+                  <p>{m.content}</p>
+                  {m.image && (
+                    <div className="mt-3 space-y-2">
+                      <img src={m.image} alt="Nano Banana" className="rounded-xl max-w-full border border-gray-700" />
+                      <a href={m.image} download="velox-image.png" target="_blank" rel="noreferrer" className="inline-block text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white">تحميل الصورة ⬇</a>
+                    </div>
+                  )}
+                </div>
               </div>
             ))}
-            {isLoading && <div className="text-xs text-gray-400">جاري الكتابة...</div>}
+            {isLoading && <div className="text-xs text-gray-400">جاري المعالجة...</div>}
             <div ref={endRef} />
           </div>
         </main>
         <footer className="p-4">
           <div className={`max-w-3xl mx-auto flex gap-2 border rounded-2xl px-4 py-2 ${isDark ? 'bg-[#1e1f20] border-gray-700' : 'bg-gray-50 border-gray-300'}`}>
-            <input type="text" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSend()} placeholder="اكتب رسالتك..." className="flex-1 bg-transparent text-sm focus:outline-none" />
+            <input type="text" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSend()} placeholder="اكتب رسالتك أو اطلب صورة..." className="flex-1 bg-transparent text-sm focus:outline-none" />
             <button onClick={handleSend} disabled={isLoading || !input.trim()} className="px-4 py-1.5 rounded-xl bg-emerald-600 text-white text-sm">إرسال</button>
           </div>
         </footer>
@@ -226,7 +274,7 @@ export default function App() {
                 <input type="password" maxLength={6} value={currentUser.settings.pinCode} onChange={(e) => updateCurrentUser((u) => ({ ...u, settings: { ...u.settings, pinCode: e.target.value } }))} placeholder="اختياري" className="w-full p-2 rounded-lg bg-[#131314] border border-gray-700" />
               </div>
             </div>
-                <div className="flex gap-2 pt-2 border-t border-gray-800">
+            <div className="flex gap-2 pt-2 border-t border-gray-800">
               <button onClick={() => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(currentUser)])); a.download = 'velox-backup.json'; a.click(); }} className="px-3 py-1.5 rounded-lg bg-blue-600/20 text-blue-400">تصدير نسخة</button>
               <button onClick={() => { if (confirm('حذف كل السجل؟')) { setActiveSessionId(null); updateCurrentUser((u) => ({ ...u, sessions: [] })); } }} className="px-3 py-1.5 rounded-lg bg-red-600/20 text-red-400">حذف السجل</button>
               <button onClick={() => setSettingsOpen(false)} className="mr-auto px-4 py-1.5 rounded-lg bg-emerald-600 text-white">تم</button>
@@ -237,3 +285,4 @@ export default function App() {
     </div>
   );
 }
+
