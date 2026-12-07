@@ -238,5 +238,3 @@ export function App() {
                 setSessions((prev) => prev.map((s) => {
                   if (s.id !== sessionId) return s;
                   const msgs = [...s.messages];
-                  msgs[msgs.length - 1] = { role: 'assistant', content: assistantReply };
-                  return { ...s, messages: msgs };
