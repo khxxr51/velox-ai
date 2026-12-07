@@ -75,10 +75,7 @@ export default function App() {
     setNameInput(''); setPassInput('');
   };
 
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const applyAttachmentFromFile = (file: File) => {
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
     const isImage = file.type.startsWith('image/');
     if (!isPdf && !isImage) return;
@@ -91,9 +88,26 @@ export default function App() {
       const dataUrl = String(reader.result || '');
       const base64 = dataUrl.split(',')[1] || '';
       if (!base64) return;
-      setAttachment({ dataUrl, base64, mimeType: isPdf ? 'application/pdf' : file.type, name: file.name, isPdf });
+      setAttachment({ dataUrl, base64, mimeType: isPdf ? 'application/pdf' : file.type, name: file.name || 'screenshot.png', isPdf });
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    applyAttachmentFromFile(file);
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const item = Array.from(e.clipboardData.items).find((it) => it.kind === 'file' && it.type.startsWith('image/'));
+    const pasted = item?.getAsFile();
+    if (!pasted) return;
+    e.preventDefault();
+    const ext = (pasted.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+    const named = pasted.name ? pasted : new File([pasted], `screenshot-${Date.now()}.${ext}`, { type: pasted.type });
+    applyAttachmentFromFile(named);
   };
 
   const handleSend = async () => {
@@ -266,7 +280,7 @@ export default function App() {
             <div className={`flex items-center gap-2 border rounded-2xl px-3 py-2 ${isDark ? 'bg-[#1e1f20] border-gray-700' : 'bg-gray-50 border-gray-300'}`}>
               <button onClick={() => fileInputRef.current?.click()} title="إرفاق صورة أو PDF" className="text-lg leading-none px-1 text-gray-400 hover:text-emerald-400">📎</button>
               <input ref={fileInputRef} type="file" accept="image/*,application/pdf" onChange={handleFileSelect} className="hidden" />
-              <input type="text" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSend()} placeholder="اكتب رسالتك أو أرفق صورة/PDF للتحليل..." className="flex-1 bg-transparent text-sm focus:outline-none px-1" />
+              <input type="text" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSend()} onPaste={handlePaste} placeholder="اكتب رسالتك أو أرفق صورة/PDF للتحليل..." className="flex-1 bg-transparent text-sm focus:outline-none px-1" />
               <button onClick={handleSend} disabled={isLoading || (!input.trim() && !attachment)} className="px-4 py-1.5 rounded-xl bg-emerald-600 text-white text-sm">إرسال</button>
             </div>
           </div>
