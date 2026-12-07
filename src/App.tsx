@@ -39,12 +39,6 @@ export function App() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading]);
 
-  const copyText = (text: string, idx: number) => {
-    navigator.clipboard.writeText(text);
-    setCopiedIdx(idx);
-    setTimeout(() => setCopiedIdx(null), 1500);
-  };
-
   const sendMessage = async (customText?: string) => {
     const textToSend = (customText ?? input).trim();
     if (!textToSend || loading) return;
@@ -54,14 +48,7 @@ export function App() {
 
     if (!sessionId) {
       sessionId = Date.now().toString();
-      updatedSessions = [
-        {
-          id: sessionId,
-          title: textToSend.slice(0, 30) + (textToSend.length > 30 ? '...' : ''),
-          messages: [],
-        },
-        ...updatedSessions,
-      ];
+      updatedSessions = [{ id: sessionId, title: textToSend.slice(0, 30), messages: [] }, ...updatedSessions];
       setCurrentId(sessionId);
     }
 
@@ -92,10 +79,10 @@ export function App() {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        const lines = decoder.decode(value, { stream: true }).split('\n');
-        for (const line of lines) {
+        const chunk = decoder.decode(value, { stream: true });
+        for (const line of chunk.split('\n')) {
           if (line.startsWith('data: ')) {
-            const dataStr = line.slice(6).trim();
+            const dataStr = line.replace('data: ', '').trim();
             if (dataStr === '[DONE]') break;
             try {
               const parsed = JSON.parse(dataStr);
@@ -135,23 +122,19 @@ export function App() {
           <div className="p-3">
             <button
               onClick={() => { setCurrentId(null); setInput(''); }}
-              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg border text-sm font-medium ${
-                darkMode ? 'border-gray-700 hover:bg-gray-800' : 'border-gray-300 hover:bg-gray-200'
-              }`}
+              className="w-full px-3 py-2.5 rounded-lg border border-gray-700 hover:bg-gray-800 text-sm font-medium text-right"
             >
-              <span>+ محادثة جديدة</span>
-              <span className="text-xs opacity-60">Velox</span>
+              + محادثة جديدة
             </button>
           </div>
+
           <div className="flex-1 overflow-y-auto px-2 space-y-1">
             {sessions.map((s) => (
               <div
                 key={s.id}
                 onClick={() => setCurrentId(s.id)}
-                className={`group flex items-center justify-between px-3 py-2 rounded-lg text-sm cursor-pointer ${
-                  currentId === s.id
-                    ? darkMode ? 'bg-gray-800 text-white' : 'bg-gray-200 text-black'
-                    : darkMode ? 'hover:bg-gray-800/50 text-gray-300' : 'hover:bg-gray-100 text-gray-700'
+                className={`flex items-center justify-between px-3 py-2 rounded-lg text-sm cursor-pointer ${
+                  currentId === s.id ? 'bg-gray-800 text-white' : 'hover:bg-gray-800/50 text-gray-300'
                 }`}
               >
                 <span className="truncate">{s.title}</span>
@@ -161,19 +144,18 @@ export function App() {
                     setSessions((prev) => prev.filter((item) => item.id !== s.id));
                     if (currentId === s.id) setCurrentId(null);
                   }}
-                  className="opacity-0 group-hover:opacity-100 text-xs text-red-400 px-1"
+                  className="text-xs text-red-400 px-1"
                 >
                   ✕
                 </button>
               </div>
             ))}
           </div>
-          <div className={`p-3 border-t ${darkMode ? 'border-gray-800' : 'border-gray-200'}`}>
+
+          <div className="p-3 border-t border-gray-800">
             <button
               onClick={() => setDarkMode(!darkMode)}
-              className={`w-full py-2 px-3 rounded-lg text-xs font-medium ${
-                darkMode ? 'bg-gray-800 hover:bg-gray-700' : 'bg-gray-200 hover:bg-gray-300'
-              }`}
+              className="w-full py-2 px-3 rounded-lg text-xs bg-gray-800 hover:bg-gray-700"
             >
               {darkMode ? '☀️ الوضع النهاري' : '🌙 الوضع الليلي'}
             </button>
@@ -181,17 +163,13 @@ export function App() {
         </aside>
       )}
 
-      <main className="flex-1 flex flex-col h-full overflow-hidden">
-        <header className={`h-14 flex items-center justify-between px-4 border-b ${darkMode ? 'border-gray-800' : 'border-gray-200'}`}>
+      <main className="flex-1 flex flex-col h-full">
+        <header className="h-14 flex items-center justify-between px-4 border-b border-gray-800">
           <div className="flex items-center gap-3">
-            <button onClick={() => setSidebarOpen(!sidebarOpen)} className="p-2 rounded-lg hover:bg-gray-800/40">
-              ☰
-            </button>
+            <button onClick={() => setSidebarOpen(!sidebarOpen)} className="p-2 rounded-lg hover:bg-gray-800">☰</button>
             <span className="font-bold text-lg">Velox AI</span>
           </div>
-          <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400">
-            متصل • Gemini 3.5
-          </span>
+          <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400">متصل • Gemini 3.5</span>
         </header>
 
         <div className="flex-1 overflow-y-auto px-4 py-6">
@@ -199,21 +177,19 @@ export function App() {
             {messages.length === 0 && (
               <div className="text-center mt-20 space-y-6">
                 <h1 className="text-3xl font-bold">كيف يمكنني مساعدتك اليوم؟</h1>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-xl mx-auto text-right">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-xl mx-auto">
                   {[
                     'لخّص لي نصاً طويلاً في نقاط واضحة',
                     'اكتب لي برومت احترافي لتوليد صورة سينمائية',
                     'ساعدني في صياغة رسالة عمل احترافية',
                     'أعطني أفكار مشاريع إبداعية جديدة',
-                  ].map((suggestion, i) => (
+                  ].map((item, i) => (
                     <button
                       key={i}
-                      onClick={() => sendMessage(suggestion)}
-                      className={`p-3.5 rounded-xl border text-sm text-right ${
-                        darkMode ? 'border-gray-700 hover:bg-gray-800' : 'border-gray-200 hover:bg-gray-50'
-                      }`}
+                      onClick={() => sendMessage(item)}
+                      className="p-3.5 rounded-xl border border-gray-700 hover:bg-gray-800 text-sm text-right"
                     >
-                      {suggestion}
+                      {item}
                     </button>
                   ))}
                 </div>
@@ -222,11 +198,34 @@ export function App() {
 
             {messages.map((m, idx) => (
               <div key={idx} className={`flex ${m.role === 'user' ? 'justify-start' : 'justify-end'}`}>
-                <div
-                  className={`max-w-[85%] rounded-2xl px-4 py-3 leading-relaxed whitespace-pre-wrap ${
-                    m.role === 'user'
-                      ? darkMode ? 'bg-[#2f2f2f] text-white' : 'bg-blue-600 text-white'
-                      : darkMode ? 'border border-gray-800 text-gray-100' : 'bg-gray-100 text-gray-900'
-                  }`}
-                >
-                  <div className="text-xs font-semibold mb-1 opacity-60">
+                <div className={`max-w-[85%] rounded-2xl px-4 py-3 whitespace-pre-wrap ${
+                  m.role === 'user' ? 'bg-[#2f2f2f] text-white' : 'border border-gray-800 text-gray-100'
+                }`}>
+                  <div className="text-xs font-semibold mb-1 opacity-60">{m.role === 'user' ? 'أنت' : 'Velox AI'}</div>
+                  <div>{m.content || (loading && idx === messages.length - 1 ? 'جارٍ الكتابة...' : '')}</div>
+                  {m.role === 'assistant' && m.content && (
+                    <div className="mt-2 pt-2 border-t border-gray-700/30 flex justify-end">
+                      <button
+                        onClick={() => {
+                          navigator.clipboard.writeText(m.content);
+                          setCopiedIdx(idx);
+                          setTimeout(() => setCopiedIdx(null), 1500);
+                        }}
+                        className="text-xs opacity-70 hover:opacity-100"
+                      >
+                        {copiedIdx === idx ? '✓ تم النسخ' : '📋 نسخ الرد'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+            <div ref={bottomRef} />
+          </div>
+        </div>
+
+        <div className="p-4">
+          <div className="max-w-3xl mx-auto flex items-end gap-2 rounded-2xl border border-gray-700 bg-[#2f2f2f] p-2">
+            <textarea
+              rows={1}
+              value={input}
