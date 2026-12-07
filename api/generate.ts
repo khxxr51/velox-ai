@@ -7,8 +7,15 @@ export default async function handler(req: any, res: any) {
   try {
     const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
-    const { prompt, contents, text, input, message, query, systemInstruction } = body;
-    const finalContents = contents || prompt || text || input || message || query || (typeof body === 'string' ? body : '');
+    const { messages, prompt, contents, systemInstruction } = body;
+
+    let finalContents: any = contents || prompt || '';
+    if (Array.isArray(messages) && messages.length > 0) {
+      finalContents = messages.map((m: any) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.content }],
+      }));
+    }
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
