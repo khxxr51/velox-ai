@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { GoogleGenAI } from '@google/genai';
-import { UserAccount, ChatSession, Message, UserSettings } from './types';
-import { Sidebar } from './components/Sidebar';
-import { SettingsModal } from './components/SettingsModal';
+import { UserAccount, ChatSession, Message, UserSettings } from '../types';
+import { Sidebar } from '../Sidebar';
+import { SettingsModal } from '../SettingsModal';
 
 const STORAGE_KEY = 'velox_ai_accounts_v1';
 const ACTIVE_USER_KEY = 'velox_ai_active_user_v1';
