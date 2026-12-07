@@ -97,17 +97,21 @@ export default function App() {
       let botMsg: Message;
 
       if (wantsImage) {
-        const res = await fetch('/api/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: trimmed }),
-        });
-        const data = await res.json().catch(() => ({}) as any);
-        if (!res.ok || !data.image) {
+        let enPrompt = '';
+        try {
+          const ai = new GoogleGenAI({ apiKey });
+          const tr = await ai.models.generateContent({
+            model: 'gemini-3.5-flash-lite',
+            contents: `Translate this Arabic image description into a simple, clear English image prompt. Return ONLY the English prompt without quotes or extra text: "${trimmed}"`,
+          });
+          enPrompt = tr.text?.trim().replace(/^["']+|["']+$/g, '') || '';
+        } catch {}
+
+        if (!enPrompt) {
           botMsg = {
             id: (Date.now() + 1).toString(),
             role: 'assistant',
-            content: `⚠️ تعذّر توليد الصورة: ${data.error || `HTTP ${res.status}`}`,
+            content: '⚠️ تعذّرت ترجمة وصف الصورة إلى الإنجليزية. تأكد من تهيئة مفتاح Gemini (VITE_GEMINI_API_KEY) ثم حاول مجدداً.',
             timestamp: Date.now(),
           };
         } else {
@@ -115,7 +119,7 @@ export default function App() {
             id: (Date.now() + 1).toString(),
             role: 'assistant',
             content: `تم تصميم الصورة: "${trimmed}"`,
-            image: data.image,
+            image: `https://image.pollinations.ai/prompt/${encodeURIComponent(enPrompt)}?width=512&height=512&nologo=true&seed=${Date.now()}`,
             timestamp: Date.now(),
           };
         }
@@ -138,12 +142,28 @@ export default function App() {
 
   const downloadImage = async (url: string) => {
     try {
-      const res = await fetch(url);
-      const blob = await res.blob();
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('image load failed'));
+        img.src = url;
+      });
+
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('canvas unavailable');
+      ctx.drawImage(img, 0, 0);
+
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('canvas export failed');
+
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `velox-image-${Date.now()}.png`;
+      a.download = 'velox-image.png';
       a.click();
       URL.revokeObjectURL(blobUrl);
     } catch {
@@ -239,7 +259,7 @@ export default function App() {
                   <p>{m.content}</p>
                   {m.image && (
                     <div className="mt-3 space-y-2">
-                      <img src={m.image} alt="Nano Banana" className="rounded-xl max-w-full border border-gray-700" />
+                      <img src={m.image} alt="صورة مولدة بواسطة Velox AI" crossOrigin="anonymous" loading="lazy" className="rounded-xl max-w-full border border-gray-700" />
                       <button onClick={() => downloadImage(m.image!)} className="inline-block text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer">تحميل الصورة ⬇</button>
                     </div>
                   )}
