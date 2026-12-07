@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import React, { useState, useEffect, useRef } from 'react';
 import { GoogleGenAI } from '@google/genai';
 
@@ -96,42 +97,51 @@ export default function App() {
       let botMsg: Message;
 
       if (wantsImage) {
-        let enPrompt = trimmed;
+        let enPrompt = '';
         try {
           const ai = new GoogleGenAI({ apiKey });
           const tr = await ai.models.generateContent({
             model: 'gemini-3.5-flash-lite',
             contents: `Translate this image request into a detailed, realistic English image-generation prompt. Return ONLY the English prompt without quotes or extra text: "${trimmed}"`,
           });
-          enPrompt = tr.text?.trim() || trimmed;
+          enPrompt = tr.text?.trim().replace(/^["']+|["']+$/g, '') || '';
         } catch {}
 
-        let imgUrl = '';
-        try {
-          const ai = new GoogleGenAI({ apiKey });
-          const nanoRes = await ai.models.generateContent({
-            model: 'gemini-2.5-flash-image',
-            contents: enPrompt,
-            config: { responseModalities: ['IMAGE'] },
-          });
-          const parts = nanoRes.candidates?.[0]?.content?.parts || [];
-          const imgPart = parts.find((p: any) => p.inlineData);
-          if (imgPart?.inlineData) {
-            imgUrl = `data:${imgPart.inlineData.mimeType || 'image/png'};base64,${imgPart.inlineData.data}`;
+        if (!enPrompt) {
+          botMsg = {
+            id: (Date.now() + 1).toString(),
+            role: 'assistant',
+            content: '⚠️ تعذّرت ترجمة وصف الصورة إلى الإنجليزية، ولم يُرسَل الطلب لتجنّب رفضه. تأكد من تهيئة مفتاح Gemini API (VITE_GEMINI_API_KEY) ثم حاول مجدداً.',
+            timestamp: Date.now(),
+          };
+        } else {
+          let imgUrl = '';
+          try {
+            const ai = new GoogleGenAI({ apiKey });
+            const nanoRes = await ai.models.generateContent({
+              model: 'gemini-2.5-flash-image',
+              contents: enPrompt,
+              config: { responseModalities: ['IMAGE'] },
+            });
+            const parts = nanoRes.candidates?.[0]?.content?.parts || [];
+            const imgPart = parts.find((p: any) => p.inlineData);
+            if (imgPart?.inlineData) {
+              imgUrl = `data:${imgPart.inlineData.mimeType || 'image/png'};base64,${imgPart.inlineData.data}`;
+            }
+          } catch {}
+
+          if (!imgUrl) {
+            imgUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(enPrompt)}?width=1024&height=1024&nologo=true&seed=${Date.now()}`;
           }
-        } catch {}
 
-        if (!imgUrl) {
-          imgUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(enPrompt)}?width=1024&height=1024&model=flux&nologo=true&seed=${Date.now()}`;
+          botMsg = {
+            id: (Date.now() + 1).toString(),
+            role: 'assistant',
+            content: `تم تصميم الصورة: "${trimmed}"`,
+            image: imgUrl,
+            timestamp: Date.now(),
+          };
         }
-
-        botMsg = {
-          id: (Date.now() + 1).toString(),
-          role: 'assistant',
-          content: `تم تصميم الصورة: "${trimmed}"`,
-          image: imgUrl,
-          timestamp: Date.now(),
-        };
       } else {
         const ai = new GoogleGenAI({ apiKey });
         const sys = `أنت Velox AI. أسلوبك: ${currentUser.settings.assistantTone}. ${currentUser.settings.customInstructions}`;
