@@ -1,10 +1,14 @@
 const CF_MODEL = '@cf/black-forest-labs/flux-1-schnell';
 const MAX_PROMPT_CHARS = 2000;
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX_REQUESTS = 15;
 
 type HandlerRequest = {
   method?: string;
   body?: { prompt?: unknown } | string;
   headers?: Record<string, unknown>;
+  ip?: string;
+  socket?: { remoteAddress?: string };
 };
 
 type HandlerResponse = {
@@ -19,10 +23,34 @@ type CloudflareResponse = {
   result?: { image?: string };
 };
 
+const hits = new Map<string, number[]>();
+
+function isRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const recent = (hits.get(ip) || []).filter((t) => now - t < RATE_WINDOW_MS);
+  if (recent.length >= RATE_MAX_REQUESTS) {
+    hits.set(ip, recent);
+    return true;
+  }
+  recent.push(now);
+  hits.set(ip, recent);
+  if (hits.size > 5000) {
+    for (const [key, stamps] of hits) {
+      if (!stamps.some((t) => now - t < RATE_WINDOW_MS)) hits.delete(key);
+    }
+  }
+  return false;
+}
+
 export default async function handler(req: HandlerRequest, res: HandlerResponse) {
   if (req.method !== 'POST') {
     res.setHeader?.('Allow', 'POST');
     return res.status(405).json({ error: 'طريقة الطلب غير مدعومة.' });
+  }
+
+  const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+  if (isRateLimited(ip)) {
+    return res.status(429).json({ error: 'طلبات كثيرة جداً. انتظر دقيقة ثم أعد المحاولة.' });
   }
 
   const body = typeof req.body === 'object' && req.body !== null ? req.body : {};
@@ -58,14 +86,15 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
         `HTTP ${response.status}`;
       console.error('[api/image] Cloudflare error:', response.status, detail);
       return res.status(response.status === 429 ? 429 : 502).json({
-        error: `فشل توليد الصورة عبر Cloudflare: ${detail}`,
+        error: response.status === 429
+          ? 'تم تجاوز حد الطلبات على خدمة الصور. انتظر قليلاً ثم أعد المحاولة.'
+          : 'تعذّر توليد الصورة حالياً. أعد المحاولة بعد لحظات.',
       });
     }
 
     return res.status(200).json({ image: `data:image/jpeg;base64,${base64}` });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error('[api/image] request failed:', message);
-    return res.status(502).json({ error: `تعذّر الاتصال بخدمة Cloudflare: ${message}` });
+    console.error('[api/image] request failed:', error instanceof Error ? error.message : String(error));
+    return res.status(502).json({ error: 'تعذّر الاتصال بخدمة توليد الصور. أعد المحاولة بعد لحظات.' });
   }
 }

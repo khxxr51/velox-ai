@@ -148,12 +148,12 @@ function mapError(error: unknown): { status: number; message: string } {
     return { status: 429, message: 'تم تجاوز حد الطلبات حالياً. انتظر قليلاً ثم أعد المحاولة.' };
   }
   if (code === 404 || /NOT_FOUND|\b404\b/.test(raw)) {
-    return { status: 502, message: raw };
+    return { status: 502, message: 'النموذج المطلوب غير متاح حالياً. أعد المحاولة بعد لحظات.' };
   }
   if ((code !== null && code >= 500) || /UNAVAILABLE|OVERLOADED|INTERNAL|\b50[0-9]\b/.test(raw)) {
     return { status: 500, message: 'الخدمة مشغولة حالياً بسبب الضغط. جرّب إعادة المحاولة بعد لحظات.' };
   }
-  return { status: 500, message: `فشل الاتصال بخادم Google: ${raw}` };
+  return { status: 500, message: 'فشل الاتصال بخادم الذكاء الاصطناعي. أعد المحاولة بعد لحظات.' };
 }
 
 export default async function handler(req: HandlerRequest, res: HandlerResponse) {
