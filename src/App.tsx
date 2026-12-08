@@ -123,9 +123,10 @@ const WEB_SEARCH_KEY = 'velox_ai_web_search_v1';
 // unlimited daily generations without sharing the server-side quota.
 const CF_ACCOUNT_KEY = 'velox_cf_account_id_v1';
 const CF_TOKEN_KEY = 'velox_cf_api_token_v1';
-// AI Horde polling runs in the browser so it is never cut off by a serverless timeout.
+// AI Horde is the last-resort tier (768x768 SDXL, ~12s once a worker picks the job).
+// Polling runs in the browser so it is never cut off by a serverless timeout.
 const HORDE_API = 'https://aihorde.net/api/v2';
-const HORDE_POLL_INTERVAL_MS = 3_000;
+const HORDE_POLL_INTERVAL_MS = 2_000;
 const HORDE_POLL_TIMEOUT_MS = 90_000;
 // Queries that almost always need live data, so the UI can show the web-search indicator.
 const LIVE_INFO_QUERY = /(طقس|أخبار|عاجل|أسعار|سعر|صرف|عملة|دولار|يورو|ريال|بتكوين|بيتكوين|ذهب|أسهم|بورصة|مباراة|نتيجة|الدوري|weather|forecast|news|price|prices|stock|earnings|exchange rate|score|match|latest|current|today|tonight|who is|release date)/i;
@@ -944,7 +945,7 @@ export default function App() {
     let rawSrc = data && typeof data.image === 'string' ? data.image : '';
     if (!rawSrc && data && data.pending === true && typeof data.hordeId === 'string' && data.hordeId) {
       const hordeId = encodeURIComponent(data.hordeId);
-      setStatusText('جارٍ إنشاء الصورة... قد يستغرق حتى 90 ثانية');
+      setStatusText('جارٍ إنشاء الصورة على شبكة AI Horde... حتى دقيقة تقريباً');
       const deadline = Date.now() + HORDE_POLL_TIMEOUT_MS;
       while (!rawSrc && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, HORDE_POLL_INTERVAL_MS));
