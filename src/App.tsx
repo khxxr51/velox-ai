@@ -119,42 +119,9 @@ const PERSONAS: Persona[] = [
 ];
 const PERSONA_KEY = 'velox_ai_persona_v1';
 const WEB_SEARCH_KEY = 'velox_ai_web_search_v1';
-// Optional BYOK credentials: the visitor's own Cloudflare Workers AI account, used for
-// unlimited daily generations without sharing the server-side quota.
-const CF_ACCOUNT_KEY = 'velox_cf_account_id_v1';
-const CF_TOKEN_KEY = 'velox_cf_api_token_v1';
-// Tier 0: the visitor's own ComfyUI (local GPU or a cloudflared tunnel). Sent in every
-// image request as x-comfyui-url; the server falls back to the cloud when it is unreachable.
-const COMFY_URL_KEY = 'velox_comfy_url_v1';
-// AI Horde is the last-resort tier (512x512 SDXL, ~8-12s once a worker picks the job).
-// Polling runs in the browser so it is never cut off by a serverless timeout.
-const HORDE_API = 'https://aihorde.net/api/v2';
-const HORDE_POLL_INTERVAL_MS = 2_000;
-const HORDE_POLL_TIMEOUT_MS = 90_000;
-// Fair-use quota per device: the first 6 images a day use the shared Cloudflare pool;
-// after that the request carries x-use-horde so heavy users spare the shared balance.
-const DAILY_IMAGE_KEY = 'velox_daily_images_v1';
-const DAILY_IMAGE_LIMIT = 6;
-
-const localDayKey = (): string => {
-  const d = new Date();
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-};
-
-const readDailyImageCount = (): number => {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(DAILY_IMAGE_KEY) || '') as { date?: string; count?: number };
-    return parsed.date === localDayKey() && typeof parsed.count === 'number' ? parsed.count : 0;
-  } catch {
-    return 0;
-  }
-};
-
-const bumpDailyImageCount = (): void => {
-  try {
-    localStorage.setItem(DAILY_IMAGE_KEY, JSON.stringify({ date: localDayKey(), count: readDailyImageCount() + 1 }));
-  } catch {}
-};
+// Puter.js runs text-to-image entirely in the browser (no server relay). FLUX.1 Schnell is the
+// primary model; the Gemini image models are tried automatically when the first choice fails.
+const PUTER_IMAGE_MODELS = ['@cf/black-forest-labs/flux-1-schnell', 'gemini-2.5-flash-image', 'gemini-3.1-flash-image'];
 // Queries that almost always need live data, so the UI can show the web-search indicator.
 const LIVE_INFO_QUERY = /(طقس|أخبار|عاجل|أسعار|سعر|صرف|عملة|دولار|يورو|ريال|بتكوين|بيتكوين|ذهب|أسهم|بورصة|مباراة|نتيجة|الدوري|weather|forecast|news|price|prices|stock|earnings|exchange rate|score|match|latest|current|today|tonight|who is|release date)/i;
 const isLiveInfoQuery = (text: string): boolean => LIVE_INFO_QUERY.test(text);
@@ -316,55 +283,84 @@ async function downloadImage(src: string, baseName: string): Promise<void> {
   }
 }
 
-// Generated FLUX images arrive as ~1.5 MB base64 payloads. Re-encoding them on a canvas keeps
-// every pixel (no downscaling) but stores a WebP, or a 0.82 JPEG where WebP is unsupported,
-// at roughly 120 KB so localStorage never fills up.
-async function compressGeneratedImage(src: string): Promise<string> {
-  if (!/^data:image\//i.test(src) || /^data:image\/webp/i.test(src)) return src;
-  try {
-    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('تعذّر فك ترميز الصورة.'));
-      el.src = src;
+async function waitForPuter(timeoutMs = 15_000): Promise<PuterSDK> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (window.puter) return window.puter;
+    if (Date.now() >= deadline) {
+      throw new Error('تعذّر تحميل Puter.js. تحقّق من اتصال الإنترنت ثم أعد تحميل الصفحة.');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+}
+
+function puterErrorMessage(error: unknown): string {
+  const candidate = error as { message?: unknown; errorCode?: unknown; code?: unknown } | null;
+  const code =
+    typeof candidate?.errorCode === 'string'
+      ? candidate.errorCode
+      : typeof candidate?.code === 'string'
+        ? candidate.code
+        : '';
+  const message = typeof candidate?.message === 'string' ? candidate.message : '';
+  if (code === 'moderation_flagged') return 'رفض نموذج الصور هذا الوصف. جرّب وصفاً مختلفاً.';
+  if (code === 'insufficient_funds') return 'رصيد Puter غير كافٍ لهذا النموذج. سجّل الدخول من الإعدادات أو جرّب لاحقاً.';
+  if (message && !/unauthorized|log ?in|401/i.test(message)) return message;
+  return 'تعذّر توليد الصورة عبر Puter. سجّل الدخول من الإعدادات ثم أعد المحاولة.';
+}
+
+// Puter returns an HTMLImageElement whose src may be a temporary hosted URL. Drawing it on a
+// canvas gives a compact 0.85 JPEG data URL that survives reloads inside the gallery.
+async function imageElementToJpeg(image: HTMLImageElement, quality = 0.85): Promise<string> {
+  if (!image.complete) {
+    await new Promise<void>((resolve) => {
+      image.onload = () => resolve();
+      image.onerror = () => resolve();
     });
-    const width = image.naturalWidth || 1024;
-    const height = image.naturalHeight || 1024;
+  }
+  try {
+    await image.decode?.();
+  } catch {}
+
+  const width = image.naturalWidth || image.width;
+  const height = image.naturalHeight || image.height;
+  if (width && height) {
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
-    if (!ctx) return src;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(image, 0, 0, width, height);
-    let encoded = canvas.toDataURL('image/webp', 0.82);
-    if (!encoded.startsWith('data:image/webp')) encoded = canvas.toDataURL('image/jpeg', 0.82);
-    return encoded && encoded.length < src.length ? encoded : src;
-  } catch {
-    // A failed re-encode must never block the image: keep the original payload.
-    return src;
+    if (ctx) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(image, 0, 0, width, height);
+      try {
+        const encoded = canvas.toDataURL('image/jpeg', quality);
+        if (encoded.startsWith('data:image/jpeg')) return encoded;
+      } catch {
+        // Cross-origin hosted images taint the canvas; retry through a fetched blob below.
+      }
+    }
   }
-}
 
-// AI Horde hands back a temporary CDN link. Inlining it as a data URL keeps the image in
-// the gallery after reloads; when the CDN blocks CORS the raw link still renders fine.
-async function embedExternalImage(url: string): Promise<string> {
   try {
-    const res = await fetch(url, { cache: 'no-store' });
-    if (!res.ok) return url;
+    const res = await fetch(image.src);
     const blob = await res.blob();
-    if (!blob.type.startsWith('image/') || blob.size === 0) return url;
-    const dataUrl = await new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-      reader.onerror = () => resolve('');
-      reader.readAsDataURL(blob);
-    });
-    return dataUrl || url;
-  } catch {
-    return url;
-  }
+    if (blob.type.startsWith('image/') && blob.size > 0) {
+      const bitmap = await createImageBitmap(blob);
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, bitmap.width, bitmap.height);
+        ctx.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        return canvas.toDataURL('image/jpeg', quality);
+      }
+    }
+  } catch {}
+  return image.src;
 }
 
 function isQuotaError(error: unknown): boolean {
@@ -562,9 +558,8 @@ export default function App() {
   const [imageMode, setImageMode] = useState(false);
   const [imageStyle, setImageStyle] = useState<string | null>(null);
   const [webSearch, setWebSearch] = useState<boolean>(() => localStorage.getItem(WEB_SEARCH_KEY) !== '0');
-  const [cfAccountId, setCfAccountId] = useState<string>(() => localStorage.getItem(CF_ACCOUNT_KEY) || '');
-  const [cfApiToken, setCfApiToken] = useState<string>(() => localStorage.getItem(CF_TOKEN_KEY) || '');
-  const [comfyUrl, setComfyUrl] = useState<string>(() => localStorage.getItem(COMFY_URL_KEY) || '');
+  const [puterUser, setPuterUser] = useState<{ username?: string; email?: string } | null>(null);
+  const [puterBusy, setPuterBusy] = useState(false);
   const [enhancing, setEnhancing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -605,9 +600,22 @@ export default function App() {
   }, []);
   useEffect(() => { try { localStorage.setItem(PERSONA_KEY, personaId); } catch {} }, [personaId]);
   useEffect(() => { try { localStorage.setItem(WEB_SEARCH_KEY, webSearch ? '1' : '0'); } catch {} }, [webSearch]);
-  useEffect(() => { try { localStorage.setItem(CF_ACCOUNT_KEY, cfAccountId.trim()); } catch {} }, [cfAccountId]);
-  useEffect(() => { try { localStorage.setItem(CF_TOKEN_KEY, cfApiToken.trim()); } catch {} }, [cfApiToken]);
-  useEffect(() => { try { localStorage.setItem(COMFY_URL_KEY, comfyUrl.trim()); } catch {} }, [comfyUrl]);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const puter = await waitForPuter().catch(() => null);
+      if (!puter || cancelled) return;
+      try {
+        if (puter.auth.isSignedIn()) {
+          const user = await puter.auth.getUser();
+          if (!cancelled) setPuterUser({ username: user?.username, email: user?.email });
+        }
+      } catch {}
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   useEffect(() => {
     const onPrompt = (e: Event) => {
       e.preventDefault();
@@ -953,55 +961,25 @@ export default function App() {
     let prompt = base;
     if (hasArabic(base)) prompt = await translatePrompt(base);
 
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    const localComfyUrl = comfyUrl.trim();
-    if (localComfyUrl) headers['x-comfyui-url'] = localComfyUrl;
-    const byokId = cfAccountId.trim();
-    const byokToken = cfApiToken.trim();
-    if (byokId && byokToken) {
-      headers['x-cf-account-id'] = byokId;
-      headers['x-cf-api-token'] = byokToken;
-    }
-    if (readDailyImageCount() >= DAILY_IMAGE_LIMIT) {
-      headers['x-use-horde'] = 'true';
-    }
-
-    const res = await fetch('/api/image', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ prompt }),
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) {
-      throw new Error((data && typeof data.error === 'string' && data.error) || `فشل توليد الصورة (${res.status})`);
-    }
-
-    let rawSrc = data && typeof data.image === 'string' ? data.image : '';
-    if (!rawSrc && data && data.pending === true && typeof data.hordeId === 'string' && data.hordeId) {
-      const hordeId = encodeURIComponent(data.hordeId);
-      setStatusText('جارٍ إنشاء الصورة على شبكة AI Horde... حتى دقيقة تقريباً');
-      const deadline = Date.now() + HORDE_POLL_TIMEOUT_MS;
-      while (!rawSrc && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, HORDE_POLL_INTERVAL_MS));
-        let check: { done?: boolean; faulted?: boolean } | null = null;
-        try {
-          const checkRes = await fetch(`${HORDE_API}/generate/check/${hordeId}`, { cache: 'no-store' });
-          check = await checkRes.json().catch(() => null);
-        } catch {
-          check = null;
+    const puter = await waitForPuter();
+    let image: HTMLImageElement | null = null;
+    let lastError: unknown = null;
+    for (const model of PUTER_IMAGE_MODELS) {
+      setStatusText(`جارٍ إنشاء الصورة عبر ${model.split('/').pop()}...`);
+      try {
+        const candidate = await puter.ai.txt2img(prompt, { model });
+        if (candidate && candidate.src) {
+          image = candidate;
+          break;
         }
-        if (check?.faulted) throw new Error('فشل توليد الصورة على شبكة AI Horde. حاول مرة أخرى.');
-        if (!check?.done) continue;
-        const statusRes = await fetch(`${HORDE_API}/generate/status/${hordeId}`, { cache: 'no-store' });
-        const status = await statusRes.json().catch(() => null);
-        const img = status?.generations?.[0]?.img;
-        if (typeof img === 'string' && img) rawSrc = await embedExternalImage(img);
+      } catch (error) {
+        lastError = error;
       }
-      if (!rawSrc) throw new Error('استغرق توليد الصورة وقتاً أطول من المتوقع. أعد المحاولة.');
     }
-    if (!rawSrc) throw new Error('لم تُرجع خدمة الصور صورة صالحة.');
-    const src = await compressGeneratedImage(rawSrc);
-    bumpDailyImageCount();
+    if (!image) throw new Error(puterErrorMessage(lastError));
+
+    setStatusText('جارٍ تجهيز الصورة وحفظها...');
+    const src = await imageElementToJpeg(image);
 
     return {
       id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -1011,6 +989,33 @@ export default function App() {
       imagePrompt: prompt,
       timestamp: Date.now(),
     };
+  };
+
+  const handlePuterSignIn = async () => {
+    setPuterBusy(true);
+    try {
+      const puter = await waitForPuter();
+      await puter.auth.signIn();
+      const user = await puter.auth.getUser();
+      setPuterUser({ username: user?.username, email: user?.email });
+    } catch (error) {
+      alert(puterErrorMessage(error));
+    } finally {
+      setPuterBusy(false);
+    }
+  };
+
+  const handlePuterSignOut = async () => {
+    setPuterBusy(true);
+    try {
+      const puter = await waitForPuter();
+      await puter.auth.signOut();
+      setPuterUser(null);
+    } catch (error) {
+      alert(puterErrorMessage(error));
+    } finally {
+      setPuterBusy(false);
+    }
   };
 
   const requestChat = async (history: Message[], att: Attachment | null): Promise<string> => {
@@ -2041,55 +2046,35 @@ export default function App() {
                 className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
               />
             </div>
-            <div className="space-y-2 rounded-xl border border-indigo-500/40 bg-indigo-500/5 p-3">
-              <p className="text-xs font-bold text-indigo-600 dark:text-indigo-300">🖥️ رابط خادم ComfyUI المحلي/السحابي (غير محدود)</p>
+            <div className="space-y-2 rounded-xl border border-sky-500/40 bg-sky-500/5 p-3">
+              <p className="text-xs font-bold text-sky-600 dark:text-sky-300">🖼️ حساب Puter للصور</p>
               <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                شغّل start_velox_gpu.bat على جهازك، ثم الصق هنا رابط trycloudflare الظاهر في نافذة النفق (أو http://127.0.0.1:8188 محلياً). يُجرَّب هذا الخادم أولاً لكل صورة، وإذا كان جهازك مغلقاً يعود التوليد تلقائياً إلى السحابة دون أي خطأ.
+                توليد الصور يعمل مباشرة من المتصفح عبر Puter.js بنموذج FLUX.1-schnell، مع Gemini كاحتياطي تلقائي. سجّل الدخول بحساب Puter لمتابعة توليد الصور دون انقطاع.
               </p>
-              <input
-                dir="ltr"
-                type="url"
-                value={comfyUrl}
-                onChange={(e) => setComfyUrl(e.target.value)}
-                placeholder="https://xxxx.trycloudflare.com"
-                autoComplete="off"
-                spellCheck={false}
-                className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
-              />
-            </div>
-            <div className="space-y-2 rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-3">
-              <p className="text-xs font-bold text-emerald-600 dark:text-emerald-300">🔑 مفتاح الصور الخاص (اختياري - غير محدود)</p>
-              <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                التوليد يعمل مجاناً بدون أي إعداد. أضف مفتاح Cloudflare الخاص بك لتوليد مئات الصور يومياً دون انتظار أو استهلاك رصيد الخادم.
-              </p>
-              <input
-                dir="ltr"
-                type="text"
-                value={cfAccountId}
-                onChange={(e) => setCfAccountId(e.target.value)}
-                placeholder="Cloudflare Account ID (اختياري)"
-                autoComplete="off"
-                spellCheck={false}
-                className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
-              />
-              <input
-                dir="ltr"
-                type="password"
-                value={cfApiToken}
-                onChange={(e) => setCfApiToken(e.target.value)}
-                placeholder="Cloudflare API Token (اختياري)"
-                autoComplete="off"
-                spellCheck={false}
-                className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
-              />
-              <a
-                href="https://developers.cloudflare.com/workers-ai/get-started/rest-api/"
-                target="_blank"
-                rel="noreferrer"
-                className="inline-block text-[11px] font-medium text-emerald-600 hover:underline dark:text-emerald-300"
-              >
-                كيف أحصل على مفتاح مجاني من Cloudflare؟ (شرح مختصر)
-              </a>
+              {puterUser ? (
+                <div className="space-y-2">
+                  <p dir="ltr" className="truncate text-xs font-medium text-emerald-600 dark:text-emerald-300">
+                    ✓ {puterUser.username || puterUser.email || 'متصل بحساب Puter'}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={puterBusy}
+                    onClick={handlePuterSignOut}
+                    className="w-full rounded-lg bg-red-600/20 py-2 text-xs font-medium text-red-600 hover:bg-red-600/30 disabled:opacity-50 dark:text-red-300"
+                  >
+                    {puterBusy ? 'جارٍ الخروج...' : 'تسجيل الخروج من Puter'}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={puterBusy}
+                  onClick={handlePuterSignIn}
+                  className="w-full rounded-lg bg-sky-600 py-2 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                >
+                  {puterBusy ? 'جارٍ تسجيل الدخول...' : 'تسجيل الدخول بحساب Puter'}
+                </button>
+              )}
             </div>
             <div>
               <label className="mb-1 block text-xs text-[var(--text-muted)]">رمز قفل PIN (مشفّر SHA-256):</label>

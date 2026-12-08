@@ -2,12 +2,6 @@
   "functions": {
     "api/chat.ts": {
       "maxDuration": 60
-    },
-    "api/image.ts": {
-      "maxDuration": 60
-    },
-    "api/horde.ts": {
-      "maxDuration": 60
     }
   },
   "headers": [
