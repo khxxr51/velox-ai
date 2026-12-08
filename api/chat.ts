@@ -7,9 +7,16 @@ function modelCandidates(): string[] {
   return [...new Set([MODEL, ...MODEL_FALLBACKS])];
 }
 
-function isModelMissing(error: unknown): boolean {
+function shouldTryFallback(error: unknown): boolean {
   const raw = error instanceof Error ? error.message : String(error);
-  return raw.includes('NOT_FOUND') || raw.includes('404');
+  return (
+    raw.includes('NOT_FOUND') ||
+    raw.includes('404') ||
+    raw.includes('503') ||
+    raw.includes('429') ||
+    raw.includes('UNAVAILABLE') ||
+    raw.includes('RESOURCE_EXHAUSTED')
+  );
 }
 
 async function generateStable(
@@ -22,8 +29,8 @@ async function generateStable(
       return await ai.models.generateContent({ ...params, model });
     } catch (error) {
       lastError = error;
-      if (!isModelMissing(error)) throw error;
-      console.warn(`[api/chat] model ${model} unavailable, trying next`);
+      if (!shouldTryFallback(error)) throw error;
+      console.warn(`[api/chat] model ${model} failed transiently, trying fallback`);
     }
   }
   throw lastError;
