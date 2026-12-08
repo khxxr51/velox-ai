@@ -1,4 +1,6 @@
 @import "tailwindcss";
+@source "../index.html";
+@source "./";
 
 @theme {
   --font-sans: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
@@ -13,8 +15,8 @@
   }
 
   body {
-    background-color: #090C12;
-    color: #E5E9F0;
+    background-color: #212121;
+    color: #ececec;
     letter-spacing: 0.005em;
   }
 }

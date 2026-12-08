@@ -4,7 +4,7 @@ import { MarkdownRenderer } from './components/MarkdownRenderer';
 import { LiveVoiceModal } from './LiveVoiceModal';
 import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
 
-interface Message { id: string; role: 'user' | 'assistant'; content: string; image?: string; fileName?: string; timestamp: number; }
+interface Message { id: string; role: 'user' | 'assistant'; content: string; image?: string; imagePrompt?: string; fileName?: string; timestamp: number; }
 interface ChatSession { id: string; title: string; messages: Message[]; updatedAt: number; pinned?: boolean; }
 interface UserSettings { customInstructions: string; assistantTone: string; theme: 'dark' | 'light'; pinCode: string; }
 interface UserAccount { id: string; name: string; password: string; settings: UserSettings; sessions: ChatSession[]; }
@@ -17,6 +17,100 @@ const LOGIN_GUARD_KEY = 'velox_ai_login_guard_v1';
 const HASH_PREFIX = 'sha256';
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCK_MS = 30_000;
+
+const AR_IMAGE_STRONG = [
+  'صوره', 'صور', 'صمم', 'تصميم', 'ارسم', 'رسم', 'تخيل', 'رسمه', 'لوحه', 'خلفيه',
+  'شعار', 'لوجو', 'بوستر', 'كرتون', 'انمي',
+];
+// Ambiguous words (e.g. "الولد", "حول الموضوع") are confirmed with the AI intent check first.
+const AR_IMAGE_WEAK = ['انشي', 'ولد', 'اعمل', 'سوي', 'حول'];
+const EN_IMAGE_STRONG = [
+  '3d', '4k', 'illustration', 'render', 'lighting', 'masterpiece', 'draw', 'paint',
+  'sketch', 'portrait', 'realistic',
+];
+const EN_IMAGE_WEAK = ['generate'];
+
+function arabicKeywordRegex(words: string[]): RegExp {
+  return new RegExp(
+    `(?:^|[\\s،,.;:!؟?"'()\\[\\]{}\\-])(?:ال|وال|بال|كال|فال|لل|و|ب|ل|ف|ك)?(?:${words.join('|')})(?=$|[\\s،,.;:!؟?"'()\\[\\]{}\\-])`
+  );
+}
+
+const AR_STRONG_RE = arabicKeywordRegex(AR_IMAGE_STRONG);
+const AR_WEAK_RE = arabicKeywordRegex(AR_IMAGE_WEAK);
+const EN_STRONG_RE = new RegExp(`\\b(?:${EN_IMAGE_STRONG.join('|')})\\b`, 'i');
+const EN_WEAK_RE = new RegExp(`\\b(?:${EN_IMAGE_WEAK.join('|')})\\b`, 'i');
+
+function normalizeArabic(value: string): string {
+  return value
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .toLowerCase();
+}
+
+function hasStrongImageKeyword(text: string): boolean {
+  const normalized = normalizeArabic(text);
+  return AR_STRONG_RE.test(normalized) || EN_STRONG_RE.test(normalized);
+}
+
+function hasWeakImageKeyword(text: string): boolean {
+  const normalized = normalizeArabic(text);
+  return AR_WEAK_RE.test(normalized) || EN_WEAK_RE.test(normalized);
+}
+
+function hasArabic(text: string): boolean {
+  return /[\u0600-\u06FF]/.test(text);
+}
+
+function timeGroup(timestamp: number): 'today' | 'yesterday' | 'older' {
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 86_400_000;
+  if (timestamp >= startOfToday) return 'today';
+  if (timestamp >= startOfYesterday) return 'yesterday';
+  return 'older';
+}
+
+function extractImageSrc(result: unknown): string {
+  if (!result) return '';
+  if (typeof result === 'string') return result;
+  const obj = result as { src?: unknown; url?: unknown };
+  if (typeof obj.src === 'string' && obj.src) return obj.src;
+  if (typeof obj.url === 'string' && obj.url) return obj.url;
+  return '';
+}
+
+async function downloadImage(src: string, baseName: string): Promise<void> {
+  const pickExt = (): string => {
+    const dataMatch = /^data:image\/([a-z0-9.+-]+)/i.exec(src);
+    if (dataMatch) {
+      const ext = dataMatch[1].toLowerCase();
+      return ext === 'jpeg' ? 'jpg' : ext.split('+')[0];
+    }
+    const urlMatch = /\.(png|jpe?g|webp|gif)(?:[?#]|$)/i.exec(src);
+    return urlMatch ? urlMatch[1].toLowerCase() : 'png';
+  };
+  const name = `${baseName}.${pickExt()}`;
+  try {
+    const res = await fetch(src);
+    if (!res.ok) throw new Error('fetch failed');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = name;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  } catch {
+    window.open(src, '_blank', 'noopener');
+  }
+}
 
 function randomSalt(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -61,6 +155,31 @@ function writeLoginGuard(guard: Record<string, LoginGuardEntry>) {
   try { localStorage.setItem(LOGIN_GUARD_KEY, JSON.stringify(guard)); } catch {}
 }
 
+function VeloxLogo({ size = 28 }: { size?: number }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="inline-flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 font-bold text-white shadow-md shadow-emerald-500/20"
+      style={{ width: size, height: size, fontSize: Math.round(size * 0.46) }}
+    >
+      V
+    </span>
+  );
+}
+
+function MsgAction({ onClick, title, children }: { onClick: () => void; title?: string; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={title}
+      className="rounded-lg px-2 py-1 text-[11px] text-gray-400 transition-colors hover:bg-white/5 hover:text-gray-200"
+    >
+      {children}
+    </button>
+  );
+}
+
 export default function App() {
   const [accounts, setAccounts] = useState<UserAccount[]>(() => {
     try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch { return []; }
@@ -84,16 +203,23 @@ export default function App() {
   const [attachment, setAttachment] = useState<Attachment | null>(null);
   const [search, setSearch] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [statusText, setStatusText] = useState('');
+  const [imageMode, setImageMode] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [dictating, setDictating] = useState(false);
   const [liveOpen, setLiveOpen] = useState(false);
+  const [revealCounts, setRevealCounts] = useState<Record<string, number>>({});
+
   const endRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dictationRef = useRef<SpeechRecognition | null>(null);
+  const typerRef = useRef<Record<string, number>>({});
 
   useEffect(() => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(accounts)); } catch {} }, [accounts]);
   useEffect(() => {
@@ -104,6 +230,16 @@ export default function App() {
     const id = setInterval(() => setTick(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
+  useEffect(() => () => {
+    Object.values(typerRef.current).forEach((timer) => window.clearInterval(timer));
+    typerRef.current = {};
+  }, []);
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [input]);
 
   const currentUser = accounts.find((a) => a.id === activeUserId) || null;
   const activeSession = currentUser?.sessions.find((s) => s.id === activeSessionId) || null;
@@ -114,7 +250,7 @@ export default function App() {
   const loginLockRemaining = pendingGuard && pendingGuard.lockUntil > tick ? Math.ceil((pendingGuard.lockUntil - tick) / 1000) : 0;
   const pinLockRemaining = pinLockUntil > tick ? Math.ceil((pinLockUntil - tick) / 1000) : 0;
 
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [displayedMessages, isLoading]);
+  useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [displayedMessages, isLoading, revealCounts]);
 
   const updateCurrentUser = (updater: (user: UserAccount) => UserAccount) => {
     if (!currentUser) return;
@@ -230,7 +366,7 @@ export default function App() {
     applyAttachmentFromFile(file);
   };
 
-  const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const item = Array.from(e.clipboardData.items).find((it) => it.kind === 'file' && it.type.startsWith('image/'));
     const pasted = item?.getAsFile();
     if (!pasted) return;
@@ -240,54 +376,208 @@ export default function App() {
     applyAttachmentFromFile(named);
   };
 
+  // ---------- Typewriter ----------
+  const stopTyper = (id: string) => {
+    const timer = typerRef.current[id];
+    if (timer) {
+      window.clearInterval(timer);
+      delete typerRef.current[id];
+    }
+  };
+
+  const startTypewriter = (id: string, text: string) => {
+    stopTyper(id);
+    const words = text.split(/\s+/).filter(Boolean);
+    if (words.length === 0) return;
+    let shown = 0;
+    setRevealCounts((p) => ({ ...p, [id]: 0 }));
+    const chunk = Math.max(1, Math.ceil(words.length / 140));
+    const timer = window.setInterval(() => {
+      shown += chunk;
+      if (shown >= words.length) {
+        stopTyper(id);
+        setRevealCounts((p) => {
+          const next = { ...p };
+          delete next[id];
+          return next;
+        });
+      } else {
+        setRevealCounts((p) => ({ ...p, [id]: shown }));
+      }
+    }, 24);
+    typerRef.current[id] = timer;
+  };
+
+  const displayedContent = (m: Message): string => {
+    const count = revealCounts[m.id];
+    if (m.role !== 'assistant' || typeof count !== 'number') return m.content;
+    const words = m.content.split(/\s+/).filter(Boolean);
+    return words.slice(0, Math.max(1, count)).join(' ');
+  };
+
+  // ---------- Chat + image pipeline ----------
+  const postChat = async (body: unknown) => {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((data && typeof data.error === 'string' && data.error) || `فشل الطلب (${res.status})`);
+    return data as { text?: string; intent?: string; error?: string } | null;
+  };
+
+  const detectIntent = async (text: string, forceImage = false): Promise<'IMAGE' | 'CHAT'> => {
+    if (forceImage || imageMode) return 'IMAGE';
+    if (hasStrongImageKeyword(text)) return 'IMAGE';
+    try {
+      const data = await postChat({ mode: 'intent', text });
+      return data?.intent === 'IMAGE' ? 'IMAGE' : 'CHAT';
+    } catch {
+      // If the classifier is unreachable, fall back to the keyword hint.
+      return hasWeakImageKeyword(text) ? 'IMAGE' : 'CHAT';
+    }
+  };
+
+  const translatePrompt = async (text: string): Promise<string> => {
+    try {
+      const data = await postChat({ mode: 'translate', text });
+      const english = typeof data?.text === 'string' ? data.text.trim() : '';
+      return english || text;
+    } catch {
+      return text;
+    }
+  };
+
+  const generateImageMessage = async (userText: string): Promise<Message> => {
+    const puter = window.puter;
+    if (!puter?.ai?.txt2img) {
+      throw new Error('تعذّر تحميل مكتبة Puter.js. تأكد من اتصال الإنترنت ثم أعد المحاولة.');
+    }
+    let prompt = userText;
+    if (hasArabic(userText)) prompt = await translatePrompt(userText);
+
+    const models = ['gpt-image-1.5', 'black-forest-labs/FLUX.1-schnell'];
+    let lastError: unknown = null;
+    for (const model of models) {
+      try {
+        const result = await puter.ai.txt2img(prompt, { model });
+        const src = extractImageSrc(result);
+        if (!src) throw new Error('لم تُرجع خدمة الصور صورة صالحة.');
+        return {
+          id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          role: 'assistant',
+          content: 'تم إنشاء الصورة بناءً على وصفك 🎨',
+          image: src,
+          imagePrompt: prompt,
+          timestamp: Date.now(),
+        };
+      } catch (error) {
+        lastError = error;
+        console.warn(`[velox] txt2img failed with ${model}`, error);
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('تعذّر إنشاء الصورة. أعد المحاولة.');
+  };
+
+  const requestChat = async (history: Message[], att: Attachment | null): Promise<string> => {
+    const data = await postChat({
+      messages: history.slice(-10).map((m) => ({ role: m.role, content: m.content })),
+      attachment: att ? { mimeType: att.mimeType, data: att.base64, name: att.name } : undefined,
+      settings: currentUser ? { tone: currentUser.settings.assistantTone, customInstructions: currentUser.settings.customInstructions } : undefined,
+    });
+    const reply = data && typeof data.text === 'string' ? data.text.trim() : '';
+    if (!reply) throw new Error('لم يصل رد من الخادم. أعد المحاولة.');
+    return reply;
+  };
+
+  const appendMsg = (sessionId: string | null, msg: Message) => {
+    if (isTempChat) {
+      setTempMessages((p) => [...p, msg]);
+    } else if (sessionId) {
+      updateCurrentUser((u) => ({
+        ...u,
+        sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: [...s.messages, msg], updatedAt: Date.now() } : s)),
+      }));
+    }
+  };
+
+  const runAssistantReply = async (
+    sessionId: string | null,
+    history: Message[],
+    att: Attachment | null,
+    forceImage = false,
+  ): Promise<string> => {
+    const question = [...history].reverse().find((m) => m.role === 'user')?.content || '';
+    setIsLoading(true);
+    setStatusText('جارٍ التفكير...');
+    try {
+      const intent = att ? 'CHAT' : await detectIntent(question, forceImage);
+      if (intent === 'IMAGE') {
+        setStatusText('جارٍ إنشاء الصورة... قد يستغرق الأمر لحظات');
+        const botMsg = await generateImageMessage(question);
+        appendMsg(sessionId, botMsg);
+        return botMsg.content;
+      }
+      const reply = await requestChat(history, att);
+      const botMsg: Message = {
+        id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        role: 'assistant',
+        content: reply,
+        timestamp: Date.now(),
+      };
+      appendMsg(sessionId, botMsg);
+      startTypewriter(botMsg.id, reply);
+      return reply;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'حاول مرة أخرى';
+      const errMsg: Message = {
+        id: `err-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        role: 'assistant',
+        content: `⚠️ خطأ: ${sanitizeText(message)}`,
+        timestamp: Date.now(),
+      };
+      appendMsg(sessionId, errMsg);
+      return '';
+    } finally {
+      setIsLoading(false);
+      setStatusText('');
+    }
+  };
+
   const sendMessage = async (rawText: string, att: Attachment | null): Promise<string> => {
     if (!currentUser) return '';
     const question = sanitizeText(rawText).trim() || 'حلّل هذا الملف من فضلك.';
     const userMsg: Message = {
-      id: Date.now().toString(),
+      id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       role: 'user',
       content: question,
       image: att && !att.isPdf ? att.dataUrl : undefined,
       fileName: att?.isPdf ? att.name : undefined,
       timestamp: Date.now(),
     };
+    const history = [...displayedMessages, userMsg];
     let sessionId = activeSessionId;
-    const historyForAI = [...displayedMessages, userMsg];
 
-    if (isTempChat) setTempMessages(historyForAI);
-    else if (!sessionId) {
-      sessionId = Date.now().toString();
-      setActiveSessionId(sessionId);
-      updateCurrentUser((u) => ({ ...u, sessions: [{ id: sessionId!, title: question.slice(0, 35), messages: historyForAI, updatedAt: Date.now() }, ...u.sessions] }));
+    if (isTempChat) {
+      setTempMessages(history);
+    } else if (!sessionId) {
+      sessionId = `s-${Date.now()}`;
+      const sid = sessionId;
+      setActiveSessionId(sid);
+      updateCurrentUser((u) => ({
+        ...u,
+        sessions: [{ id: sid, title: question.slice(0, 40), messages: history, updatedAt: Date.now() }, ...u.sessions],
+      }));
     } else {
-      updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: historyForAI, updatedAt: Date.now() } : s)) }));
+      const sid = sessionId;
+      updateCurrentUser((u) => ({
+        ...u,
+        sessions: u.sessions.map((s) => (s.id === sid ? { ...s, messages: history, updatedAt: Date.now() } : s)),
+      }));
     }
 
-    setIsLoading(true);
-    try {
-      const res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: historyForAI.slice(-10).map((m) => ({ role: m.role, content: m.content })),
-          attachment: att ? { mimeType: att.mimeType, data: att.base64, name: att.name } : undefined,
-          settings: { tone: currentUser.settings.assistantTone, customInstructions: currentUser.settings.customInstructions },
-        }),
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) throw new Error((data && typeof data.error === 'string' && data.error) || `فشل الطلب (${res.status})`);
-      const reply = data && typeof data.text === 'string' && data.text.trim() ? data.text : 'لا يوجد رد.';
-      const botMsg: Message = { id: (Date.now() + 1).toString(), role: 'assistant', content: reply, timestamp: Date.now() };
-      if (isTempChat) setTempMessages((p) => [...p, botMsg]);
-      else updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: [...s.messages, botMsg], updatedAt: Date.now() } : s)) }));
-      return reply;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'حاول مرة أخرى';
-      const errMsg: Message = { id: (Date.now() + 1).toString(), role: 'assistant', content: `⚠️ خطأ: ${sanitizeText(message)}`, timestamp: Date.now() };
-      if (isTempChat) setTempMessages((p) => [...p, errMsg]);
-      else updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: [...s.messages, errMsg], updatedAt: Date.now() } : s)) }));
-      return '';
-    } finally { setIsLoading(false); }
+    return runAssistantReply(sessionId, history, att);
   };
 
   const handleSend = async () => {
@@ -298,6 +588,45 @@ export default function App() {
     setInput('');
     setAttachment(null);
     await sendMessage(trimmed, att);
+  };
+
+  const regenerate = async (assistantId: string) => {
+    if (isLoading || !currentUser) return;
+    const list = displayedMessages;
+    const idx = list.findIndex((m) => m.id === assistantId);
+    if (idx < 1) return;
+    const history = list.slice(0, idx);
+    if (history.length === 0 || history[history.length - 1].role !== 'user') return;
+    const wasImage = Boolean(list[idx].image);
+
+    stopTyper(assistantId);
+    setRevealCounts((p) => {
+      const next = { ...p };
+      delete next[assistantId];
+      return next;
+    });
+
+    if (isTempChat) {
+      setTempMessages(history);
+    } else if (activeSessionId) {
+      const sid = activeSessionId;
+      updateCurrentUser((u) => ({
+        ...u,
+        sessions: u.sessions.map((s) => (s.id === sid ? { ...s, messages: history, updatedAt: Date.now() } : s)),
+      }));
+    }
+
+    await runAssistantReply(activeSessionId, history, null, wasImage);
+  };
+
+  const copyMessage = async (m: Message) => {
+    try {
+      await navigator.clipboard.writeText(m.image ? m.imagePrompt || m.content : m.content);
+      setCopiedId(m.id);
+      setTimeout(() => setCopiedId((cur) => (cur === m.id ? null : cur)), 1600);
+    } catch {
+      alert('تعذّر النسخ إلى الحافظة.');
+    }
   };
 
   const toggleDictation = () => {
@@ -368,24 +697,60 @@ export default function App() {
     alert('تم حفظ رمز القفل بشكل مشفّر.');
   };
 
+  const startNewChat = () => {
+    setIsTempChat(false);
+    setActiveSessionId(null);
+    setSidebarOpen(false);
+  };
+
+  const startTempChat = () => {
+    setIsTempChat(true);
+    setTempMessages([]);
+    setSidebarOpen(false);
+  };
+
   if (!currentUser) {
     return (
-      <div dir="rtl" className="min-h-screen bg-[#131314] text-gray-100 flex items-center justify-center p-4">
-        <div className="bg-[#1e1f20] border border-gray-800 rounded-2xl w-full max-w-md p-6 space-y-4">
-          <h1 className="text-2xl font-bold text-center text-emerald-400">Velox AI</h1>
-          <form onSubmit={handleAuth} className="space-y-3">
-            <input type="text" placeholder="اسم المستخدم" value={nameInput} onChange={(e) => setNameInput(e.target.value)} className="w-full px-4 py-2.5 rounded-xl bg-[#131314] border border-gray-700 text-sm" />
-            <input type="password" placeholder="كلمة المرور" value={passInput} onChange={(e) => setPassInput(e.target.value)} className="w-full px-4 py-2.5 rounded-xl bg-[#131314] border border-gray-700 text-sm" />
+      <div dir="rtl" className="flex min-h-screen items-center justify-center bg-[#212121] p-4 text-[#ececec]">
+        <div className="w-full max-w-sm space-y-5">
+          <div className="space-y-2 text-center">
+            <div className="flex justify-center"><VeloxLogo size={52} /></div>
+            <h1 className="font-display text-2xl font-bold text-white">Velox AI</h1>
+            <p className="text-xs text-gray-400">مساعدك الذكي للمحادثة وتوليد الصور</p>
+          </div>
+          <form onSubmit={handleAuth} className="space-y-3 rounded-2xl border border-white/10 bg-[#171717] p-5">
+            <input
+              type="text"
+              placeholder="اسم المستخدم"
+              value={nameInput}
+              onChange={(e) => setNameInput(e.target.value)}
+              className="w-full rounded-xl border border-white/10 bg-[#2f2f2f] px-4 py-2.5 text-sm text-[#ececec] placeholder:text-gray-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
+            />
+            <input
+              type="password"
+              placeholder="كلمة المرور"
+              value={passInput}
+              onChange={(e) => setPassInput(e.target.value)}
+              className="w-full rounded-xl border border-white/10 bg-[#2f2f2f] px-4 py-2.5 text-sm text-[#ececec] placeholder:text-gray-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
+            />
             {authError && <p className="text-xs text-red-400">{authError}</p>}
             {loginLockRemaining > 0 && <p className="text-xs text-amber-400">🔒 الدخول مقفل — انتظر {loginLockRemaining} ثانية.</p>}
-            <button type="submit" disabled={loginLockRemaining > 0} className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-medium">{authMode === 'login' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}</button>
+            <button
+              type="submit"
+              disabled={loginLockRemaining > 0}
+              className="w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {authMode === 'login' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}
+            </button>
           </form>
           {accounts.length > 0 && authMode === 'login' && (
-            <div className="flex flex-wrap gap-2 pt-2 border-t border-gray-800">
-              {accounts.map((acc) => (<button key={acc.id} onClick={() => setNameInput(acc.name)} className="text-xs px-3 py-1 rounded-lg bg-[#2b2c2f]">{acc.name}</button>))}
+            <div className="flex flex-wrap gap-2 border-t border-white/10 pt-2">
+              {accounts.map((acc) => (
+                <button key={acc.id} onClick={() => setNameInput(acc.name)} className="rounded-lg bg-[#2f2f2f] px-3 py-1 text-xs text-gray-300 hover:bg-[#3a3a3a]">{acc.name}</button>
+              ))}
             </div>
           )}
-          <button onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }} className="w-full text-center text-xs text-emerald-400">
+          <button onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }} className="w-full text-center text-xs text-emerald-400 hover:text-emerald-300">
             {authMode === 'login' ? 'إنشاء حساب جديد' : 'العودة لتسجيل الدخول'}
           </button>
           <p className="text-center text-[10px] text-gray-500">كلمات المرور ورموز PIN محفوظة بصيغة SHA-256 مشفّرة.</p>
@@ -396,161 +761,399 @@ export default function App() {
 
   if (currentUser.settings.pinCode && !isUnlocked) {
     return (
-      <div dir="rtl" className="min-h-screen bg-[#131314] text-gray-100 flex items-center justify-center p-4">
-        <div className="bg-[#1e1f20] border border-gray-800 rounded-2xl w-full max-w-sm p-6 text-center space-y-4">
-          <h2 className="text-lg font-bold">🔒 أدخل رمز PIN</h2>
-          <input type="password" maxLength={6} inputMode="numeric" value={pinInput} onChange={(e) => setPinInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handlePinSubmit()} className="w-full text-center px-4 py-2 rounded-xl bg-[#131314] border border-gray-700" />
+      <div dir="rtl" className="flex min-h-screen items-center justify-center bg-[#212121] p-4 text-[#ececec]">
+        <div className="w-full max-w-sm space-y-4 rounded-2xl border border-white/10 bg-[#171717] p-6 text-center">
+          <div className="flex justify-center"><VeloxLogo size={44} /></div>
+          <h2 className="text-lg font-bold text-white">🔒 أدخل رمز PIN</h2>
+          <input
+            type="password"
+            maxLength={6}
+            inputMode="numeric"
+            value={pinInput}
+            onChange={(e) => setPinInput(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && handlePinSubmit()}
+            className="w-full rounded-xl border border-white/10 bg-[#2f2f2f] px-4 py-2 text-center text-[#ececec] focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
+          />
           {pinLockRemaining > 0 && <p className="text-xs text-amber-400">🔒 الإدخال مقفل — انتظر {pinLockRemaining} ثانية.</p>}
           <div className="flex gap-2">
-            <button onClick={handlePinSubmit} disabled={pinLockRemaining > 0} className="flex-1 py-2 rounded-xl bg-emerald-600 disabled:opacity-50 text-sm">فتح</button>
-            <button onClick={() => setActiveUserId(null)} className="px-4 py-2 rounded-xl bg-gray-800 text-xs">خروج</button>
+            <button onClick={handlePinSubmit} disabled={pinLockRemaining > 0} className="flex-1 rounded-xl bg-emerald-600 py-2 text-sm text-white hover:bg-emerald-500 disabled:opacity-50">فتح</button>
+            <button onClick={() => setActiveUserId(null)} className="rounded-xl bg-[#2f2f2f] px-4 py-2 text-xs text-gray-300 hover:bg-[#3a3a3a]">خروج</button>
           </div>
         </div>
       </div>
     );
   }
 
-  const isDark = currentUser.settings.theme === 'dark';
-  const filteredSessions = currentUser.sessions.filter((s) => s.title.toLowerCase().includes(search.toLowerCase())).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt);
+  const filteredSessions = currentUser.sessions
+    .filter((s) => s.title.toLowerCase().includes(search.trim().toLowerCase()))
+    .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt);
+  const pinnedSessions = filteredSessions.filter((s) => s.pinned);
+  const grouped: Record<'today' | 'yesterday' | 'older', ChatSession[]> = { today: [], yesterday: [], older: [] };
+  filteredSessions.filter((s) => !s.pinned).forEach((s) => grouped[timeGroup(s.updatedAt)].push(s));
+
+  const renderSessionRow = (s: ChatSession) => (
+    <div
+      key={s.id}
+      onClick={() => { setIsTempChat(false); setActiveSessionId(s.id); setSidebarOpen(false); }}
+      className={`group flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-2 text-[13px] transition-colors ${
+        !isTempChat && activeSessionId === s.id ? 'bg-[#2f2f2f] text-white' : 'text-[#ececec]/85 hover:bg-[#2f2f2f]'
+      }`}
+    >
+      {renamingId === s.id ? (
+        <input
+          autoFocus
+          value={renameValue}
+          onChange={(e) => setRenameValue(e.target.value)}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commitRename(s.id);
+            if (e.key === 'Escape') setRenamingId(null);
+          }}
+          onBlur={() => commitRename(s.id)}
+          className="min-w-0 flex-1 rounded-md border border-white/10 bg-[#212121] px-2 py-0.5 text-xs text-[#ececec] focus:outline-none"
+        />
+      ) : (
+        <span className="min-w-0 flex-1 truncate">
+          {s.pinned ? '📌 ' : ''}{s.title}
+        </span>
+      )}
+      <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex" onClick={(e) => e.stopPropagation()}>
+        <button title="إعادة تسمية" onClick={() => { setRenamingId(s.id); setRenameValue(s.title); }} className="rounded px-1 text-[11px] opacity-70 hover:opacity-100">✏️</button>
+        <button title={s.pinned ? 'إلغاء التثبيت' : 'تثبيت'} onClick={() => updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((x) => (x.id === s.id ? { ...x, pinned: !x.pinned } : x)) }))} className="rounded px-1 text-[11px] opacity-70 hover:opacity-100">{s.pinned ? '📍' : '📌'}</button>
+        <button title="حذف" onClick={() => { if (activeSessionId === s.id) setActiveSessionId(null); updateCurrentUser((u) => ({ ...u, sessions: u.sessions.filter((x) => x.id !== s.id) })); }} className="rounded px-1 text-[11px] opacity-70 hover:opacity-100">🗑️</button>
+      </div>
+    </div>
+  );
+
+  const sectionLabel = (text: string) => (
+    <div className="px-2 pb-1 pt-3 text-[11px] font-medium text-gray-500">{text}</div>
+  );
 
   return (
-    <div dir="rtl" className={`flex h-screen ${isDark ? 'bg-[#131314] text-gray-100' : 'bg-white text-gray-900'}`}>
-      <aside className={`fixed md:static inset-y-0 right-0 z-40 w-72 flex flex-col border-l transition-transform ${sidebarOpen ? 'translate-x-0' : 'translate-x-full md:translate-x-0'} ${isDark ? 'bg-[#171717] border-gray-800' : 'bg-gray-50 border-gray-200'}`}>
-        <div className="p-3 space-y-2 border-b border-gray-800/40">
-          <div className="flex gap-2">
-            <button onClick={() => { setIsTempChat(false); setActiveSessionId(null); setSidebarOpen(false); }} className="flex-1 py-2 rounded-xl bg-emerald-600 text-white text-xs font-medium">+ محادثة جديدة</button>
-            <button onClick={() => { setIsTempChat(true); setTempMessages([]); setSidebarOpen(false); }} className="px-3 py-2 rounded-xl border border-gray-700 text-xs">مؤقتة</button>
-          </div>
-          <input type="text" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="بحث في السجل..." className={`w-full px-3 py-1.5 rounded-lg text-xs border ${isDark ? 'bg-[#212121] border-gray-700' : 'bg-white border-gray-300'}`} />
+    <div dir="rtl" className="flex h-screen overflow-hidden bg-[#212121] text-[#ececec]">
+      {sidebarOpen && <div className="fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => setSidebarOpen(false)} />}
+      <aside className={`fixed inset-y-0 right-0 z-40 flex w-[260px] flex-col bg-[#171717] transition-transform duration-200 md:static md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : 'translate-x-full md:translate-x-0'}`}>
+        <div className="flex items-center gap-2 px-4 pb-1 pt-4">
+          <VeloxLogo size={30} />
+          <span className="font-display text-[15px] font-semibold text-white">Velox AI</span>
         </div>
-        <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          {filteredSessions.map((s) => (
-            <div key={s.id} onClick={() => { setIsTempChat(false); setActiveSessionId(s.id); setSidebarOpen(false); }} className={`flex items-center justify-between gap-1 px-3 py-2 rounded-xl cursor-pointer text-xs ${activeSessionId === s.id && !isTempChat ? 'bg-emerald-600/20 text-emerald-400' : 'hover:bg-gray-800/50'}`}>
-              {renamingId === s.id ? (
-                <input
-                  autoFocus
-                  value={renameValue}
-                  onChange={(e) => setRenameValue(e.target.value)}
-                  onClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') commitRename(s.id);
-                    if (e.key === 'Escape') setRenamingId(null);
-                  }}
-                  onBlur={() => commitRename(s.id)}
-                  className={`flex-1 min-w-0 px-2 py-0.5 rounded-md border text-xs ${isDark ? 'bg-[#131314] border-gray-700' : 'bg-white border-gray-300'}`}
-                />
-              ) : (
-                <span className="truncate flex-1">{s.pinned ? '📌 ' : ''}{s.title}</span>
-              )}
-              <div className="flex gap-1" onClick={(e) => e.stopPropagation()}>
-                <button title="إعادة تسمية" onClick={() => { setRenamingId(s.id); setRenameValue(s.title); }}>✏️</button>
-                <button title="تثبيت" onClick={() => updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((x) => (x.id === s.id ? { ...x, pinned: !x.pinned } : x)) }))}>📌</button>
-                <button title="حذف" onClick={() => { if (activeSessionId === s.id) setActiveSessionId(null); updateCurrentUser((u) => ({ ...u, sessions: u.sessions.filter((x) => x.id !== s.id) })); }}>🗑️</button>
-              </div>
-            </div>
-          ))}
-        </div>
-        <div className="p-3 border-t border-gray-800/40 space-y-2 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="font-bold">👤 {currentUser.name}</span>
-            <button onClick={() => setSettingsOpen(true)} className="px-2.5 py-1 rounded-lg bg-gray-800 text-white">⚙️ الإعدادات</button>
+
+        <div className="space-y-2 p-3">
+          <button
+            onClick={startNewChat}
+            className="flex w-full items-center justify-between rounded-xl border border-white/10 px-3 py-2 text-sm text-[#ececec] transition-colors hover:bg-[#2f2f2f]"
+          >
+            <span>محادثة جديدة</span>
+            <span className="text-lg leading-none">+</span>
+          </button>
+          <button
+            onClick={startTempChat}
+            className={`w-full rounded-xl px-3 py-1.5 text-xs transition-colors ${isTempChat ? 'bg-[#2f2f2f] text-amber-300' : 'text-gray-400 hover:bg-[#2f2f2f]'}`}
+          >
+            👻 دردشة مؤقتة (بدون حفظ)
+          </button>
+          <div className="relative">
+            <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-500">🔍</span>
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="بحث في المحادثات"
+              className="w-full rounded-lg bg-[#2f2f2f] py-1.5 pl-3 pr-8 text-xs text-[#ececec] placeholder:text-gray-500 focus:outline-none focus:ring-1 focus:ring-white/15"
+            />
           </div>
-          <button onClick={() => { setActiveUserId(null); setIsUnlocked(false); stopSpeaking(); setSpeakingId(null); setIsTempChat(false); }} className="w-full py-1.5 rounded-lg text-red-400 hover:bg-red-500/10">تسجيل الخروج</button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-2 pb-2">
+          {pinnedSessions.length > 0 && (
+            <>
+              {sectionLabel('المثبتة')}
+              {pinnedSessions.map(renderSessionRow)}
+            </>
+          )}
+          {grouped.today.length > 0 && (
+            <>
+              {sectionLabel('اليوم')}
+              {grouped.today.map(renderSessionRow)}
+            </>
+          )}
+          {grouped.yesterday.length > 0 && (
+            <>
+              {sectionLabel('أمس')}
+              {grouped.yesterday.map(renderSessionRow)}
+            </>
+          )}
+          {grouped.older.length > 0 && (
+            <>
+              {sectionLabel('السابقة')}
+              {grouped.older.map(renderSessionRow)}
+            </>
+          )}
+          {filteredSessions.length === 0 && (
+            <p className="px-2 py-6 text-center text-xs text-gray-500">لا توجد محادثات بعد.</p>
+          )}
+        </div>
+
+        <div className="space-y-1 border-t border-white/10 p-2">
+          <div className="flex items-center justify-between px-2 py-1">
+            <span className="min-w-0 truncate text-xs font-medium text-gray-300">👤 {currentUser.name}</span>
+            <button
+              onClick={() => setSettingsOpen(true)}
+              title="الإعدادات والأمان"
+              className="rounded-lg px-2 py-1 text-sm text-gray-400 transition-colors hover:bg-[#2f2f2f] hover:text-white"
+            >
+              ⚙️
+            </button>
+          </div>
+          <button
+            onClick={() => { setActiveUserId(null); setIsUnlocked(false); stopSpeaking(); setSpeakingId(null); setIsTempChat(false); }}
+            className="w-full rounded-lg px-3 py-1.5 text-left text-xs text-red-400 transition-colors hover:bg-red-500/10"
+          >
+            ↩ تسجيل الخروج
+          </button>
         </div>
       </aside>
 
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className={`flex items-center justify-between px-4 py-3 border-b ${isDark ? 'border-gray-800 bg-[#1e1f20]' : 'border-gray-200 bg-gray-50'}`}>
-          <div className="flex items-center gap-2">
-            <button onClick={() => setSidebarOpen(!sidebarOpen)} className="md:hidden px-2.5 py-1 rounded-lg bg-gray-800 text-white">☰</button>
-            <h1 className="font-bold">Velox AI {isTempChat && <span className="text-xs text-amber-400">(مؤقتة)</span>}</h1>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-12 shrink-0 items-center gap-2 px-3 md:px-4">
+          <button
+            onClick={() => setSidebarOpen(true)}
+            className="rounded-lg px-2 py-1.5 text-sm text-gray-300 hover:bg-[#2f2f2f] md:hidden"
+            aria-label="القائمة"
+          >
+            ☰
+          </button>
+          <div className="flex-1 text-center text-[13px] font-medium text-gray-400">
+            Velox AI {isTempChat && <span className="text-amber-400/90">· مؤقتة</span>}
           </div>
-          {currentUser.settings.pinCode && <button onClick={() => setIsUnlocked(false)} className="text-xs px-3 py-1 rounded-lg bg-gray-800 text-white">🔒 قفل</button>}
+          {currentUser.settings.pinCode ? (
+            <button onClick={() => setIsUnlocked(false)} title="قفل الشاشة" className="rounded-lg px-2 py-1.5 text-sm text-gray-300 hover:bg-[#2f2f2f]">🔒</button>
+          ) : (
+            <span className="w-8" />
+          )}
         </header>
-        <main className="flex-1 overflow-y-auto p-4">
-          <div className="max-w-3xl mx-auto space-y-4">
-            {displayedMessages.length === 0 && <div className="text-center mt-24 text-gray-400 text-sm">أهلاً {currentUser.name} 👋 ابدأ محادثتك أو أرفق صورة/PDF للتحليل أو اضغط 📞 للمحادثة الصوتية</div>}
-            {displayedMessages.map((m) => (
-              <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-start' : 'items-end'}`}>
-                <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm ${m.role === 'user' ? 'bg-emerald-600 text-white whitespace-pre-wrap' : isDark ? 'bg-[#1e1f20] border border-gray-800' : 'bg-gray-100'}`}>
-                  {m.role === 'assistant' ? <MarkdownRenderer content={m.content} /> : <p>{m.content}</p>}
-                  {m.image && (
-                    <img src={m.image} alt={m.fileName || 'مرفق'} className="mt-2 rounded-xl max-w-full max-h-72 object-contain border border-white/20" />
-                  )}
-                  {m.fileName && (
-                    <div className={`mt-2 inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg ${m.role === 'user' ? 'bg-black/20' : 'bg-black/10'}`}>📄 {m.fileName}</div>
-                  )}
-                </div>
-                {m.role === 'assistant' && (
-                  <button
-                    onClick={() => toggleSpeak(m)}
-                    title={speakingId === m.id ? 'إيقاف القراءة' : 'قراءة الرد بصوت عالٍ'}
-                    className={`mt-1 text-[11px] px-2.5 py-1 rounded-lg border transition-colors ${speakingId === m.id ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-400 animate-pulse' : isDark ? 'border-gray-700 bg-[#1e1f20] text-gray-400 hover:text-emerald-400' : 'border-gray-300 bg-white text-gray-500 hover:text-emerald-600'}`}
-                  >
-                    {speakingId === m.id ? '⏹ إيقاف القراءة' : '🔊 استماع'}
-                  </button>
-                )}
+
+        <main className="flex-1 overflow-y-auto">
+          <div className="mx-auto flex min-h-full max-w-3xl flex-col px-4 pb-6 pt-4">
+            {displayedMessages.length === 0 && !isLoading ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 py-16 text-center">
+                <VeloxLogo size={52} />
+                <h2 className="font-display text-2xl font-semibold text-white">كيف يمكنني مساعدتك؟</h2>
+                <p className="max-w-md text-sm leading-relaxed text-gray-400">
+                  مرحباً {currentUser.name} — اكتب رسالتك أو اسأل سؤالاً، ارفع صورة أو ملف PDF للتحليل،
+                  أو اطلب صورة بكلماتك العادية وسيتم رسمها تلقائياً.
+                </p>
               </div>
-            ))}
-            {isLoading && <div className="text-xs text-gray-400">جاري المعالجة...</div>}
-            <div ref={endRef} />
-          </div>
-        </main>
-        <footer className="p-4">
-          <div className="max-w-3xl mx-auto">
-            {attachment && (
-              <div className="flex items-center gap-2 mb-2">
-                {attachment.isPdf ? (
-                  <div className="flex items-center gap-1.5 text-xs px-3 py-2 rounded-xl bg-[#2b2c2f] text-gray-200 border border-gray-700">📄 {attachment.name}</div>
-                ) : (
-                  <img src={attachment.dataUrl} alt="معاينة المرفق" className="h-16 w-16 object-cover rounded-xl border border-gray-700" />
+            ) : (
+              <div className="flex flex-col gap-6">
+                {displayedMessages.map((m) =>
+                  m.role === 'user' ? (
+                    <div key={m.id} className="flex justify-start">
+                      <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-3xl bg-[#2f2f2f] px-5 py-2.5 text-[15px] leading-relaxed text-[#ececec]">
+                        {m.content}
+                        {m.image && (
+                          <img src={m.image} alt={m.fileName || 'مرفق'} className="mt-2 max-h-60 max-w-full rounded-xl border border-white/10 object-contain" />
+                        )}
+                        {m.fileName && (
+                          <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-black/25 px-2.5 py-1 text-xs text-gray-200">📄 {m.fileName}</div>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div key={m.id} className="flex items-start gap-3">
+                      <VeloxLogo size={28} />
+                      <div className="min-w-0 flex-1">
+                        {m.image ? (
+                          <>
+                            <p className="mb-2 text-[15px] leading-relaxed text-[#ececec]">{m.content}</p>
+                            <div className="w-fit max-w-full overflow-hidden rounded-2xl border border-white/10 bg-[#171717]">
+                              <img src={m.image} alt={m.imagePrompt || 'صورة مولّدة'} className="block max-h-[480px] w-auto max-w-full object-contain" />
+                              <div className="flex items-center justify-between gap-3 border-t border-white/10 px-3 py-2">
+                                <span dir="ltr" title={m.imagePrompt} className="truncate text-[11px] text-gray-400">{m.imagePrompt}</span>
+                                <button
+                                  onClick={() => downloadImage(m.image!, `velox-image-${m.id}`)}
+                                  className="flex shrink-0 items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-semibold text-black transition-colors hover:bg-gray-200"
+                                >
+                                  ⬇ تحميل
+                                </button>
+                              </div>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="text-[15px] leading-relaxed text-[#ececec]">
+                            <MarkdownRenderer content={displayedContent(m)} />
+                            {revealCounts[m.id] !== undefined && (
+                              <span className="ml-0.5 inline-block h-4 w-[3px] animate-pulse bg-gray-300 align-middle" />
+                            )}
+                          </div>
+                        )}
+                        <div className="mt-1.5 flex items-center gap-0.5">
+                          <MsgAction onClick={() => copyMessage(m)} title="نسخ الرد">
+                            {copiedId === m.id ? '✓ تم النسخ' : '📋 نسخ'}
+                          </MsgAction>
+                          <MsgAction onClick={() => toggleSpeak(m)} title={speakingId === m.id ? 'إيقاف القراءة' : 'قراءة الرد صوتياً'}>
+                            {speakingId === m.id ? '⏹ إيقاف' : '🔊 استماع'}
+                          </MsgAction>
+                          <MsgAction onClick={() => regenerate(m.id)} title="إعادة التوليد">🔄 إعادة</MsgAction>
+                        </div>
+                      </div>
+                    </div>
+                  ),
                 )}
-                <button onClick={() => setAttachment(null)} title="إلغاء المرفق" className="w-7 h-7 rounded-full bg-gray-800 hover:bg-gray-700 text-gray-300 text-xs">✕</button>
+                {isLoading && (
+                  <div className="flex items-start gap-3">
+                    <VeloxLogo size={28} />
+                    <div className="flex items-center gap-2 pt-1.5 text-xs text-gray-400">
+                      <span className="flex gap-1">
+                        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-gray-400 [animation-delay:-0.3s]" />
+                        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-gray-400 [animation-delay:-0.15s]" />
+                        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-gray-400" />
+                      </span>
+                      <span>{statusText || 'جارٍ التفكير...'}</span>
+                    </div>
+                  </div>
+                )}
+                <div ref={endRef} />
               </div>
             )}
-            <div className={`flex items-center gap-2 border rounded-2xl px-3 py-2 ${isDark ? 'bg-[#1e1f20] border-gray-700' : 'bg-gray-50 border-gray-300'}`}>
-              <button onClick={() => fileInputRef.current?.click()} title="إرفاق صورة أو PDF" className="text-lg leading-none px-1 text-gray-400 hover:text-emerald-400">📎</button>
-              <input ref={fileInputRef} type="file" accept="image/*,application/pdf" onChange={handleFileSelect} className="hidden" />
-              <button onClick={toggleDictation} title={dictating ? 'إيقاف الإملاء الصوتي' : 'إملاء صوتي'} className={`text-lg leading-none px-1 ${dictating ? 'text-red-400 animate-pulse' : 'text-gray-400 hover:text-emerald-400'}`}>{dictating ? '⏹' : '🎤'}</button>
-              <button onClick={() => { stopSpeaking(); setSpeakingId(null); setLiveOpen(true); }} title="محادثة صوتية مباشرة" className="text-lg leading-none px-1 text-gray-400 hover:text-emerald-400">📞</button>
-              <input type="text" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSend()} onPaste={handlePaste} placeholder="اكتب رسالتك أو أرفق صورة/PDF للتحليل..." className="flex-1 bg-transparent text-sm focus:outline-none px-1" />
-              <button onClick={handleSend} disabled={isLoading || (!input.trim() && !attachment)} className="px-4 py-1.5 rounded-xl bg-emerald-600 text-white text-sm">إرسال</button>
+          </div>
+        </main>
+
+        <footer className="shrink-0 px-3 pb-3 md:px-4 md:pb-4">
+          <div className="mx-auto max-w-3xl">
+            {attachment && (
+              <div className="mb-2 flex items-center gap-2">
+                {attachment.isPdf ? (
+                  <div className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#2f2f2f] px-3 py-2 text-xs text-gray-200">📄 {attachment.name}</div>
+                ) : (
+                  <img src={attachment.dataUrl} alt="معاينة المرفق" className="h-16 w-16 rounded-xl border border-white/10 object-cover" />
+                )}
+                <button onClick={() => setAttachment(null)} title="إلغاء المرفق" className="flex h-7 w-7 items-center justify-center rounded-full bg-[#2f2f2f] text-xs text-gray-300 hover:bg-[#3a3a3a]">✕</button>
+              </div>
+            )}
+            <div className="rounded-[28px] border border-white/10 bg-[#2f2f2f] px-2.5 py-2 shadow-lg shadow-black/20">
+              <div className="flex items-end gap-1">
+                <button
+                  onClick={() => fileInputRef.current?.click()}
+                  title="إرفاق صورة أو ملف PDF"
+                  className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-lg text-gray-400 transition-colors hover:bg-white/5 hover:text-white"
+                >
+                  +
+                </button>
+                <input ref={fileInputRef} type="file" accept="image/*,application/pdf" onChange={handleFileSelect} className="hidden" />
+                <button
+                  onClick={() => setImageMode((v) => !v)}
+                  title={imageMode ? 'وضع إنشاء الصور مفعّل' : 'تبديل إنشاء صورة'}
+                  className={`mb-1 flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-sm transition-colors ${
+                    imageMode
+                      ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-300'
+                      : 'text-gray-400 hover:bg-white/5 hover:text-white'
+                  }`}
+                >
+                  🎨
+                </button>
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      void handleSend();
+                    }
+                  }}
+                  onPaste={handlePaste}
+                  placeholder={imageMode ? 'صف الصورة التي تريد إنشاءها...' : 'اكتب رسالة إلى Velox AI...'}
+                  className="max-h-48 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-relaxed text-[#ececec] placeholder:text-gray-500 focus:outline-none"
+                />
+                <button
+                  onClick={toggleDictation}
+                  title={dictating ? 'إيقاف الإملاء الصوتي' : 'إملاء صوتي'}
+                  className={`mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-base transition-colors ${dictating ? 'text-red-400' : 'text-gray-400 hover:bg-white/5 hover:text-white'}`}
+                >
+                  {dictating ? '⏹' : '🎤'}
+                </button>
+                <button
+                  onClick={() => { stopSpeaking(); setSpeakingId(null); setLiveOpen(true); }}
+                  title="محادثة صوتية مباشرة"
+                  className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-base text-gray-400 transition-colors hover:bg-white/5 hover:text-white"
+                >
+                  📞
+                </button>
+                <button
+                  onClick={handleSend}
+                  disabled={isLoading || (!input.trim() && !attachment)}
+                  title="إرسال"
+                  className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-base font-bold text-black transition-opacity hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-30"
+                >
+                  ↑
+                </button>
+              </div>
             </div>
+            <p className="mt-2 text-center text-[11px] text-gray-500">Velox AI قد يرتكب أخطاء. تحقّق من المعلومات المهمة.</p>
           </div>
         </footer>
       </div>
 
       {settingsOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="bg-[#1e1f20] border border-gray-700 text-gray-100 rounded-2xl w-full max-w-md p-5 space-y-3 text-xs">
-            <div className="flex justify-between items-center border-b border-gray-800 pb-2">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md space-y-3 rounded-2xl border border-white/10 bg-[#171717] p-5 text-sm text-[#ececec]">
+            <div className="flex items-center justify-between border-b border-white/10 pb-2">
               <h2 className="text-base font-bold">⚙️ الإعدادات والأمان</h2>
-              <button onClick={() => setSettingsOpen(false)}>✕</button>
+              <button onClick={() => setSettingsOpen(false)} className="rounded px-2 text-gray-400 hover:text-white">✕</button>
             </div>
             <div>
-              <label className="block text-gray-400 mb-1">التعليمات المخصصة:</label>
-              <textarea rows={2} value={currentUser.settings.customInstructions} onChange={(e) => updateCurrentUser((u) => ({ ...u, settings: { ...u.settings, customInstructions: e.target.value } }))} className="w-full p-2 rounded-lg bg-[#131314] border border-gray-700" />
+              <label className="mb-1 block text-xs text-gray-400">التعليمات المخصصة:</label>
+              <textarea
+                rows={2}
+                value={currentUser.settings.customInstructions}
+                onChange={(e) => updateCurrentUser((u) => ({ ...u, settings: { ...u.settings, customInstructions: e.target.value } }))}
+                className="w-full rounded-lg border border-white/10 bg-[#2f2f2f] p-2 text-xs text-[#ececec] focus:outline-none"
+              />
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-gray-400 mb-1">المظهر:</label>
-                <select value={currentUser.settings.theme} onChange={(e) => updateCurrentUser((u) => ({ ...u, settings: { ...u.settings, theme: e.target.value as 'dark' | 'light' } }))} className="w-full p-2 rounded-lg bg-[#131314] border border-gray-700">
-  <option value="dark">داكن</option><option value="light">فاتح</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-gray-400 mb-1">رمز قفل PIN (مشفّر SHA-256):</label>
-                <input type="password" maxLength={6} inputMode="numeric" value={pinDraft} onChange={(e) => setPinDraft(e.target.value)} placeholder={currentUser.settings.pinCode ? 'مضبوط ✓ — أدخل رقماً جديداً' : 'اختياري'} className="w-full p-2 rounded-lg bg-[#131314] border border-gray-700 mb-1" />
-                <div className="flex gap-1">
-                  <button onClick={savePinDraft} className="flex-1 py-1 rounded-lg bg-emerald-600/80 hover:bg-emerald-600 text-white">حفظ الرمز</button>
-                  {currentUser.settings.pinCode && <button onClick={() => { updateCurrentUser((u) => ({ ...u, settings: { ...u.settings, pinCode: '' } })); setIsUnlocked(true); setPinInput(''); }} className="px-2 py-1 rounded-lg bg-red-600/30 text-red-300">إزالة</button>}
-                </div>
+            <div>
+              <label className="mb-1 block text-xs text-gray-400">رمز قفل PIN (مشفّر SHA-256):</label>
+              <input
+                type="password"
+                maxLength={6}
+                inputMode="numeric"
+                value={pinDraft}
+                onChange={(e) => setPinDraft(e.target.value)}
+                placeholder={currentUser.settings.pinCode ? 'مضبوط ✓ — أدخل رقماً جديداً' : 'اختياري'}
+                className="mb-1 w-full rounded-lg border border-white/10 bg-[#2f2f2f] p-2 text-xs text-[#ececec] focus:outline-none"
+              />
+              <div className="flex gap-1">
+                <button onClick={savePinDraft} className="flex-1 rounded-lg bg-emerald-600 py-1 text-xs text-white hover:bg-emerald-500">حفظ الرمز</button>
+                {currentUser.settings.pinCode && (
+                  <button
+                    onClick={() => { updateCurrentUser((u) => ({ ...u, settings: { ...u.settings, pinCode: '' } })); setIsUnlocked(true); setPinInput(''); }}
+                    className="rounded-lg bg-red-600/30 px-2 py-1 text-xs text-red-300 hover:bg-red-600/40"
+                  >
+                    إزالة
+                  </button>
+                )}
               </div>
             </div>
-            <div className="flex gap-2 pt-2 border-t border-gray-800">
-              <button onClick={() => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(currentUser)])); a.download = 'velox-backup.json'; a.click(); }} className="px-3 py-1.5 rounded-lg bg-blue-600/20 text-blue-400">تصدير نسخة</button>
-              <button onClick={() => { if (confirm('حذف كل السجل؟')) { setActiveSessionId(null); updateCurrentUser((u) => ({ ...u, sessions: [] })); } }} className="px-3 py-1.5 rounded-lg bg-red-600/20 text-red-400">حذف السجل</button>
-              <button onClick={() => setSettingsOpen(false)} className="mr-auto px-4 py-1.5 rounded-lg bg-emerald-600 text-white">تم</button>
+            <div className="flex gap-2 border-t border-white/10 pt-2">
+              <button
+                onClick={() => {
+                  const a = document.createElement('a');
+                  a.href = URL.createObjectURL(new Blob([JSON.stringify(currentUser)]));
+                  a.download = 'velox-backup.json';
+                  a.click();
+                }}
+                className="rounded-lg bg-blue-600/20 px-3 py-1.5 text-xs text-blue-300 hover:bg-blue-600/30"
+              >
+                تصدير نسخة
+              </button>
+              <button
+                onClick={() => { if (confirm('حذف كل السجل؟')) { setActiveSessionId(null); updateCurrentUser((u) => ({ ...u, sessions: [] })); } }}
+                className="rounded-lg bg-red-600/20 px-3 py-1.5 text-xs text-red-300 hover:bg-red-600/30"
+              >
+                حذف السجل
+              </button>
+              <button onClick={() => setSettingsOpen(false)} className="mr-auto rounded-lg bg-emerald-600 px-4 py-1.5 text-xs text-white hover:bg-emerald-500">تم</button>
             </div>
           </div>
         </div>
