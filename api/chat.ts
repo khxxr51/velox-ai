@@ -443,8 +443,10 @@ async function fetchFreeSearch(query: string): Promise<FreeResult[]> {
   }
 }
 
+// Possessive suffixes are accepted ("طقسها", "جوهم", "طقسك") because they are the typical form
+// of pronoun follow-ups like "بحثلي عن طقسها" that still need live weather.
 const WEATHER_INTENT =
-  /(?:^|[^\p{L}])(?:الطقس|طقس|الأجواء|أجواء|الجو|جو|الحرارة|حرارة|درجات?\s+الحرارة|الرطوبة|رطوبة|الأمطار|أمطار|امطار|مطر|ثلوج|ثلج|رياح|عاصفة|weather|forecast|temperature|humidity|rain|snow|wind|storm)(?![\p{L}])/iu;
+  /(?:^|[^\p{L}])(?:الطقس|طقس|الأجواء|أجواء|الجو|جو|الحرارة|حرارة|درجات?\s+الحرارة|الرطوبة|رطوبة|الأمطار|أمطار|امطار|مطر|ثلوج|ثلج|رياح|عاصفة|weather|forecast|temperature|humidity|rain|snow|wind|storm)(?:هما|هم|كما|كم|نا|ها|ه|ك|ي)?(?![\p{L}])/iu;
 const WEATHER_STOPWORDS = new Set([
   'اليوم', 'الان', 'الآن', 'غدا', 'غداً', 'بكرة', 'حاليا', 'حالياً', 'هذا', 'هذه', 'هناك', 'هنا',
   'الاسبوع', 'الأسبوع', 'الليلة', 'صباحا', 'صباحاً', 'مساء', 'مساءً', 'في', 'عن', 'على',
@@ -473,6 +475,44 @@ function extractWeatherLocation(text: string): string | null {
 function detectWeatherQuestion(text: string): string | null | undefined {
   if (!WEATHER_INTENT.test(text)) return undefined;
   return extractWeatherLocation(text);
+}
+
+function extractCityFromHistory(history: ChatMessage[]): string | null {
+  // Walk newest → oldest so the nearest mention wins: a pronoun like "طقسها" refers back to the
+  // most recent place the conversation named.
+  for (let index = history.length - 1; index >= 0; index--) {
+    const city = extractWeatherLocation(history[index].content);
+    if (city) return city;
+  }
+  return null;
+}
+
+async function extractCityWithModel(ai: GoogleGenAI, question: string, history: ChatMessage[]): Promise<string | null> {
+  const lines = history.map((m) => `${m.role === 'user' ? 'المستخدم' : 'المساعد'}: ${m.content}`);
+  lines.push(`المستخدم: ${question}`);
+  const context = lines.join('\n').slice(-3000);
+  try {
+    // One cheap call with a hard timeout. It only runs for pronoun follow-ups where the local
+    // pattern scan found no city, and it must never delay or fail the whole request.
+    const result = await withTimeout(
+      ai.models.generateContent({
+        model: 'gemini-2.5-flash-lite',
+        contents: `استخرج المدينة التي يقصدها المستخدم في آخر رسالة من سياق المحادثة الآتي:\n${context}\n\nاكتب اسم المدينة بالإنجليزية فقط بحروف لاتينية، أو NONE إذا لم تُذكر أي مدينة.`,
+        config: {
+          systemInstruction:
+            'You extract the single city implied by the conversation. Reply with ONLY the English city name in Latin letters, or NONE. Never add explanations, quotes or extra words.',
+        },
+      }),
+      ATTEMPT_TIMEOUT_MS,
+      'gemini-2.5-flash-lite',
+    );
+    const raw = typeof result.text === 'string' ? result.text.replace(/```[a-z]*|```/gi, ' ').trim() : '';
+    const first = raw.split('\n')[0].replace(/^["'“”]+|["'“”]+$/g, '').trim();
+    if (!first || /^none$/i.test(first) || first.length < 2) return null;
+    return first.slice(0, 80);
+  } catch {
+    return null;
+  }
 }
 
 const WEATHER_CODES: Record<number, string> = {
@@ -723,6 +763,8 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(500).json({ error: 'مفتاح Gemini API غير مهيأ على الخادم.' });
   }
 
+  const ai = new GoogleGenAI({ apiKey });
+
   const webSearch = body.webSearch !== false;
 
   // Free, instant web context: real search snippets + live weather are fetched before calling
@@ -732,11 +774,28 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   let liveContext = '';
   if (webSearch) {
     try {
-      const question = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
-      const weatherLocation = detectWeatherQuestion(question);
+      let question = '';
+      let questionIndex = -1;
+      for (let index = messages.length - 1; index >= 0; index--) {
+        if (messages[index].role === 'user') {
+          question = messages[index].content;
+          questionIndex = index;
+          break;
+        }
+      }
+      const priorHistory = questionIndex > 0 ? messages.slice(Math.max(0, questionIndex - 3), questionIndex) : [];
+      const searchPromise = question.trim() ? fetchFreeSearch(question) : Promise.resolve<FreeResult[]>([]);
+      let weatherLocation = detectWeatherQuestion(question);
+      if (weatherLocation === null) {
+        // Follow-ups such as "بحثلي عن طقسها" omit the city; recover it from the last 3 messages
+        // or let Gemini name it in English, so Open-Meteo is still called instead of replying
+        // that live weather is unavailable.
+        weatherLocation =
+          extractCityFromHistory(priorHistory) ?? (await extractCityWithModel(ai, question, priorHistory));
+      }
       const [searchResults, weatherLine] = await Promise.all([
-        question.trim() ? fetchFreeSearch(question) : Promise.resolve<FreeResult[]>([]),
-        weatherLocation === undefined ? Promise.resolve(null) : fetchWeather(weatherLocation),
+        searchPromise,
+        weatherLocation ? fetchWeather(weatherLocation) : Promise.resolve(null),
       ]);
       const live = buildLiveContext(searchResults, weatherLine);
       liveContext = live.text;
@@ -776,7 +835,6 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   }
 
   try {
-    const ai = new GoogleGenAI({ apiKey });
     const result = await generateStable(
       ai,
       {
