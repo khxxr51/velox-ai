@@ -75,15 +75,6 @@ function timeGroup(timestamp: number): 'today' | 'yesterday' | 'older' {
   return 'older';
 }
 
-function extractImageSrc(result: unknown): string {
-  if (!result) return '';
-  if (typeof result === 'string') return result;
-  const obj = result as { src?: unknown; url?: unknown };
-  if (typeof obj.src === 'string' && obj.src) return obj.src;
-  if (typeof obj.url === 'string' && obj.url) return obj.url;
-  return '';
-}
-
 async function downloadImage(src: string, baseName: string): Promise<void> {
   const pickExt = (): string => {
     const dataMatch = /^data:image\/([a-z0-9.+-]+)/i.exec(src);
@@ -450,34 +441,29 @@ export default function App() {
   };
 
   const generateImageMessage = async (userText: string): Promise<Message> => {
-    const puter = window.puter;
-    if (!puter?.ai?.txt2img) {
-      throw new Error('تعذّر تحميل مكتبة Puter.js. تأكد من اتصال الإنترنت ثم أعد المحاولة.');
-    }
     let prompt = userText;
     if (hasArabic(userText)) prompt = await translatePrompt(userText);
 
-    const models = ['gpt-image-1.5', 'black-forest-labs/FLUX.1-schnell'];
-    let lastError: unknown = null;
-    for (const model of models) {
-      try {
-        const result = await puter.ai.txt2img(prompt, { model });
-        const src = extractImageSrc(result);
-        if (!src) throw new Error('لم تُرجع خدمة الصور صورة صالحة.');
-        return {
-          id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          role: 'assistant',
-          content: 'تم إنشاء الصورة بناءً على وصفك 🎨',
-          image: src,
-          imagePrompt: prompt,
-          timestamp: Date.now(),
-        };
-      } catch (error) {
-        lastError = error;
-        console.warn(`[velox] txt2img failed with ${model}`, error);
-      }
+    const res = await fetch('/api/image', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error((data && typeof data.error === 'string' && data.error) || `فشل توليد الصورة (${res.status})`);
     }
-    throw lastError instanceof Error ? lastError : new Error('تعذّر إنشاء الصورة. أعد المحاولة.');
+    const src = data && typeof data.image === 'string' ? data.image : '';
+    if (!src) throw new Error('لم تُرجع خدمة الصور صورة صالحة.');
+
+    return {
+      id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      role: 'assistant',
+      content: 'تم إنشاء الصورة بناءً على وصفك 🎨',
+      image: src,
+      imagePrompt: prompt,
+      timestamp: Date.now(),
+    };
   };
 
   const requestChat = async (history: Message[], att: Attachment | null): Promise<string> => {
