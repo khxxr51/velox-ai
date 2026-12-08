@@ -119,9 +119,6 @@ const PERSONAS: Persona[] = [
 ];
 const PERSONA_KEY = 'velox_ai_persona_v1';
 const WEB_SEARCH_KEY = 'velox_ai_web_search_v1';
-// Puter.js runs text-to-image entirely in the browser (no server relay). FLUX.1 Schnell is the
-// primary model; the Gemini image models are tried automatically when the first choice fails.
-const PUTER_IMAGE_MODELS = ['@cf/black-forest-labs/flux-1-schnell', 'gemini-2.5-flash-image', 'gemini-3.1-flash-image'];
 // Queries that almost always need live data, so the UI can show the web-search indicator.
 const LIVE_INFO_QUERY = /(طقس|أخبار|عاجل|أسعار|سعر|صرف|عملة|دولار|يورو|ريال|بتكوين|بيتكوين|ذهب|أسهم|بورصة|مباراة|نتيجة|الدوري|weather|forecast|news|price|prices|stock|earnings|exchange rate|score|match|latest|current|today|tonight|who is|release date)/i;
 const isLiveInfoQuery = (text: string): boolean => LIVE_INFO_QUERY.test(text);
@@ -281,86 +278,6 @@ async function downloadImage(src: string, baseName: string): Promise<void> {
   } catch {
     window.open(src, '_blank', 'noopener');
   }
-}
-
-async function waitForPuter(timeoutMs = 15_000): Promise<PuterSDK> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    if (window.puter) return window.puter;
-    if (Date.now() >= deadline) {
-      throw new Error('تعذّر تحميل Puter.js. تحقّق من اتصال الإنترنت ثم أعد تحميل الصفحة.');
-    }
-    await new Promise((resolve) => setTimeout(resolve, 150));
-  }
-}
-
-function puterErrorMessage(error: unknown): string {
-  const candidate = error as { message?: unknown; errorCode?: unknown; code?: unknown } | null;
-  const code =
-    typeof candidate?.errorCode === 'string'
-      ? candidate.errorCode
-      : typeof candidate?.code === 'string'
-        ? candidate.code
-        : '';
-  const message = typeof candidate?.message === 'string' ? candidate.message : '';
-  if (code === 'moderation_flagged') return 'رفض نموذج الصور هذا الوصف. جرّب وصفاً مختلفاً.';
-  if (code === 'insufficient_funds') return 'رصيد Puter غير كافٍ لهذا النموذج. سجّل الدخول من الإعدادات أو جرّب لاحقاً.';
-  if (message && !/unauthorized|log ?in|401/i.test(message)) return message;
-  return 'تعذّر توليد الصورة عبر Puter. سجّل الدخول من الإعدادات ثم أعد المحاولة.';
-}
-
-// Puter returns an HTMLImageElement whose src may be a temporary hosted URL. Drawing it on a
-// canvas gives a compact 0.85 JPEG data URL that survives reloads inside the gallery.
-async function imageElementToJpeg(image: HTMLImageElement, quality = 0.85): Promise<string> {
-  if (!image.complete) {
-    await new Promise<void>((resolve) => {
-      image.onload = () => resolve();
-      image.onerror = () => resolve();
-    });
-  }
-  try {
-    await image.decode?.();
-  } catch {}
-
-  const width = image.naturalWidth || image.width;
-  const height = image.naturalHeight || image.height;
-  if (width && height) {
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, width, height);
-      ctx.drawImage(image, 0, 0, width, height);
-      try {
-        const encoded = canvas.toDataURL('image/jpeg', quality);
-        if (encoded.startsWith('data:image/jpeg')) return encoded;
-      } catch {
-        // Cross-origin hosted images taint the canvas; retry through a fetched blob below.
-      }
-    }
-  }
-
-  try {
-    const res = await fetch(image.src);
-    const blob = await res.blob();
-    if (blob.type.startsWith('image/') && blob.size > 0) {
-      const bitmap = await createImageBitmap(blob);
-      const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, bitmap.width, bitmap.height);
-        ctx.drawImage(bitmap, 0, 0);
-        bitmap.close();
-        return canvas.toDataURL('image/jpeg', quality);
-      }
-    }
-  } catch {}
-  return image.src;
 }
 
 function isQuotaError(error: unknown): boolean {
@@ -558,8 +475,6 @@ export default function App() {
   const [imageMode, setImageMode] = useState(false);
   const [imageStyle, setImageStyle] = useState<string | null>(null);
   const [webSearch, setWebSearch] = useState<boolean>(() => localStorage.getItem(WEB_SEARCH_KEY) !== '0');
-  const [puterUser, setPuterUser] = useState<{ username?: string; email?: string } | null>(null);
-  const [puterBusy, setPuterBusy] = useState(false);
   const [enhancing, setEnhancing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -600,22 +515,6 @@ export default function App() {
   }, []);
   useEffect(() => { try { localStorage.setItem(PERSONA_KEY, personaId); } catch {} }, [personaId]);
   useEffect(() => { try { localStorage.setItem(WEB_SEARCH_KEY, webSearch ? '1' : '0'); } catch {} }, [webSearch]);
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const puter = await waitForPuter().catch(() => null);
-      if (!puter || cancelled) return;
-      try {
-        if (puter.auth.isSignedIn()) {
-          const user = await puter.auth.getUser();
-          if (!cancelled) setPuterUser({ username: user?.username, email: user?.email });
-        }
-      } catch {}
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
   useEffect(() => {
     const onPrompt = (e: Event) => {
       e.preventDefault();
@@ -961,61 +860,38 @@ export default function App() {
     let prompt = base;
     if (hasArabic(base)) prompt = await translatePrompt(base);
 
-    const puter = await waitForPuter();
-    let image: HTMLImageElement | null = null;
-    let lastError: unknown = null;
-    for (const model of PUTER_IMAGE_MODELS) {
-      setStatusText(`جارٍ إنشاء الصورة عبر ${model.split('/').pop()}...`);
-      try {
-        const candidate = await puter.ai.txt2img(prompt, { model });
-        if (candidate && candidate.src) {
-          image = candidate;
-          break;
-        }
-      } catch (error) {
-        lastError = error;
-      }
+    setStatusText('جارٍ توليد الصورة...');
+    // The image engine lives behind /api/image. Until a provider is connected the endpoint
+    // answers 503 with a user-facing notice, returned here as the assistant's reply.
+    const res = await fetch('/api/image', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt }),
+    });
+    const data = (await res.json().catch(() => null)) as { image?: unknown; error?: unknown } | null;
+    if (!res.ok) {
+      const notice =
+        typeof data?.error === 'string' && data.error
+          ? data.error
+          : 'ميزة توليد الصور قيد التحديث حالياً. ستعود قريباً بمحرك صور جديد.';
+      return {
+        id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        role: 'assistant',
+        content: notice,
+        timestamp: Date.now(),
+      };
     }
-    if (!image) throw new Error(puterErrorMessage(lastError));
-
-    setStatusText('جارٍ تجهيز الصورة وحفظها...');
-    const src = await imageElementToJpeg(image);
+    const image = typeof data?.image === 'string' ? data.image : '';
+    if (!image) throw new Error('لم يصل رابط الصورة من الخادم.');
 
     return {
       id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       role: 'assistant',
       content: 'تم إنشاء الصورة بناءً على وصفك',
-      image: src,
+      image,
       imagePrompt: prompt,
       timestamp: Date.now(),
     };
-  };
-
-  const handlePuterSignIn = async () => {
-    setPuterBusy(true);
-    try {
-      const puter = await waitForPuter();
-      await puter.auth.signIn();
-      const user = await puter.auth.getUser();
-      setPuterUser({ username: user?.username, email: user?.email });
-    } catch (error) {
-      alert(puterErrorMessage(error));
-    } finally {
-      setPuterBusy(false);
-    }
-  };
-
-  const handlePuterSignOut = async () => {
-    setPuterBusy(true);
-    try {
-      const puter = await waitForPuter();
-      await puter.auth.signOut();
-      setPuterUser(null);
-    } catch (error) {
-      alert(puterErrorMessage(error));
-    } finally {
-      setPuterBusy(false);
-    }
   };
 
   const requestChat = async (history: Message[], att: Attachment | null): Promise<string> => {
@@ -2045,36 +1921,6 @@ export default function App() {
                 onChange={(e) => updateCurrentUser((u) => ({ ...u, settings: { ...u.settings, customInstructions: e.target.value } }))}
                 className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
               />
-            </div>
-            <div className="space-y-2 rounded-xl border border-sky-500/40 bg-sky-500/5 p-3">
-              <p className="text-xs font-bold text-sky-600 dark:text-sky-300">🖼️ حساب Puter للصور</p>
-              <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                توليد الصور يعمل مباشرة من المتصفح عبر Puter.js بنموذج FLUX.1-schnell، مع Gemini كاحتياطي تلقائي. سجّل الدخول بحساب Puter لمتابعة توليد الصور دون انقطاع.
-              </p>
-              {puterUser ? (
-                <div className="space-y-2">
-                  <p dir="ltr" className="truncate text-xs font-medium text-emerald-600 dark:text-emerald-300">
-                    ✓ {puterUser.username || puterUser.email || 'متصل بحساب Puter'}
-                  </p>
-                  <button
-                    type="button"
-                    disabled={puterBusy}
-                    onClick={handlePuterSignOut}
-                    className="w-full rounded-lg bg-red-600/20 py-2 text-xs font-medium text-red-600 hover:bg-red-600/30 disabled:opacity-50 dark:text-red-300"
-                  >
-                    {puterBusy ? 'جارٍ الخروج...' : 'تسجيل الخروج من Puter'}
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={puterBusy}
-                  onClick={handlePuterSignIn}
-                  className="w-full rounded-lg bg-sky-600 py-2 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
-                >
-                  {puterBusy ? 'جارٍ تسجيل الدخول...' : 'تسجيل الدخول بحساب Puter'}
-                </button>
-              )}
             </div>
             <div>
               <label className="mb-1 block text-xs text-[var(--text-muted)]">رمز قفل PIN (مشفّر SHA-256):</label>
