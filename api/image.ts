@@ -1,3 +1,5 @@
+export const config = { maxDuration: 60 };
+
 const FLUX_MODEL = '@cf/black-forest-labs/flux-1-schnell';
 // FLUX.1 [schnell] on Workers AI only reads the first 480 characters reliably.
 const MAX_PROMPT_CHARS = 480;
@@ -14,7 +16,9 @@ const HORDE_API_KEY = '0000000000';
 // rejects either name, the request is retried once with no model filter at all.
 const HORDE_MODELS = ['Flux.1-Schnell fp8 (Compact)', 'AlbedoBase XL (SDXL)'];
 const HORDE_POLL_MS = 2_000;
-const HORDE_DEADLINE_MS = 240_000;
+// Stays comfortably inside the 60s function limit (see `config` below) so the handler
+// returns a clean error instead of being killed mid-request if no worker is free yet.
+const HORDE_DEADLINE_MS = 50_000;
 const HORDE_REQUEST_TIMEOUT_MS = 25_000;
 const HORDE_MAX_PROMPT_CHARS = 2_000;
 const HORDE_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
