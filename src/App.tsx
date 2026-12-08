@@ -280,6 +280,109 @@ async function downloadImage(src: string, baseName: string): Promise<void> {
   }
 }
 
+// Generated FLUX images arrive as ~1.5 MB base64 payloads. Re-encoding them on a canvas keeps
+// every pixel (no downscaling) but stores a WebP, or a 0.82 JPEG where WebP is unsupported,
+// at roughly 120 KB so localStorage never fills up.
+async function compressGeneratedImage(src: string): Promise<string> {
+  if (!/^data:image\//i.test(src) || /^data:image\/webp/i.test(src)) return src;
+  try {
+    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('تعذّر فك ترميز الصورة.'));
+      el.src = src;
+    });
+    const width = image.naturalWidth || 1024;
+    const height = image.naturalHeight || 1024;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return src;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(image, 0, 0, width, height);
+    let encoded = canvas.toDataURL('image/webp', 0.82);
+    if (!encoded.startsWith('data:image/webp')) encoded = canvas.toDataURL('image/jpeg', 0.82);
+    return encoded && encoded.length < src.length ? encoded : src;
+  } catch {
+    // A failed re-encode must never block the image: keep the original payload.
+    return src;
+  }
+}
+
+function isQuotaError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { name?: string; code?: number };
+  return (
+    candidate.name === 'QuotaExceededError' ||
+    candidate.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    candidate.code === 22 ||
+    candidate.code === 1014
+  );
+}
+
+// Removes the single oldest base64 image anywhere in the history (any account, any session)
+// and returns an immutable copy. Returns the same array when no image is left to drop.
+function removeOldestImage(accounts: UserAccount[]): { accounts: UserAccount[]; removed: boolean } {
+  let target: { accountId: string; sessionId: string; messageId: string; timestamp: number } | null = null;
+  for (const account of accounts) {
+    for (const session of account.sessions) {
+      for (const message of session.messages) {
+        if (!message.image) continue;
+        if (!target || message.timestamp < target.timestamp) {
+          target = { accountId: account.id, sessionId: session.id, messageId: message.id, timestamp: message.timestamp };
+        }
+      }
+    }
+  }
+  if (!target) return { accounts, removed: false };
+  const hit = target;
+
+  const next = accounts.map((account) =>
+    account.id !== hit.accountId
+      ? account
+      : {
+          ...account,
+          sessions: account.sessions.map((session) =>
+            session.id !== hit.sessionId
+              ? session
+              : {
+                  ...session,
+                  messages: session.messages.map((message) =>
+                    message.id === hit.messageId ? { ...message, image: undefined } : message,
+                  ),
+                },
+          ),
+        },
+  );
+  return { accounts: next, removed: true };
+}
+
+// Persists the accounts and, on QuotaExceededError, drops the oldest stored images one by one
+// and retries until the write fits. The returned snapshot is what actually reached storage, so
+// callers can mirror the purge into React state and stop re-attempting doomed saves.
+function persistAccounts(accounts: UserAccount[]): UserAccount[] {
+  let snapshot = accounts;
+  for (;;) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+      return snapshot;
+    } catch (error) {
+      if (!isQuotaError(error)) {
+        console.warn('[storage] account save failed', error);
+        return snapshot;
+      }
+      const pruned = removeOldestImage(snapshot);
+      if (!pruned.removed) {
+        console.warn('[storage] quota exceeded and no images are left to drop');
+        return snapshot;
+      }
+      snapshot = pruned.accounts;
+    }
+  }
+}
+
 function randomSalt(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -427,17 +530,22 @@ export default function App() {
   const revealingIdRef = useRef<string | null>(null);
   const lastScrollRef = useRef(0);
 
-  useEffect(() => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(accounts)); } catch {} }, [accounts]);
   useEffect(() => {
-    if (activeUserId) localStorage.setItem(ACTIVE_USER_KEY, activeUserId);
-    else localStorage.removeItem(ACTIVE_USER_KEY);
+    const persisted = persistAccounts(accounts);
+    if (persisted !== accounts) setAccounts(persisted);
+  }, [accounts]);
+  useEffect(() => {
+    try {
+      if (activeUserId) localStorage.setItem(ACTIVE_USER_KEY, activeUserId);
+      else localStorage.removeItem(ACTIVE_USER_KEY);
+    } catch {}
   }, [activeUserId]);
   useEffect(() => {
     const id = setInterval(() => setTick(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
-  useEffect(() => { localStorage.setItem(PERSONA_KEY, personaId); }, [personaId]);
-  useEffect(() => { localStorage.setItem(WEB_SEARCH_KEY, webSearch ? '1' : '0'); }, [webSearch]);
+  useEffect(() => { try { localStorage.setItem(PERSONA_KEY, personaId); } catch {} }, [personaId]);
+  useEffect(() => { try { localStorage.setItem(WEB_SEARCH_KEY, webSearch ? '1' : '0'); } catch {} }, [webSearch]);
   useEffect(() => {
     const onPrompt = (e: Event) => {
       e.preventDefault();
@@ -792,8 +900,9 @@ export default function App() {
     if (!res.ok) {
       throw new Error((data && typeof data.error === 'string' && data.error) || `فشل توليد الصورة (${res.status})`);
     }
-    const src = data && typeof data.image === 'string' ? data.image : '';
-    if (!src) throw new Error('لم تُرجع خدمة الصور صورة صالحة.');
+    const rawSrc = data && typeof data.image === 'string' ? data.image : '';
+    if (!rawSrc) throw new Error('لم تُرجع خدمة الصور صورة صالحة.');
+    const src = await compressGeneratedImage(rawSrc);
 
     return {
       id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
