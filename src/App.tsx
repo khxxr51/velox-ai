@@ -896,13 +896,13 @@ export default function App() {
     if (hasArabic(base)) prompt = await translatePrompt(base);
 
     setStatusText('جارٍ توليد الصورة...');
-    // The image engine lives behind /api/image (Cloudflare Workers AI, flux-1-schnell).
+    // The image engine lives behind /api/image (Cloudflare Workers AI with an Agnes AI fallback).
     const res = await fetch('/api/image', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ prompt }),
     });
-    const data = (await res.json().catch(() => null)) as { image?: unknown; error?: unknown } | null;
+    const data = (await res.json().catch(() => null)) as { image?: unknown; imageUrl?: unknown; error?: unknown } | null;
     if (!res.ok) {
       const notice =
         typeof data?.error === 'string' && data.error
@@ -915,7 +915,12 @@ export default function App() {
         timestamp: Date.now(),
       };
     }
-    const image = typeof data?.image === 'string' ? data.image : '';
+    const image =
+      typeof data?.image === 'string' && data.image
+        ? data.image
+        : typeof data?.imageUrl === 'string'
+          ? data.imageUrl
+          : '';
     if (!image) throw new Error('لم تصل الصورة من الخادم.');
 
     setStatusText('جارٍ ضغط الصورة وحفظها...');
