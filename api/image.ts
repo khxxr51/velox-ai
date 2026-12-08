@@ -1,7 +1,16 @@
-const CF_MODEL = '@cf/black-forest-labs/flux-1-schnell';
+const LUCID_MODEL = '@cf/leonardo/lucid-origin';
+const FLUX_MODEL = '@cf/black-forest-labs/flux-1-schnell';
 const MAX_PROMPT_CHARS = 2000;
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 15;
+// The handler's maxDuration is 60s (vercel.json), so both attempts together must stay below it.
+const LUCID_TIMEOUT_MS = 32_000;
+const FLUX_TIMEOUT_MS = 22_000;
+const SHORT_PROMPT_CHARS = 120;
+const QUALITY_SUFFIX =
+  ', masterpiece, ultra-detailed, photorealistic lighting, rich textures, 8k uhd, sharp focus, professional composition';
+const QUALITY_WORDS =
+  /masterpiece|ultra[- ]detailed|photorealistic|\b8k\b|\buhd\b|sharp focus|professional composition|hyper[- ]?realistic|highly detailed|\bhdr\b/i;
 
 type HandlerRequest = {
   method?: string;
@@ -17,10 +26,11 @@ type HandlerResponse = {
   setHeader?: (name: string, value: string) => unknown;
 };
 
-type CloudflareResponse = {
+type CloudflarePayload = {
   success?: boolean;
   errors?: Array<{ message?: string }>;
-  result?: { image?: string };
+  result?: { image?: unknown; base64?: unknown };
+  image?: unknown;
 };
 
 const hits = new Map<string, number[]>();
@@ -40,6 +50,94 @@ function isRateLimited(ip: string): boolean {
     }
   }
   return false;
+}
+
+// Short or plain prompts still produce professional output: append cinematic quality guidance
+// once, never duplicating the full suffix, and keep within the model's prompt limit.
+function boostPrompt(prompt: string): string {
+  const cleaned = prompt.trim().replace(/\s+/g, ' ');
+  const hasQuality = QUALITY_WORDS.test(cleaned);
+  const isShort = cleaned.length < SHORT_PROMPT_CHARS;
+  if (hasQuality && !isShort) return cleaned;
+  if (cleaned.toLowerCase().includes('8k uhd, sharp focus, professional composition')) return cleaned;
+  const baseLimit = MAX_PROMPT_CHARS - QUALITY_SUFFIX.length;
+  const base = cleaned.length > baseLimit ? cleaned.slice(0, baseLimit).trimEnd() : cleaned;
+  return `${base}${QUALITY_SUFFIX}`;
+}
+
+function toBase64String(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const stripped = value.trim().replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
+  return stripped.length > 32 ? stripped : '';
+}
+
+function looksLikeImage(buffer: Buffer): boolean {
+  if (buffer.length < 12) return false;
+  const png = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+  const jpeg = buffer[0] === 0xff && buffer[1] === 0xd8;
+  const webp = buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP';
+  const gif = buffer.toString('ascii', 0, 3) === 'GIF';
+  return png || jpeg || webp || gif;
+}
+
+function describeError(error: unknown): string {
+  if (error instanceof Error) return `${error.name}: ${error.message}`;
+  return String(error);
+}
+
+// Runs one Workers AI text-to-image model and always returns raw base64, whether the endpoint
+// answered with JSON (result.image) or with image/png / image/jpeg bytes.
+async function runModel(
+  model: string,
+  input: Record<string, unknown>,
+  accountId: string,
+  apiToken: string,
+  timeoutMs: number,
+): Promise<string> {
+  const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${model}`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(input),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  const raw = Buffer.from(await response.arrayBuffer());
+
+  if (!response.ok) {
+    let detail = '';
+    try {
+      const payload = JSON.parse(raw.toString('utf8')) as CloudflarePayload;
+      detail = payload?.errors?.map((e) => e.message).filter(Boolean).join(' | ') || '';
+    } catch {
+      detail = raw.toString('utf8').slice(0, 200);
+    }
+    throw new Error(`${model} HTTP ${response.status}${detail ? `: ${detail}` : ''}`);
+  }
+
+  if (contentType.startsWith('image/') || looksLikeImage(raw)) {
+    return raw.toString('base64');
+  }
+
+  let payload: CloudflarePayload | null = null;
+  try {
+    payload = JSON.parse(raw.toString('utf8')) as CloudflarePayload;
+  } catch {
+    payload = null;
+  }
+
+  const image =
+    toBase64String(payload?.result?.image) ||
+    toBase64String(payload?.image) ||
+    toBase64String(payload?.result?.base64);
+  if (image) return image;
+
+  const detail = payload?.errors?.map((e) => e.message).filter(Boolean).join(' | ');
+  throw new Error(`${model} returned no image${detail ? `: ${detail}` : ''}`);
 }
 
 export default async function handler(req: HandlerRequest, res: HandlerResponse) {
@@ -65,36 +163,46 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(500).json({ error: 'مفاتيح Cloudflare غير مهيأة على الخادم.' });
   }
 
-  const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${CF_MODEL}`;
+  const boostedPrompt = boostPrompt(prompt);
 
-  try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ prompt, steps: 4 }),
-    });
-
-    const payload = (await response.json().catch(() => null)) as CloudflareResponse | null;
-    const base64 = typeof payload?.result?.image === 'string' ? payload.result.image : '';
-
-    if (!response.ok || !payload?.success || !base64) {
-      const detail =
-        payload?.errors?.map((e) => e.message).filter(Boolean).join(' | ') ||
-        `HTTP ${response.status}`;
-      console.error('[api/image] Cloudflare error:', response.status, detail);
-      return res.status(response.status === 429 ? 429 : 502).json({
-        error: response.status === 429
-          ? 'تم تجاوز حد الطلبات على خدمة الصور. انتظر قليلاً ثم أعد المحاولة.'
-          : 'تعذّر توليد الصورة حالياً. أعد المحاولة بعد لحظات.',
-      });
+  // Primary: Leonardo Lucid Origin at 1120x1120, 25 steps — highest free quality. Any failure
+  // (timeout, quota, bad response format) silently falls back to FLUX.1 [schnell] at max steps.
+  const image = await (async (): Promise<string> => {
+    try {
+      return await runModel(
+        LUCID_MODEL,
+        {
+          prompt: boostedPrompt,
+          width: 1120,
+          height: 1120,
+          num_steps: 25,
+          guidance: 4.5,
+        },
+        accountId,
+        apiToken,
+        LUCID_TIMEOUT_MS,
+      );
+    } catch (primaryError) {
+      console.warn(`[api/image] ${LUCID_MODEL} failed (${describeError(primaryError)}), falling back to flux`);
     }
 
-    return res.status(200).json({ image: `data:image/jpeg;base64,${base64}` });
-  } catch (error) {
-    console.error('[api/image] request failed:', error instanceof Error ? error.message : String(error));
-    return res.status(502).json({ error: 'تعذّر الاتصال بخدمة توليد الصور. أعد المحاولة بعد لحظات.' });
+    try {
+      return await runModel(
+        FLUX_MODEL,
+        { prompt: boostedPrompt, steps: 8 },
+        accountId,
+        apiToken,
+        FLUX_TIMEOUT_MS,
+      );
+    } catch (fallbackError) {
+      console.error(`[api/image] ${FLUX_MODEL} failed too (${describeError(fallbackError)})`);
+      throw fallbackError;
+    }
+  })().catch(() => null);
+
+  if (!image) {
+    return res.status(502).json({ error: 'تعذّر توليد الصورة حالياً. أعد المحاولة بعد لحظات.' });
   }
+
+  return res.status(200).json({ image: `data:image/jpeg;base64,${image}` });
 }
