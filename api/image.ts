@@ -1,6 +1,6 @@
 const FLUX_MODEL = '@cf/black-forest-labs/flux-1-schnell';
-const FLUX2_MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
-const LUCID_MODEL = '@cf/leonardo/lucid-origin';
+// Free, keyless FLUX endpoint used once Workers AI fails or the daily neuron quota runs out.
+const POLLINATIONS_BASE = 'https://image.pollinations.ai/prompt';
 // Cloudflare rejects oversized prompts: everything is hard-clamped to 450 chars, and the
 // quality booster only applies to short prompts (<= 120 chars).
 const MAX_PROMPT_CHARS = 450;
@@ -8,8 +8,7 @@ const BOOST_MAX_CHARS = 120;
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 60;
 const FLUX_TIMEOUT_MS = 8_000;
-const FLUX2_TIMEOUT_MS = 6_000;
-const LUCID_TIMEOUT_MS = 5_000;
+const POLLINATIONS_TIMEOUT_MS = 12_000;
 const QUALITY_SUFFIX =
   ', masterpiece, ultra-detailed, photorealistic lighting, rich textures, 8k uhd, sharp focus, professional composition';
 
@@ -171,6 +170,27 @@ async function runModel(
   throw new ModelError(model, response.status, detail);
 }
 
+// Keyless FLUX fallback. Pollinations answers with raw image/jpeg bytes, so the response is
+// wrapped straight into base64; a random seed keeps identical prompts from hitting the cache.
+async function runPollinations(prompt: string, timeoutMs: number): Promise<GeneratedImage> {
+  const seed = Math.floor(Math.random() * 1_000_000_000);
+  const url = `${POLLINATIONS_BASE}/${encodeURIComponent(prompt)}?width=1024&height=1024&model=flux&nologo=true&seed=${seed}`;
+  const response = await fetch(url, {
+    method: 'GET',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const raw = Buffer.from(await response.arrayBuffer());
+  if (!response.ok) {
+    throw new ModelError('pollinations', response.status, raw.toString('utf8').slice(0, 200));
+  }
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  const mime = sniffMime(raw) || (contentType.startsWith('image/') ? contentType.split(';')[0] : '');
+  if (!mime) {
+    throw new ModelError('pollinations', response.status, 'returned no image');
+  }
+  return { base64: raw.toString('base64'), mime };
+}
+
 export default async function handler(req: HandlerRequest, res: HandlerResponse) {
   if (req.method !== 'POST') {
     res.setHeader?.('Allow', 'POST');
@@ -188,54 +208,41 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(400).json({ error: 'يرجى إرسال وصف الصورة المطلوب.' });
   }
 
-  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
-  const apiToken = process.env.CLOUDFLARE_API_TOKEN;
-  if (!accountId || !apiToken) {
-    return res.status(500).json({ error: 'مفاتيح Cloudflare غير مهيأة على الخادم.' });
-  }
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || '';
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN || '';
 
   const finalPrompt = boostPrompt(prompt);
 
-  // Active 2026 engine chain, all guaranteed in the Workers AI catalog:
-  //   1. FLUX.1 [schnell] via JSON, 8 steps (fastest, highest quality).
-  //   2. FLUX.2 [klein] 4B via multipart/form-data (flux-2 accepts only FormData).
-  //   3. Lucid Origin via JSON (896x896, 12 steps) as the instant fallback.
-  // stable-diffusion-xl-base-1.0 and stable-diffusion-xl-lightning are retired (HTTP 410).
+  // Two-tier chain that outlives the Cloudflare quota:
+  //   1. FLUX.1 [schnell] at 4 steps — the cheapest high-quality Workers AI option, so the
+  //      10,000 daily free neurons last ~15x longer than lucid-origin.
+  //   2. Pollinations FLUX — free and keyless, used immediately on any failure (quota 429,
+  //      retired model, timeout, missing credentials) so image generation never stops.
   let lastError: unknown = null;
   const image = await (async (): Promise<GeneratedImage | null> => {
-    try {
-      return await runModel(
-        FLUX_MODEL,
-        { prompt: finalPrompt, steps: 8 },
-        accountId,
-        apiToken,
-        FLUX_TIMEOUT_MS,
-      );
-    } catch (fluxError) {
-      lastError = fluxError;
-      console.warn(`[api/image] ${FLUX_MODEL} failed (${describeError(fluxError)}), falling back to flux-2`);
+    if (accountId && apiToken) {
+      try {
+        return await runModel(
+          FLUX_MODEL,
+          { prompt: finalPrompt, steps: 4 },
+          accountId,
+          apiToken,
+          FLUX_TIMEOUT_MS,
+        );
+      } catch (fluxError) {
+        lastError = fluxError;
+        console.warn(`[api/image] ${FLUX_MODEL} failed (${describeError(fluxError)}), falling back to pollinations`);
+      }
+    } else {
+      lastError = new Error('Cloudflare credentials are not configured');
+      console.warn('[api/image] Cloudflare credentials missing, using pollinations directly');
     }
 
     try {
-      const form = new FormData();
-      form.append('prompt', finalPrompt);
-      return await runModel(FLUX2_MODEL, form, accountId, apiToken, FLUX2_TIMEOUT_MS);
-    } catch (flux2Error) {
-      lastError = flux2Error;
-      console.warn(`[api/image] ${FLUX2_MODEL} failed (${describeError(flux2Error)}), falling back to lucid`);
-    }
-
-    try {
-      return await runModel(
-        LUCID_MODEL,
-        { prompt: finalPrompt, width: 896, height: 896, num_steps: 12 },
-        accountId,
-        apiToken,
-        LUCID_TIMEOUT_MS,
-      );
-    } catch (lucidError) {
-      lastError = lucidError;
-      console.error(`[api/image] ${LUCID_MODEL} failed too (${describeError(lucidError)})`);
+      return await runPollinations(finalPrompt, POLLINATIONS_TIMEOUT_MS);
+    } catch (pollinationsError) {
+      lastError = pollinationsError;
+      console.error(`[api/image] pollinations failed too (${describeError(pollinationsError)})`);
     }
 
     return null;
