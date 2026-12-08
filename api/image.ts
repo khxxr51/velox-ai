@@ -1,17 +1,15 @@
 const FLUX_MODEL = '@cf/black-forest-labs/flux-1-schnell';
+const FLUX2_MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
 const LUCID_MODEL = '@cf/leonardo/lucid-origin';
-const SDXL_MODEL = '@cf/stabilityai/stable-diffusion-xl-base-1.0';
-// Cloudflare rejects oversized prompts, so everything is hard-clamped to 480 chars and the
-// quality booster only applies to short prompts.
-const MAX_PROMPT_CHARS = 480;
-const BOOST_MAX_CHARS = 100;
+// Cloudflare rejects oversized prompts: everything is hard-clamped to 450 chars, and the
+// quality booster only applies to short prompts (<= 120 chars).
+const MAX_PROMPT_CHARS = 450;
+const BOOST_MAX_CHARS = 120;
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 60;
-// The whole request must stay under Vercel's 10s hard limit: FLUX is primary and gets the
-// largest slice, leaving enough budget for two silent fallbacks plus JSON/base64 overhead.
-const FLUX_TIMEOUT_MS = 4_500;
-const LUCID_TIMEOUT_MS = 3_000;
-const SDXL_TIMEOUT_MS = 1_800;
+const FLUX_TIMEOUT_MS = 8_000;
+const FLUX2_TIMEOUT_MS = 6_000;
+const LUCID_TIMEOUT_MS = 5_000;
 const QUALITY_SUFFIX =
   ', masterpiece, ultra-detailed, photorealistic lighting, rich textures, 8k uhd, sharp focus, professional composition';
 
@@ -57,17 +55,18 @@ function isRateLimited(ip: string): boolean {
   return false;
 }
 
-// Prompts over 100 chars are already descriptive: return them as-is (hard-clamped to 480).
-// Only short prompts get the quality suffix, and the result never exceeds the 480-char limit.
+// Prompts over 120 chars are already descriptive: return them as-is (hard-clamped to 450).
+// Only short prompts get the quality suffix, and the result never exceeds the 450-char limit.
 function boostPrompt(prompt: string): string {
   const cleaned = prompt.trim().replace(/\s+/g, ' ');
+  if (cleaned.length === 0) return '';
   if (cleaned.length > BOOST_MAX_CHARS) return cleaned.slice(0, MAX_PROMPT_CHARS);
   if (cleaned.toLowerCase().includes('8k uhd, sharp focus, professional composition')) {
     return cleaned.slice(0, MAX_PROMPT_CHARS);
   }
   const baseLimit = MAX_PROMPT_CHARS - QUALITY_SUFFIX.length;
   const base = cleaned.length > baseLimit ? cleaned.slice(0, baseLimit).trimEnd() : cleaned;
-  return `${base}${QUALITY_SUFFIX}`;
+  return `${base}${QUALITY_SUFFIX}`.slice(0, MAX_PROMPT_CHARS);
 }
 
 function toBase64String(value: unknown): string {
@@ -76,8 +75,8 @@ function toBase64String(value: unknown): string {
   return stripped.length > 32 ? stripped : '';
 }
 
-// Models answer with different formats (FLUX and Lucid return JPEG, SDXL returns PNG), so the
-// real container is sniffed from the magic bytes instead of assuming one MIME type.
+// Models answer with different formats (FLUX returns JPEG, some render PNG), so the real
+// container is sniffed from the magic bytes instead of assuming one MIME type.
 function sniffMime(buffer: Buffer): string {
   if (buffer.length >= 8) {
     if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) return 'image/png';
@@ -110,21 +109,24 @@ function describeError(error: unknown): string {
 
 // Runs one Workers AI text-to-image model and always returns base64 plus the detected MIME,
 // whether the endpoint answered with JSON (result.image) or raw image/png / image/jpeg bytes.
+// flux-2 models only accept multipart/form-data, so a FormData body is passed through as-is
+// (fetch sets the multipart boundary itself; never set Content-Type manually for it).
 async function runModel(
   model: string,
-  input: Record<string, unknown>,
+  body: Record<string, unknown> | FormData,
   accountId: string,
   apiToken: string,
   timeoutMs: number,
 ): Promise<GeneratedImage> {
   const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${model}`;
+  const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
+  const headers: Record<string, string> = { Authorization: `Bearer ${apiToken}` };
+  if (!isForm) headers['Content-Type'] = 'application/json';
+
   const response = await fetch(url, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(input),
+    headers,
+    body: isForm ? (body as FormData) : JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
   });
 
@@ -142,11 +144,13 @@ async function runModel(
     throw new ModelError(model, response.status, detail);
   }
 
+  // Binary answer (image/png or image/jpeg bytes) -> wrap straight into a data URI.
   const binaryMime = sniffMime(raw);
   if (contentType.startsWith('image/') || binaryMime) {
-    return { base64: raw.toString('base64'), mime: binaryMime || contentType.split(';')[0] || 'image/jpeg' };
+    return { base64: raw.toString('base64'), mime: binaryMime || 'image/png' };
   }
 
+  // JSON answer -> { result: { image: "<base64>" } } (also tolerate top-level image/base64).
   let payload: CloudflarePayload | null = null;
   try {
     payload = JSON.parse(raw.toString('utf8')) as CloudflarePayload;
@@ -179,8 +183,8 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   }
 
   const body = typeof req.body === 'object' && req.body !== null ? req.body : {};
-  const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, MAX_PROMPT_CHARS) : '';
-  if (!prompt) {
+  const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+  if (!prompt.trim()) {
     return res.status(400).json({ error: 'يرجى إرسال وصف الصورة المطلوب.' });
   }
 
@@ -190,38 +194,48 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(500).json({ error: 'مفاتيح Cloudflare غير مهيأة على الخادم.' });
   }
 
-  const boostedPrompt = boostPrompt(prompt);
+  const finalPrompt = boostPrompt(prompt);
 
-  // Primary: FLUX.1 [schnell] at max steps (8) — prime quality in ~3s, under the 10s budget and
-  // without the content restrictions that trip up some models on famous names. Any failure falls
-  // back silently to Lucid Origin (896x896, 12 steps), then to SDXL base 1.0.
+  // Active 2026 engine chain, all guaranteed in the Workers AI catalog:
+  //   1. FLUX.1 [schnell] via JSON, 8 steps (fastest, highest quality).
+  //   2. FLUX.2 [klein] 4B via multipart/form-data (flux-2 accepts only FormData).
+  //   3. Lucid Origin via JSON (896x896, 12 steps) as the instant fallback.
+  // stable-diffusion-xl-base-1.0 and stable-diffusion-xl-lightning are retired (HTTP 410).
   let lastError: unknown = null;
   const image = await (async (): Promise<GeneratedImage | null> => {
     try {
-      return await runModel(FLUX_MODEL, { prompt: boostedPrompt, steps: 8 }, accountId, apiToken, FLUX_TIMEOUT_MS);
+      return await runModel(
+        FLUX_MODEL,
+        { prompt: finalPrompt, steps: 8 },
+        accountId,
+        apiToken,
+        FLUX_TIMEOUT_MS,
+      );
     } catch (fluxError) {
       lastError = fluxError;
-      console.warn(`[api/image] ${FLUX_MODEL} failed (${describeError(fluxError)}), falling back to lucid`);
+      console.warn(`[api/image] ${FLUX_MODEL} failed (${describeError(fluxError)}), falling back to flux-2`);
+    }
+
+    try {
+      const form = new FormData();
+      form.append('prompt', finalPrompt);
+      return await runModel(FLUX2_MODEL, form, accountId, apiToken, FLUX2_TIMEOUT_MS);
+    } catch (flux2Error) {
+      lastError = flux2Error;
+      console.warn(`[api/image] ${FLUX2_MODEL} failed (${describeError(flux2Error)}), falling back to lucid`);
     }
 
     try {
       return await runModel(
         LUCID_MODEL,
-        { prompt: boostedPrompt, width: 896, height: 896, num_steps: 12 },
+        { prompt: finalPrompt, width: 896, height: 896, num_steps: 12 },
         accountId,
         apiToken,
         LUCID_TIMEOUT_MS,
       );
     } catch (lucidError) {
       lastError = lucidError;
-      console.warn(`[api/image] ${LUCID_MODEL} failed (${describeError(lucidError)}), falling back to sdxl`);
-    }
-
-    try {
-      return await runModel(SDXL_MODEL, { prompt: boostedPrompt }, accountId, apiToken, SDXL_TIMEOUT_MS);
-    } catch (sdxlError) {
-      lastError = sdxlError;
-      console.error(`[api/image] ${SDXL_MODEL} failed too (${describeError(sdxlError)})`);
+      console.error(`[api/image] ${LUCID_MODEL} failed too (${describeError(lucidError)})`);
     }
 
     return null;
