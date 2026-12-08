@@ -53,7 +53,28 @@ function sanitizeText(value: string): string {
     .replace(/javascript:/gi, '');
 }
 
-const IMAGE_REQUEST_RE = /(^|[\s،,.!?؟:؛"'])(صورة|صوره|صمم|أرسم|ارسم)(?=$|[\s،,.!?؟:؛"'])/;
+const AR_IMAGE_KEYWORDS = ['صورة', 'صوره', 'صور', 'صمم', 'تصميم', 'ارسم', 'أرسم', 'رسم', 'رسمة', 'رسمه', 'تخيل', 'انشئ', 'أنشئ', 'ولّد', 'ولد', 'اعمل', 'سوي', 'خلي', 'حول', 'حوّل', 'لوحة', 'لوحه', 'خلفية', 'خلفيه', 'شعار', 'لوجو', 'بوستر', 'كرتون', 'انمي', 'أنمي'];
+const EN_IMAGE_KEYWORDS = ['3d', '4k', 'illustration', 'render', 'lighting', 'masterpiece', 'draw', 'generate', 'paint', 'sketch', 'portrait', 'realistic'];
+const AR_IMAGE_RE = new RegExp(`(?:^|[^\\u0621-\\u064A])(?:و|ف|ب|ك|ل|ال)?(?:${AR_IMAGE_KEYWORDS.join('|')})`, 'i');
+const EN_IMAGE_RE = new RegExp(`(^|[^a-z0-9])(${EN_IMAGE_KEYWORDS.join('|')})(?=$|[^a-z0-9])`, 'i');
+
+function hasImageKeyword(text: string): boolean {
+  return AR_IMAGE_RE.test(text) || EN_IMAGE_RE.test(text);
+}
+
+async function detectImageIntent(userText: string): Promise<boolean> {
+  try {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'intent', text: userText }),
+    });
+    const data = await res.json().catch(() => null);
+    return Boolean(data && data.intent === 'IMAGE');
+  } catch {
+    return false;
+  }
+}
 
 function stripArabic(value: string): string {
   return value.replace(/[\u0600-\u06FF]/g, '').replace(/\s+/g, ' ').trim();
@@ -151,6 +172,7 @@ export default function App() {
   const [isTempChat, setIsTempChat] = useState(false);
   const [tempMessages, setTempMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
+  const [drawMode, setDrawMode] = useState(false);
   const [attachment, setAttachment] = useState<Attachment | null>(null);
   const [search, setSearch] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -333,7 +355,8 @@ export default function App() {
       updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: historyForAI, updatedAt: Date.now() } : s)) }));
     }
 
-    if (!att && IMAGE_REQUEST_RE.test(question)) {
+    const wantsImage = !att && (drawMode || hasImageKeyword(question) || (await detectImageIntent(question)));
+    if (wantsImage) {
       const placeholder: Message = {
         id: (Date.now() + 1).toString(),
         role: 'assistant',
@@ -629,7 +652,8 @@ export default function App() {
               <input ref={fileInputRef} type="file" accept="image/*,application/pdf" onChange={handleFileSelect} className="hidden" />
               <button onClick={toggleDictation} title={dictating ? 'إيقاف الإملاء الصوتي' : 'إملاء صوتي'} className={`text-lg leading-none px-1 ${dictating ? 'text-red-400 animate-pulse' : 'text-gray-400 hover:text-emerald-400'}`}>{dictating ? '⏹' : '🎤'}</button>
               <button onClick={() => { stopSpeaking(); setSpeakingId(null); setLiveOpen(true); }} title="محادثة صوتية مباشرة" className="text-lg leading-none px-1 text-gray-400 hover:text-emerald-400">📞</button>
-              <input type="text" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSend()} onPaste={handlePaste} placeholder="اكتب رسالتك أو أرفق صورة/PDF للتحليل..." className="flex-1 bg-transparent text-sm focus:outline-none px-1" />
+              <button onClick={() => setDrawMode((v) => !v)} title={drawMode ? 'وضع الرسم مفعّل — سيتم رسم أي نص تكتبه' : 'وضع الرسم: اجعل أي رسالة طلب رسم صورة'} aria-pressed={drawMode} className={`text-lg leading-none px-1 ${drawMode ? 'text-emerald-400' : 'text-gray-400 hover:text-emerald-400'} ${drawMode ? 'animate-pulse' : ''}`}>🎨</button>
+              <input type="text" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSend()} onPaste={handlePaste} placeholder={drawMode ? 'وضع الرسم مفعّل 🎨 — اكتب وصف الصورة...' : 'اكتب رسالتك أو أرفق صورة/PDF للتحليل...'} className="flex-1 bg-transparent text-sm focus:outline-none px-1" />
               <button onClick={handleSend} disabled={isLoading || (!input.trim() && !attachment)} className="px-4 py-1.5 rounded-xl bg-emerald-600 text-white text-sm">إرسال</button>
             </div>
           </div>

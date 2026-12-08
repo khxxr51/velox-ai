@@ -1,6 +1,33 @@
 import { GoogleGenAI } from '@google/genai';
 
 const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash-lite';
+const MODEL_FALLBACKS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+
+function modelCandidates(): string[] {
+  return [...new Set([MODEL, ...MODEL_FALLBACKS])];
+}
+
+function isModelMissing(error: unknown): boolean {
+  const raw = error instanceof Error ? error.message : String(error);
+  return raw.includes('NOT_FOUND') || raw.includes('404');
+}
+
+async function generateStable(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['models']['generateContent']>[0],
+) {
+  let lastError: unknown = null;
+  for (const model of modelCandidates()) {
+    try {
+      return await ai.models.generateContent({ ...params, model });
+    } catch (error) {
+      lastError = error;
+      if (!isModelMissing(error)) throw error;
+      console.warn(`[api/chat] model ${model} unavailable, trying next`);
+    }
+  }
+  throw lastError;
+}
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024;
 const MAX_MESSAGES = 20;
@@ -129,7 +156,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     }
     try {
       const ai = new GoogleGenAI({ apiKey: translateKey });
-      const result = await ai.models.generateContent({
+      const result = await generateStable(ai, {
         model: MODEL,
         contents: `Translate this image request into a clear, detailed English Stable Diffusion prompt ONLY (no Arabic, no explanation, no quotes): ${source}`,
         config: {
@@ -148,6 +175,41 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
         return res.status(502).json({ error: 'تعذّرت ترجمة وصف الصورة إلى الإنجليزية. أعد صياغة الطلب.' });
       }
       return res.status(200).json({ text });
+    } catch (error) {
+      const mapped = mapError(error);
+      return res.status(mapped.status).json({ error: mapped.message });
+    }
+  }
+
+  if (body.mode === 'intent') {
+    const source = typeof body.text === 'string' ? cleanText(body.text).slice(0, 2000) : '';
+    if (!source) {
+      return res.status(400).json({ error: 'يرجى إرسال الرسالة المطلوب تصنيفها.' });
+    }
+    const intentKey = process.env.GEMINI_API_KEY;
+    if (!intentKey) {
+      return res.status(500).json({ error: 'مفتاح Gemini API غير مهيأ على الخادم.' });
+    }
+    try {
+      const ai = new GoogleGenAI({ apiKey: intentKey });
+      const result = await generateStable(ai, {
+        model: MODEL,
+        contents: `هل يطلب المستخدم في هذه الرسالة إنشاء/رسم صورة أم يريد محادثة نصية عادية؟ أجب بكلمة IMAGE أو CHAT فقط: ${source}`,
+        config: {
+          systemInstruction:
+            'You classify the user message. Reply with exactly one word: IMAGE if the user is asking to create, draw, design or generate an image, otherwise CHAT. Never add explanations.',
+        },
+      });
+      const raw = typeof result.text === 'string' ? result.text.toUpperCase() : '';
+      const letters = raw.replace(/[^A-Z]/g, '');
+      const intent = letters.startsWith('IMAGE')
+        ? 'IMAGE'
+        : letters.startsWith('CHAT')
+          ? 'CHAT'
+          : /\bIMAGE\b/.test(raw) && !/\bCHAT\b/.test(raw)
+            ? 'IMAGE'
+            : 'CHAT';
+      return res.status(200).json({ intent });
     } catch (error) {
       const mapped = mapError(error);
       return res.status(mapped.status).json({ error: mapped.message });
@@ -188,7 +250,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
 
   try {
     const ai = new GoogleGenAI({ apiKey });
-    const result = await ai.models.generateContent({
+    const result = await generateStable(ai, {
       model: MODEL,
       contents,
       config: { systemInstruction },
