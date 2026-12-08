@@ -13,6 +13,9 @@ const FREE_SEARCH_TIMEOUT_MS = 3000;
 const FREE_WEATHER_TIMEOUT_MS = 3000;
 const FREE_WEATHER_BUDGET_MS = 6500;
 const GOOGLE_SEARCH_TIMEOUT_MS = 8000;
+// Last-chance answer from Gemini's own knowledge when live search came back empty; kept short so
+// the user always gets a real answer without waiting on more search attempts.
+const GENERAL_ANSWER_BUDGET_MS = 20_000;
 const MAX_FREE_RESULTS = 5;
 const ARTICLE_TIMEOUT_MS = 4000;
 const ARTICLE_MAX_CHARS = 6000;
@@ -1073,6 +1076,23 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
 
   const wantsWebSearch = webSearch && !isWeatherQuestion && Boolean(question.trim());
 
+  // When the web search toggle is on but live search returns nothing new, answer from Gemini's
+  // general knowledge instead of replying that no fresh internet information arrived.
+  const answerFromGeneralKnowledge = async (budgetMs = GENERAL_ANSWER_BUDGET_MS): Promise<string> => {
+    const result = await generateStable(
+      ai,
+      {
+        contents: buildContents(liveContext),
+        config: {
+          systemInstruction: `${systemInstruction}\n\n[قاعدة إلزامية: نتائج البحث الحية لم تُرجع معلومات جديدة كافية الآن، لذلك أجب عن سؤال المستخدم مباشرةً من معرفتك العامة بدقة وثقة. لا تكتب أبداً عبارات مثل "لم تصلني معلومات جديدة" أو "لم أجد نتائج"، ولا تطلب من المستخدم إعادة إرسال السؤال. إن كان السؤال يتطلب بيانات لحظية متغيرة (الطقس، الأسعار، النتائج المباشرة) فاذكر ما تعرفه مع تنويه موجز واحد فقط أنها غير محدّثة لحظياً.]`,
+        },
+      },
+      ATTEMPT_TIMEOUT_MS,
+      budgetMs,
+    );
+    return extractText(result);
+  };
+
   try {
     let raw = '';
     let groundedSources: WebSource[] = [];
@@ -1124,13 +1144,34 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     }
 
     if (!raw.trim()) {
+      if (webSearch) {
+        try {
+          const general = await answerFromGeneralKnowledge();
+          if (general) {
+            return res.status(200).json({ text: appendSources(general, [...groundedSources, ...freeSources]) });
+          }
+        } catch {
+          // General-knowledge call failed too; fall through to the neutral notice.
+        }
+      }
       return res.status(200).json({ text: buildGracefulReply(weatherLine, searchResults) });
     }
     return res.status(200).json({ text: appendSources(raw, [...groundedSources, ...freeSources]) });
   } catch (error) {
-    // Every model and both retry passes failed: never surface a 503/429 "busy" error. Return the
-    // real weather numbers / search snippets already fetched, or a short neutral retry notice.
+    // Every model and both retry passes failed: never surface a 503/429 "busy" error. With web
+    // search on, still answer from general knowledge first; only then fall back to any real
+    // weather numbers / search snippets already fetched, or a short neutral retry notice.
     console.error('[api/chat] all models failed:', describeError(error));
+    if (webSearch) {
+      try {
+        const general = await answerFromGeneralKnowledge(12_000);
+        if (general) {
+          return res.status(200).json({ text: appendSources(general, freeSources) });
+        }
+      } catch {
+        // Still unavailable; return the neutral notice below.
+      }
+    }
     return res.status(200).json({ text: buildGracefulReply(weatherLine, searchResults) });
   }
 }
