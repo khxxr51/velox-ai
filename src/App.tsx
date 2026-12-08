@@ -267,20 +267,22 @@ async function compressImage(src: string, quality = 0.85): Promise<string> {
     await image.decode?.();
   } catch {}
 
-  const width = image.naturalWidth || 1024;
-  const height = image.naturalHeight || 1024;
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return src;
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, width, height);
-  ctx.drawImage(image, 0, 0, width, height);
   try {
+    const width = image.naturalWidth;
+    const height = image.naturalHeight;
+    if (!width || !height) return src;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return src;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(image, 0, 0, width, height);
     const encoded = canvas.toDataURL('image/jpeg', quality);
     return encoded.startsWith('data:image/jpeg') ? encoded : src;
   } catch {
+    // Cross-origin URLs taint the canvas; keep the direct URL the server returned.
     return src;
   }
 }
@@ -901,7 +903,7 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ prompt }),
     });
-    const data = (await res.json().catch(() => null)) as { image?: unknown; error?: unknown } | null;
+    const data = (await res.json().catch(() => null)) as { image?: unknown; imageUrl?: unknown; error?: unknown } | null;
     if (!res.ok) {
       const notice =
         typeof data?.error === 'string' && data.error
@@ -914,7 +916,12 @@ export default function App() {
         timestamp: Date.now(),
       };
     }
-    const image = typeof data?.image === 'string' ? data.image : '';
+    const image =
+      typeof data?.image === 'string' && data.image
+        ? data.image
+        : typeof data?.imageUrl === 'string'
+          ? data.imageUrl
+          : '';
     if (!image) throw new Error('لم تصل الصورة من الخادم.');
 
     setStatusText('جارٍ ضغط الصورة وحفظها...');

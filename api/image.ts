@@ -1,15 +1,20 @@
-// Official Z.AI text-to-image endpoint. cogview-3-flash is the free model; the account allows a
-// single concurrent request, so a 429 waits 2s and retries (twice) before the next key is tried.
-// The generated URL is temporary, so the image is downloaded here and returned as a data URL.
+// Z.AI text-to-image: cogview-3-flash (free tier, one concurrent request per account).
+// The Vercel Hobby plan caps function execution at 10s, so the generated image is only
+// embedded as base64 when the download finishes within 3s; otherwise the direct URL is
+// returned so the response is not cut off.
 
-const ZAI_ENDPOINT = 'https://api.z.ai/api/paas/v4/images/generations';
+const ZAI_ENDPOINTS = [
+  'https://api.z.ai/api/paas/v4/images/generations',
+  'https://open.bigmodel.cn/api/paas/v4/images/generations',
+];
 const MODEL = 'cogview-3-flash';
 const IMAGE_SIZE = '1024x1024';
-const MAX_PROMPT_CHARS = 500;
+const MAX_PROMPT_CHARS = 400;
 const RATE_LIMIT_DELAY_MS = 2000;
 const RATE_LIMIT_RETRIES = 2;
-const GENERATE_TIMEOUT_MS = 20_000;
-const IMAGE_FETCH_TIMEOUT_MS = 20_000;
+// Generation + 3s download must stay below the 10s function limit.
+const GENERATE_TIMEOUT_MS = 7_000;
+const IMAGE_FETCH_TIMEOUT_MS = 3_000;
 
 type HandlerRequest = {
   method?: string;
@@ -42,26 +47,38 @@ class ZaiError extends Error {
 function apiKeys(): string[] {
   return (process.env.ZAI_API_KEY || '')
     .split(',')
-    .map((key) => key.trim())
+    .map((key) => key.trim().replace(/^["']|["']$/g, ''))
     .filter(Boolean);
 }
 
 function cleanPrompt(value: unknown): string {
   if (typeof value !== 'string') return '';
-  return value
-    .replace(/\u0000/g, '')
-    .replace(/<\s*(script|style|iframe|object|embed)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, '')
+    .replace(/<\s*(script|style|iframe|object|embed)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, ' ')
+    .replace(/<[^>]*>/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, MAX_PROMPT_CHARS);
+    .trim();
+  // Array.from keeps surrogate pairs (emoji) intact when cutting at 400 characters.
+  return Array.from(cleaned).slice(0, MAX_PROMPT_CHARS).join('').trim();
 }
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function requestGeneration(apiKey: string, prompt: string): Promise<string> {
-  const response = await fetch(ZAI_ENDPOINT, {
+function upstreamMessage(data: ZaiResponse | null): string {
+  if (!data) return '';
+  if (typeof data.error?.message === 'string' && data.error.message) return data.error.message;
+  if (typeof data.message === 'string' && data.message) return data.message;
+  if (typeof data.error?.code === 'string' && data.error.code) return data.error.code;
+  if (typeof data.code === 'string' && data.code) return data.code;
+  return '';
+}
+
+async function requestGeneration(endpoint: string, apiKey: string, prompt: string): Promise<string> {
+  const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -74,34 +91,42 @@ async function requestGeneration(apiKey: string, prompt: string): Promise<string
   const data = (await response.json().catch(() => null)) as ZaiResponse | null;
 
   if (!response.ok) {
-    const upstream =
-      typeof data?.error?.message === 'string'
-        ? data.error.message
-        : typeof data?.message === 'string'
-          ? data.message
-          : '';
-    console.warn(`[api/image] Z.AI responded ${response.status}${upstream ? `: ${upstream.slice(0, 160)}` : ''}`);
+    const upstream = upstreamMessage(data);
+    console.warn(`[api/image] ${endpoint} responded ${response.status}${upstream ? `: ${upstream.slice(0, 160)}` : ''}`);
     throw new ZaiError(response.status, upstream || `HTTP ${response.status}`);
   }
 
   const url = data?.data?.[0]?.url;
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
-    throw new ZaiError(502, 'لم يُرجع محرك الصور رابطاً صالحاً.');
+    throw new ZaiError(502, upstreamMessage(data) || 'لم يُرجع محرك الصور رابطاً صالحاً.');
   }
   return url;
+}
+
+async function requestWithRateLimitRetry(endpoint: string, apiKey: string, prompt: string): Promise<string> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await requestGeneration(endpoint, apiKey, prompt);
+    } catch (error) {
+      if (error instanceof ZaiError && error.status === 429 && attempt < RATE_LIMIT_RETRIES) {
+        await wait(RATE_LIMIT_DELAY_MS);
+        continue;
+      }
+      throw error;
+    }
+  }
 }
 
 async function generateImageUrl(prompt: string, keys: string[]): Promise<string> {
   let lastError: unknown = null;
   for (const key of keys) {
-    for (let attempt = 0; attempt <= RATE_LIMIT_RETRIES; attempt++) {
-      if (attempt > 0) await wait(RATE_LIMIT_DELAY_MS);
+    for (const endpoint of ZAI_ENDPOINTS) {
       try {
-        return await requestGeneration(key, prompt);
+        return await requestWithRateLimitRetry(endpoint, key, prompt);
       } catch (error) {
         lastError = error;
-        const retryable = error instanceof ZaiError && error.status === 429;
-        if (retryable && attempt < RATE_LIMIT_RETRIES) continue;
+        // 401/404 may mean the key belongs to the other regional endpoint; try the fallback.
+        if (error instanceof ZaiError && (error.status === 401 || error.status === 404)) continue;
         break;
       }
     }
@@ -109,11 +134,9 @@ async function generateImageUrl(prompt: string, keys: string[]): Promise<string>
   throw lastError ?? new ZaiError(502, 'تعذّر الاتصال بمحرك الصور.');
 }
 
-// The hosted URL expires shortly after generation, so the bytes are fetched now and embedded as
-// a data URL the client can store in its gallery immediately.
 async function downloadAsDataUrl(url: string): Promise<string> {
   const response = await fetch(url, { signal: AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS) });
-  if (!response.ok) throw new ZaiError(502, 'تعذّر تحميل الصورة الناتجة من محرك الصور.');
+  if (!response.ok) throw new ZaiError(502, `تعذّر تحميل الصورة الناتجة (HTTP ${response.status}).`);
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
   const mime = contentType.startsWith('image/') ? contentType.split(';')[0] : 'image/jpeg';
   const buffer = Buffer.from(await response.arrayBuffer());
@@ -121,22 +144,13 @@ async function downloadAsDataUrl(url: string): Promise<string> {
   return `data:${mime};base64,${buffer.toString('base64')}`;
 }
 
-function mapError(error: unknown): { status: number; message: string } {
+function errorPayload(error: unknown): { status: number; message: string } {
   if (error instanceof ZaiError) {
-    if (error.status === 429) {
-      return { status: 429, message: 'خدمة الصور مزدحمة حالياً. أعد المحاولة بعد لحظات.' };
-    }
-    if (error.status === 401 || error.status === 403) {
-      return { status: 403, message: 'تعذّر التحقق من مفتاح Z.AI. راجع إعدادات المفتاح.' };
-    }
-    if (/sensitive|unsafe|敏感|不安全/i.test(error.message)) {
-      return { status: 400, message: 'رفض المحرك هذا الوصف. جرّب وصفاً مختلفاً.' };
-    }
-    return { status: 502, message: 'تعذّر توليد الصورة الآن. أعد المحاولة بعد لحظات.' };
+    const status = error.status >= 400 && error.status <= 599 ? error.status : 502;
+    return { status, message: error.message || `HTTP ${error.status}` };
   }
-  const raw = error instanceof Error ? error.message : String(error);
-  console.error('[api/image] unexpected error:', raw);
-  return { status: 502, message: 'تعذّر الاتصال بمحرك الصور. أعد المحاولة بعد لحظات.' };
+  const message = error instanceof Error ? error.message : String(error);
+  return { status: 502, message: message || 'تعذّر الاتصال بمحرك الصور.' };
 }
 
 export default async function handler(req: HandlerRequest, res: HandlerResponse) {
@@ -153,15 +167,25 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
 
   const keys = apiKeys();
   if (keys.length === 0) {
-    return res.status(500).json({ error: 'مفتاح Z.AI غير مهيأ على الخادم.' });
+    return res.status(500).json({ error: 'مفتاح ZAI_API_KEY غير مضاف في Vercel' });
   }
 
+  let imageUrl: string;
   try {
-    const imageUrl = await generateImageUrl(prompt, keys);
+    imageUrl = await generateImageUrl(prompt, keys);
+  } catch (error) {
+    console.error('[api/image] generation failed:', error);
+    const mapped = errorPayload(error);
+    return res.status(mapped.status).json({ error: mapped.message });
+  }
+
+  // The hosted URL expires shortly, so embed the bytes when the 3s budget allows;
+  // otherwise hand the direct URL to the client before Vercel kills the response.
+  try {
     const image = await downloadAsDataUrl(imageUrl);
     return res.status(200).json({ image });
   } catch (error) {
-    const mapped = mapError(error);
-    return res.status(mapped.status).json({ error: mapped.message });
+    console.warn('[api/image] returning direct URL:', error instanceof Error ? error.message : error);
+    return res.status(200).json({ imageUrl });
   }
 }
