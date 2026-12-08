@@ -417,7 +417,41 @@ export default function App() {
     setIsUnlocked(true);
   };
 
-  const applyAttachmentFromFile = (file: File) => {
+  const readFileAsDataUrl = (file: File) =>
+    new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(reader.error ?? new Error('تعذّر قراءة الملف.'));
+      reader.readAsDataURL(file);
+    });
+
+  const compressImageFile = async (file: File) => {
+    const source = await readFileAsDataUrl(file);
+    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('تعذّر قراءة الصورة.'));
+      el.src = source;
+    });
+    const scale = Math.min(1, 800 / image.naturalWidth);
+    const width = Math.max(1, Math.round(image.naturalWidth * scale));
+    const height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('تعذّر تجهيز الصورة.');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(image, 0, 0, width, height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+    const base64 = dataUrl.split(',')[1] || '';
+    if (!base64) throw new Error('تعذّر ضغط الصورة.');
+    const baseName = (file.name || 'image').replace(/\.[^.]+$/, '') || 'image';
+    return { dataUrl, base64, mimeType: 'image/jpeg', name: `${baseName}.jpg` };
+  };
+
+  const applyAttachmentFromFile = async (file: File) => {
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
     const isImage = file.type.startsWith('image/');
     if (!isPdf && !isImage) return;
@@ -425,21 +459,30 @@ export default function App() {
       alert('حجم الملف كبير. الحد الأقصى 15 ميجابايت.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || '');
+    if (isImage) {
+      try {
+        const compressed = await compressImageFile(file);
+        setAttachment({ ...compressed, isPdf: false });
+        return;
+      } catch {
+        // Fall back to the original image when the browser cannot decode or compress it.
+      }
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
       const base64 = dataUrl.split(',')[1] || '';
       if (!base64) return;
       setAttachment({ dataUrl, base64, mimeType: isPdf ? 'application/pdf' : file.type, name: file.name || 'screenshot.png', isPdf });
-    };
-    reader.readAsDataURL(file);
+    } catch {
+      alert('تعذّر قراءة الملف.');
+    }
   };
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    applyAttachmentFromFile(file);
+    void applyAttachmentFromFile(file);
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -449,7 +492,7 @@ export default function App() {
     e.preventDefault();
     const ext = (pasted.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
     const named = pasted.name ? pasted : new File([pasted], `screenshot-${Date.now()}.${ext}`, { type: pasted.type });
-    applyAttachmentFromFile(named);
+    void applyAttachmentFromFile(named);
   };
 
   // ---------- Typewriter ----------
@@ -467,7 +510,7 @@ export default function App() {
     if (words.length === 0) return;
     let shown = 0;
     setRevealCounts((p) => ({ ...p, [id]: 0 }));
-    const chunk = 4;
+    const chunk = 15;
     const timer = window.setInterval(() => {
       shown += chunk;
       if (shown >= words.length) {
@@ -480,7 +523,7 @@ export default function App() {
       } else {
         setRevealCounts((p) => ({ ...p, [id]: shown }));
       }
-    }, 15);
+    }, 10);
     typerRef.current[id] = timer;
   };
 
@@ -572,7 +615,7 @@ export default function App() {
 
   const requestChat = async (history: Message[], att: Attachment | null): Promise<string> => {
     const data = await postChat({
-      messages: history.slice(-10).map((m) => ({ role: m.role, content: m.content })),
+      messages: history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
       attachment: att ? { mimeType: att.mimeType, data: att.base64, name: att.name } : undefined,
       settings: currentUser
         ? { tone: currentUser.settings.assistantTone, customInstructions: currentUser.settings.customInstructions, persona: activePersona.instruction }
@@ -602,7 +645,7 @@ export default function App() {
   ): Promise<string> => {
     const question = [...history].reverse().find((m) => m.role === 'user')?.content || '';
     setIsLoading(true);
-    setStatusText('جارٍ التفكير...');
+    setStatusText('يفكر...');
     try {
       const intent = att ? 'CHAT' : await detectIntent(question, forceImage);
       if (intent === 'IMAGE') {
@@ -679,6 +722,8 @@ export default function App() {
     const att = attachment;
     setInput('');
     setAttachment(null);
+    setIsLoading(true);
+    setStatusText('يفكر...');
     await sendMessage(trimmed, att);
   };
 
@@ -811,6 +856,8 @@ export default function App() {
       : `${action.instruction}\n\n${typed}`;
     setInput('');
     setAttachment(null);
+    setIsLoading(true);
+    setStatusText('يفكر...');
     await sendMessage(composed, att);
   };
 
@@ -1254,7 +1301,7 @@ export default function App() {
                         <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-gray-400 [animation-delay:-0.15s]" />
                         <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-gray-400" />
                       </span>
-                      <span>{statusText || 'جارٍ التفكير...'}</span>
+                      <span className="animate-pulse">{statusText || 'يفكر...'}</span>
                     </div>
                   </div>
                 )}

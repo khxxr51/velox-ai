@@ -1,7 +1,8 @@
 import { GoogleGenAI } from '@google/genai';
 
 const MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
-const ATTEMPT_TIMEOUT_MS = 6000;
+// gemini-2.5-flash is deprecated and now routes to gemini-3.5-flash-lite, so call the replacement directly.
+const ATTEMPT_TIMEOUT_MS = 5000;
 
 type GenerateParams = Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>;
 
