@@ -124,7 +124,7 @@ function mapError(error: unknown): { status: number; message: string } {
   if (raw.includes('NOT_FOUND') || raw.includes('404')) {
     return { status: 502, message: 'تعذّر الوصول إلى النموذج المحدد على الخادم.' };
   }
-  return { status: 500, message: 'حدث خطأ أثناء معالجة الطلب على الخادم.' };
+  return { status: 500, message: `فشل الاتصال بخادم Google: ${raw}` };
 }
 
 export default async function handler(req: HandlerRequest, res: HandlerResponse) {
