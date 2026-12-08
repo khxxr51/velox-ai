@@ -252,7 +252,7 @@ function timeGroup(timestamp: number): 'today' | 'yesterday' | 'older' {
   return 'older';
 }
 
-// The API returns a full-resolution data URL. Re-encoding on a canvas keeps the saved message and
+// The API returns a base64 data URL. Re-encoding on a canvas keeps the saved message and
 // gallery entry small (0.85 JPEG) so it still fits in localStorage.
 async function compressImage(src: string, quality = 0.85): Promise<string> {
   const image = new Image();
@@ -282,7 +282,7 @@ async function compressImage(src: string, quality = 0.85): Promise<string> {
     const encoded = canvas.toDataURL('image/jpeg', quality);
     return encoded.startsWith('data:image/jpeg') ? encoded : src;
   } catch {
-    // Cross-origin URLs taint the canvas; keep the direct URL the server returned.
+    // Never let a decode/canvas failure discard the image; keep the original source.
     return src;
   }
 }
@@ -896,14 +896,13 @@ export default function App() {
     if (hasArabic(base)) prompt = await translatePrompt(base);
 
     setStatusText('جارٍ توليد الصورة...');
-    // The image engine lives behind /api/image. Until a provider is connected the endpoint
-    // answers 503 with a user-facing notice, returned here as the assistant's reply.
+    // The image engine lives behind /api/image (Cloudflare Workers AI, flux-1-schnell).
     const res = await fetch('/api/image', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ prompt }),
     });
-    const data = (await res.json().catch(() => null)) as { image?: unknown; imageUrl?: unknown; error?: unknown } | null;
+    const data = (await res.json().catch(() => null)) as { image?: unknown; error?: unknown } | null;
     if (!res.ok) {
       const notice =
         typeof data?.error === 'string' && data.error
@@ -916,12 +915,7 @@ export default function App() {
         timestamp: Date.now(),
       };
     }
-    const image =
-      typeof data?.image === 'string' && data.image
-        ? data.image
-        : typeof data?.imageUrl === 'string'
-          ? data.imageUrl
-          : '';
+    const image = typeof data?.image === 'string' ? data.image : '';
     if (!image) throw new Error('لم تصل الصورة من الخادم.');
 
     setStatusText('جارٍ ضغط الصورة وحفظها...');
