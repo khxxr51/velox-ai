@@ -12,13 +12,15 @@ const BYOK_TIMEOUT_MS = 20_000;
 // AI Horde and needs no signup; anonymous jobs simply get the lowest queue priority.
 const HORDE_BASE = 'https://aihorde.net/api/v2';
 const HORDE_API_KEY = '0000000000';
-// FLUX.1-schnell first, then the widely available SDXL model. If the worker network
-// rejects either name, the request is retried once with no model filter at all.
+// AI Horde's catalog name for FLUX.1-schnell ("FLUX.1-schnell" is not a valid model id
+// there and would be rejected); AlbedoBase XL is the second choice when no FLUX worker is
+// free. Both run at 1024x1024 and 4 steps to match the Cloudflare flux-1-schnell output.
 const HORDE_MODELS = ['Flux.1-Schnell fp8 (Compact)', 'AlbedoBase XL (SDXL)'];
-const HORDE_POLL_MS = 2_000;
-// Stays comfortably inside the 60s function limit (see `config` below) so the handler
-// returns a clean error instead of being killed mid-request if no worker is free yet.
+const HORDE_POLL_MS = 2_500;
+// Per-fallback cap; the handler also passes an absolute deadline so the whole request
+// finishes inside the 60s function limit (see `config` and vercel.json).
 const HORDE_DEADLINE_MS = 50_000;
+const REQUEST_BUDGET_MS = 55_000;
 const HORDE_REQUEST_TIMEOUT_MS = 25_000;
 const HORDE_MAX_PROMPT_CHARS = 2_000;
 const HORDE_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -269,10 +271,11 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function hordeFetch(path: string, init: RequestInit = {}): Promise<Response> {
+async function hordeFetch(path: string, init: RequestInit = {}, timeoutMs = HORDE_REQUEST_TIMEOUT_MS): Promise<Response> {
+  const budget = Math.max(1_000, Math.min(timeoutMs, HORDE_REQUEST_TIMEOUT_MS));
   return fetch(`${HORDE_BASE}${path}`, {
     ...init,
-    signal: AbortSignal.timeout(HORDE_REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(budget),
     headers: {
       'Content-Type': 'application/json',
       apikey: HORDE_API_KEY,
@@ -289,10 +292,10 @@ function cleanHordePrompt(prompt: string): string {
     .slice(0, HORDE_MAX_PROMPT_CHARS);
 }
 
-async function submitHordeJob(prompt: string, withModels: boolean): Promise<string> {
+async function submitHordeJob(prompt: string, withModels: boolean, timeoutMs: number): Promise<string> {
   const payload: Record<string, unknown> = {
     prompt,
-    params: { width: 512, height: 512, steps: 4, n: 1, cfg_scale: 1 },
+    params: { width: 1024, height: 1024, steps: 4, n: 1, cfg_scale: 1 },
     nsfw: false,
     censor_nsfw: true,
     trusted_workers: false,
@@ -301,10 +304,11 @@ async function submitHordeJob(prompt: string, withModels: boolean): Promise<stri
   };
   if (withModels) payload.models = HORDE_MODELS;
 
-  const response = await hordeFetch('/generate/async', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  const response = await hordeFetch(
+    '/generate/async',
+    { method: 'POST', body: JSON.stringify(payload) },
+    timeoutMs,
+  );
   const data = await response.json().catch(() => null);
   const id = typeof data?.id === 'string' ? data.id : '';
   if (!response.ok || !id) {
@@ -313,11 +317,13 @@ async function submitHordeJob(prompt: string, withModels: boolean): Promise<stri
   return id;
 }
 
-async function downloadHordeImage(url: string): Promise<GeneratedImage> {
+async function downloadHordeImage(url: string, timeoutMs: number): Promise<GeneratedImage> {
   if (!/^https:\/\//i.test(url)) {
     throw new ModelError('aihorde', 502, 'worker returned a non-https image url');
   }
-  const response = await fetch(url, { signal: AbortSignal.timeout(HORDE_REQUEST_TIMEOUT_MS) });
+  const response = await fetch(url, {
+    signal: AbortSignal.timeout(Math.max(1_000, Math.min(timeoutMs, HORDE_REQUEST_TIMEOUT_MS))),
+  });
   if (!response.ok) {
     throw new ModelError('aihorde', response.status, 'image download failed');
   }
@@ -330,28 +336,34 @@ async function downloadHordeImage(url: string): Promise<GeneratedImage> {
   return { base64: buffer.toString('base64'), mime };
 }
 
-// Submits an anonymous job, then polls /generate/check every two seconds until a worker
-// finishes, and finally downloads the finished image as base64 data. Every failure surfaces
-// as a ModelError so the handler can decide whether anything is left to try.
-async function runHorde(rawPrompt: string): Promise<GeneratedImage> {
+// Submits an anonymous job, then polls /generate/check every 2.5s until a worker finishes,
+// and finally downloads the finished image as base64 data. The deadline is capped by the
+// caller's absolute budget so the 60s function limit is never crossed (no 504 cut-offs).
+async function runHorde(rawPrompt: string, budgetDeadline: number): Promise<GeneratedImage> {
   const prompt = cleanHordePrompt(rawPrompt);
   if (!prompt) throw new ModelError('aihorde', 400, 'empty prompt');
 
+  const deadline = Math.min(Date.now() + HORDE_DEADLINE_MS, budgetDeadline);
+  const remaining = () => deadline - Date.now();
+
   let id: string;
   try {
-    id = await submitHordeJob(prompt, true);
+    id = await submitHordeJob(prompt, true, remaining());
   } catch (error) {
     // An unknown/retired model name must never sink the request: retry unfiltered.
     if (error instanceof ModelError && error.status >= 400 && error.status < 500) {
-      id = await submitHordeJob(prompt, false);
+      id = await submitHordeJob(prompt, false, remaining());
     } else {
       throw error;
     }
   }
 
-  const deadline = Date.now() + HORDE_DEADLINE_MS;
   for (;;) {
-    const checkResponse = await hordeFetch(`/generate/check/${id}`);
+    const left = remaining();
+    if (left <= 0) {
+      throw new ModelError('aihorde', 504, 'no worker finished before the deadline');
+    }
+    const checkResponse = await hordeFetch(`/generate/check/${id}`, {}, left);
     const check = await checkResponse.json().catch(() => null);
     if (!checkResponse.ok || !check) {
       throw new ModelError('aihorde', checkResponse.status, 'job status check failed');
@@ -360,19 +372,16 @@ async function runHorde(rawPrompt: string): Promise<GeneratedImage> {
       throw new ModelError('aihorde', 502, 'every worker faulted on this job');
     }
     if (check.done) break;
-    if (Date.now() >= deadline) {
-      throw new ModelError('aihorde', 504, 'no worker finished before the deadline');
-    }
-    await sleep(HORDE_POLL_MS);
+    await sleep(Math.min(HORDE_POLL_MS, Math.max(0, remaining())));
   }
 
-  const statusResponse = await hordeFetch(`/generate/status/${id}`);
+  const statusResponse = await hordeFetch(`/generate/status/${id}`, {}, remaining());
   const status = await statusResponse.json().catch(() => null);
   const imgUrl = typeof status?.generations?.[0]?.img === 'string' ? status.generations[0].img : '';
   if (!statusResponse.ok || !imgUrl) {
     throw new ModelError('aihorde', statusResponse.status, 'finished job returned no image');
   }
-  return downloadHordeImage(imgUrl);
+  return downloadHordeImage(imgUrl, remaining());
 }
 
 export default async function handler(req: HandlerRequest, res: HandlerResponse) {
@@ -380,6 +389,9 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     res.setHeader?.('Allow', 'POST');
     return res.status(405).json({ error: 'طريقة الطلب غير مدعومة.' });
   }
+
+  // Whole request must answer inside the 60s limit, so every fallback shares this budget.
+  const budgetDeadline = Date.now() + REQUEST_BUDGET_MS;
 
   const ip = req.ip || req.socket?.remoteAddress || 'unknown';
   if (isRateLimited(ip)) {
@@ -429,7 +441,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     : null;
 
   if (!image) image = await attempt('cloudflare', () => runCloudflare(finalPrompt));
-  if (!image) image = await attempt('aihorde', () => runHorde(finalPrompt));
+  if (!image) image = await attempt('aihorde', () => runHorde(finalPrompt, budgetDeadline));
 
   if (!image) {
     return res.status(502).json({ error: `تعذّر توليد الصورة: ${describeError(lastError)}` });
