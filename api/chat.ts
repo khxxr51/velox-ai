@@ -3,6 +3,7 @@ import { GoogleGenAI } from '@google/genai';
 // Free-tier quotas are per model, so rotate across independent models on 429/503.
 const MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite'];
 const ATTEMPT_TIMEOUT_MS = 5000;
+const SEARCH_ATTEMPT_TIMEOUT_MS = 15000;
 
 type GenerateParams = Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>;
 
@@ -38,18 +39,32 @@ function shouldTryFallback(error: unknown): boolean {
   );
 }
 
-async function generateStable(ai: GoogleGenAI, params: GenerateParams) {
+function isToolUnsupportedError(error: unknown): boolean {
+  const raw = error instanceof Error ? error.message : String(error);
+  return errorCode(error) === 400 && /tool|grounding|google_?search/i.test(raw);
+}
+
+async function generateStable(ai: GoogleGenAI, params: GenerateParams, attemptTimeoutMs = ATTEMPT_TIMEOUT_MS) {
   let lastError: unknown = null;
   for (let index = 0; index < MODELS.length; index++) {
     const model = MODELS[index];
     const isLast = index === MODELS.length - 1;
     const call = ai.models.generateContent({ ...params, model });
     try {
-      return await (isLast ? call : withTimeout(call, ATTEMPT_TIMEOUT_MS, model));
+      return await (isLast ? call : withTimeout(call, attemptTimeoutMs, model));
     } catch (error) {
       lastError = error;
-      if (!shouldTryFallback(error)) throw error;
-      console.warn(`[api/chat] ${model} failed (${error instanceof ModelTimeoutError ? 'timeout' : errorCode(error) ?? 'network'}), trying next fallback model`);
+      if (params.config?.tools && isToolUnsupportedError(error)) {
+        const { tools: _unsupported, ...config } = params.config;
+        console.warn(`[api/chat] ${model} rejected search tools, retrying without them`);
+        try {
+          return await ai.models.generateContent({ ...params, model, config });
+        } catch (retryError) {
+          lastError = retryError;
+        }
+      }
+      if (!shouldTryFallback(lastError)) throw lastError;
+      console.warn(`[api/chat] ${model} failed (${lastError instanceof ModelTimeoutError ? 'timeout' : errorCode(lastError) ?? 'network'}), trying next fallback model`);
     }
   }
   throw lastError;
@@ -75,7 +90,7 @@ interface ChatAttachment {
 
 type HandlerRequest = {
   method?: string;
-  body?: { mode?: unknown; text?: unknown; messages?: unknown; attachment?: unknown; settings?: { tone?: unknown; customInstructions?: unknown; persona?: unknown } } | string;
+  body?: { mode?: unknown; text?: unknown; messages?: unknown; attachment?: unknown; webSearch?: unknown; settings?: { tone?: unknown; customInstructions?: unknown; persona?: unknown } } | string;
   headers?: Record<string, unknown>;
   ip?: string;
   socket?: { remoteAddress?: string };
@@ -155,6 +170,53 @@ function mapError(error: unknown): { status: number; message: string } {
     return { status: 500, message: 'الخدمة مشغولة حالياً بسبب الضغط. جرّب إعادة المحاولة بعد لحظات.' };
   }
   return { status: 500, message: 'فشل الاتصال بخادم الذكاء الاصطناعي. أعد المحاولة بعد لحظات.' };
+}
+
+const WEEKDAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+
+function currentDateLine(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const date = `${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())}`;
+  const time = `${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}`;
+  return `${WEEKDAYS[now.getUTCDay()]} ${date}، الساعة ${time} UTC`;
+}
+
+interface WebSource {
+  title: string;
+  uri: string;
+}
+
+type GroundingResponse = {
+  candidates?: Array<{
+    groundingMetadata?: {
+      groundingChunks?: Array<{ web?: { title?: string; domain?: string; uri?: string } }>;
+    };
+  }>;
+};
+
+function extractSources(result: GroundingResponse): WebSource[] {
+  const chunks = result.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+  const seen = new Set<string>();
+  const sources: WebSource[] = [];
+  for (const chunk of chunks) {
+    const uri = chunk.web?.uri?.trim();
+    if (!uri || !/^https?:\/\//i.test(uri) || /\s/.test(uri) || seen.has(uri)) continue;
+    seen.add(uri);
+    const title = (chunk.web?.title || chunk.web?.domain || 'مصدر')
+      .replace(/[[\]\r\n]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120);
+    sources.push({ title: title || 'مصدر', uri });
+    if (sources.length >= 6) break;
+  }
+  return sources;
+}
+
+function appendSources(text: string, sources: WebSource[]): string {
+  if (sources.length === 0) return text;
+  const list = sources.map((source) => `- [${source.title}](${source.uri})`).join('\n');
+  return `${text.trimEnd()}\n\n---\n**🔎 المصادر:**\n\n${list}`;
 }
 
 export default async function handler(req: HandlerRequest, res: HandlerResponse) {
@@ -297,10 +359,14 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(500).json({ error: 'مفتاح Gemini API غير مهيأ على الخادم.' });
   }
 
+  const webSearch = body.webSearch !== false;
   const tone = typeof body.settings?.tone === 'string' ? cleanText(body.settings.tone).slice(0, 80) : 'متوازن وودود';
   const custom = typeof body.settings?.customInstructions === 'string' ? cleanText(body.settings.customInstructions).slice(0, 2000) : '';
   const persona = typeof body.settings?.persona === 'string' ? cleanText(body.settings.persona).slice(0, 800) : '';
-  const systemInstruction = `أنت Velox AI، مساعد ذكي عربي. أسلوبك: ${tone}.${persona ? ` ${persona}` : ''}${custom ? ` ${custom}` : ''} أجب دائماً باللغة العربية. نسّق ردودك باستخدام Markdown عند الحاجة، وضع الأكواد داخل كتل محددة باللغة.`;
+  const searchNote = webSearch
+    ? ' لديك أداة بحث مباشر في Google: استخدمها تلقائياً عندما تحتاج معلومات حديثة أو متغيرة مثل الطقس والأخبار والأسعار والنتائج، واعتمد على نتائجها بدلاً من التخمين.'
+    : '';
+  const systemInstruction = `أنت Velox AI، مساعد ذكي عربي. أسلوبك: ${tone}.${persona ? ` ${persona}` : ''}${custom ? ` ${custom}` : ''} تاريخ اليوم الحالي هو ${currentDateLine()}. اعتمد هذا التاريخ والوقت الفعليين دائماً ولا تفترض تاريخاً آخر.${searchNote} أجب دائماً باللغة العربية. نسّق ردودك باستخدام Markdown عند الحاجة، وضع الأكواد داخل كتل محددة باللغة.`;
 
   type Part = { text: string } | { inlineData: { mimeType: string; data: string } };
   const contents: Array<{ role: 'user' | 'model'; parts: Part[] }> = messages.map((m) => ({
@@ -317,14 +383,22 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
 
   try {
     const ai = new GoogleGenAI({ apiKey });
-    const result = await generateStable(ai, {
-      contents,
-      config: { systemInstruction },
-    });
-    const text = typeof result.text === 'string' ? result.text : '';
-    if (!text.trim()) {
+    const result = await generateStable(
+      ai,
+      {
+        contents,
+        config: {
+          systemInstruction,
+          ...(webSearch ? { tools: [{ googleSearch: {} }] } : {}),
+        },
+      },
+      webSearch ? SEARCH_ATTEMPT_TIMEOUT_MS : ATTEMPT_TIMEOUT_MS,
+    );
+    const raw = typeof result.text === 'string' ? result.text : '';
+    if (!raw.trim()) {
       return res.status(502).json({ error: 'لم يصل رد من النموذج. أعد المحاولة.' });
     }
+    const text = appendSources(raw, extractSources(result));
     return res.status(200).json({ text });
   } catch (error) {
     const mapped = mapError(error);

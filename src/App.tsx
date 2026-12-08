@@ -66,6 +66,10 @@ const PERSONAS: Persona[] = [
   },
 ];
 const PERSONA_KEY = 'velox_ai_persona_v1';
+const WEB_SEARCH_KEY = 'velox_ai_web_search_v1';
+// Queries that almost always need live data, so the UI can show the web-search indicator.
+const LIVE_INFO_QUERY = /(طقس|أخبار|عاجل|أسعار|سعر|صرف|عملة|دولار|يورو|ريال|بتكوين|بيتكوين|ذهب|أسهم|بورصة|مباراة|نتيجة|الدوري|weather|forecast|news|price|prices|stock|earnings|exchange rate|score|match|latest|current|today|tonight|who is|release date)/i;
+const isLiveInfoQuery = (text: string): boolean => LIVE_INFO_QUERY.test(text);
 
 interface SmartAction { id: string; label: string; emoji: string; instruction: string; }
 const SMART_ACTIONS: SmartAction[] = [
@@ -255,6 +259,7 @@ export default function App() {
   const [statusText, setStatusText] = useState('');
   const [imageMode, setImageMode] = useState(false);
   const [imageStyle, setImageStyle] = useState<string | null>(null);
+  const [webSearch, setWebSearch] = useState<boolean>(() => localStorage.getItem(WEB_SEARCH_KEY) !== '0');
   const [enhancing, setEnhancing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -285,6 +290,7 @@ export default function App() {
     return () => clearInterval(id);
   }, []);
   useEffect(() => { localStorage.setItem(PERSONA_KEY, personaId); }, [personaId]);
+  useEffect(() => { localStorage.setItem(WEB_SEARCH_KEY, webSearch ? '1' : '0'); }, [webSearch]);
   useEffect(() => {
     const onPrompt = (e: Event) => {
       e.preventDefault();
@@ -611,6 +617,7 @@ export default function App() {
     const data = await postChat({
       messages: history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
       attachment: att ? { mimeType: att.mimeType, data: att.base64, name: att.name } : undefined,
+      webSearch,
       settings: currentUser
         ? { tone: currentUser.settings.assistantTone, customInstructions: currentUser.settings.customInstructions, persona: activePersona.instruction }
         : undefined,
@@ -639,7 +646,7 @@ export default function App() {
   ): Promise<string> => {
     const question = [...history].reverse().find((m) => m.role === 'user')?.content || '';
     setIsLoading(true);
-    setStatusText('يفكر...');
+    setStatusText(webSearch && isLiveInfoQuery(question) ? 'يبحث في الإنترنت...' : 'يفكر...');
     try {
       const intent = att ? 'CHAT' : detectIntent(question, forceImage);
       if (intent === 'IMAGE') {
@@ -1295,7 +1302,10 @@ export default function App() {
                         <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-gray-400 [animation-delay:-0.15s]" />
                         <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-gray-400" />
                       </span>
-                      <span className="animate-pulse">{statusText || 'يفكر...'}</span>
+                      <span className={`animate-pulse ${statusText.includes('الإنترنت') ? 'text-emerald-300' : ''}`}>
+                        {statusText.includes('الإنترنت') ? '🌐 ' : ''}
+                        {statusText || 'يفكر...'}
+                      </span>
                     </div>
                   </div>
                 )}
@@ -1347,6 +1357,29 @@ export default function App() {
                   <img src={attachment.dataUrl} alt="معاينة المرفق" className="h-16 w-16 rounded-xl border border-white/10 object-cover" />
                 )}
                 <button onClick={() => setAttachment(null)} title="إلغاء المرفق" className="flex h-7 w-7 items-center justify-center rounded-full bg-[#2f2f2f] text-xs text-gray-300 hover:bg-[#3a3a3a]">✕</button>
+              </div>
+            )}
+            {!imageMode && (
+              <div className="mb-2 flex min-h-[24px] items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setWebSearch((v) => !v)}
+                  aria-pressed={webSearch}
+                  title={webSearch ? 'إيقاف البحث في الإنترنت' : 'تفعيل البحث في الإنترنت'}
+                  className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    webSearch
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                      : 'border-white/10 text-gray-400 hover:bg-white/5 hover:text-gray-200'
+                  }`}
+                >
+                  <span className={`h-1.5 w-1.5 rounded-full ${webSearch ? 'animate-pulse bg-emerald-400' : 'bg-gray-500'}`} />
+                  بحث الويب 🌐
+                </button>
+                {isLoading && statusText.includes('الإنترنت') ? (
+                  <span className="animate-pulse text-[10px] text-emerald-300">يبحث في الإنترنت...</span>
+                ) : webSearch ? (
+                  <span className="hidden text-[10px] text-gray-500 sm:inline">أحدث المعلومات من Google تلقائياً</span>
+                ) : null}
               </div>
             )}
             <div className="rounded-[28px] border border-white/10 bg-[#2f2f2f] px-2.5 py-2 shadow-lg shadow-black/20">

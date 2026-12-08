@@ -59,7 +59,7 @@ function CodeBlock({ language, code }: CodeBlockProps) {
 
 function renderInline(text: string): React.ReactNode[] {
   const tokens: React.ReactNode[] = [];
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
+  const pattern = /(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let key = 0;
@@ -92,6 +92,23 @@ function renderInline(text: string): React.ReactNode[] {
           {token.slice(1, -1)}
         </em>
       );
+    } else if (token.startsWith("[")) {
+      const link = /^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
+      if (link) {
+        tokens.push(
+          <a
+            key={`inline-${key++}`}
+            href={link[2]}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-emerald-300 underline decoration-emerald-400/40 underline-offset-2 transition-colors hover:text-emerald-200"
+          >
+            {link[1]}
+          </a>
+        );
+      } else {
+        tokens.push(token);
+      }
     }
 
     lastIndex = pattern.lastIndex;
