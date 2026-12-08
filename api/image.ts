@@ -1,5 +1,7 @@
+import { InferenceClient } from '@huggingface/inference';
+
 const HF_MODEL = 'black-forest-labs/FLUX.1-schnell';
-const HF_URL = `https://router.huggingface.co/hf-inference/models/${HF_MODEL}`;
+const HF_PROVIDER = 'fal-ai';
 const MAX_PROMPT_CHARS = 2000;
 
 type HandlerRequest = {
@@ -32,31 +34,22 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   }
 
   try {
-    const response = await fetch(HF_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-        Accept: 'image/png,image/jpeg,*/*',
+    const hf = new InferenceClient(token);
+    const imageBlob = await hf.textToImage(
+      {
+        model: HF_MODEL,
+        inputs: prompt,
+        provider: HF_PROVIDER,
       },
-      body: JSON.stringify({ inputs: prompt }),
-    });
+      { outputType: 'blob' },
+    );
 
-    const contentType = response.headers.get('content-type') || '';
-    if (!response.ok || !contentType.startsWith('image/')) {
-      const detail = await response.text().catch(() => '');
-      console.error('[api/image] upstream error:', response.status, detail.slice(0, 500));
-      return res.status(response.status === 503 ? 503 : 502).json({
-        error: `فشل توليد الصورة عبر Hugging Face (${response.status}): ${detail.slice(0, 300) || contentType || 'استجابة غير معروفة'}`,
-      });
-    }
-
-    const buffer = Buffer.from(await response.arrayBuffer());
-    const mimeType = contentType.split(';')[0].trim() || 'image/jpeg';
+    const mimeType = imageBlob.type?.startsWith('image/') ? imageBlob.type : 'image/jpeg';
+    const buffer = Buffer.from(await imageBlob.arrayBuffer());
     return res.status(200).json({ image: `data:${mimeType};base64,${buffer.toString('base64')}` });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.error('[api/image] request failed:', message);
-    return res.status(502).json({ error: `تعذّر الاتصال بخدمة Hugging Face: ${message}` });
+    console.error('[api/image] generation failed:', message);
+    return res.status(502).json({ error: `فشل توليد الصورة عبر Hugging Face: ${message}` });
   }
 }
