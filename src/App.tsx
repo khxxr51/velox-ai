@@ -123,6 +123,10 @@ const WEB_SEARCH_KEY = 'velox_ai_web_search_v1';
 // unlimited daily generations without sharing the server-side quota.
 const CF_ACCOUNT_KEY = 'velox_cf_account_id_v1';
 const CF_TOKEN_KEY = 'velox_cf_api_token_v1';
+// AI Horde polling runs in the browser so it is never cut off by a serverless timeout.
+const HORDE_API = 'https://aihorde.net/api/v2';
+const HORDE_POLL_INTERVAL_MS = 3_000;
+const HORDE_POLL_TIMEOUT_MS = 90_000;
 // Queries that almost always need live data, so the UI can show the web-search indicator.
 const LIVE_INFO_QUERY = /(طقس|أخبار|عاجل|أسعار|سعر|صرف|عملة|دولار|يورو|ريال|بتكوين|بيتكوين|ذهب|أسهم|بورصة|مباراة|نتيجة|الدوري|weather|forecast|news|price|prices|stock|earnings|exchange rate|score|match|latest|current|today|tonight|who is|release date)/i;
 const isLiveInfoQuery = (text: string): boolean => LIVE_INFO_QUERY.test(text);
@@ -312,6 +316,26 @@ async function compressGeneratedImage(src: string): Promise<string> {
   } catch {
     // A failed re-encode must never block the image: keep the original payload.
     return src;
+  }
+}
+
+// AI Horde hands back a temporary CDN link. Inlining it as a data URL keeps the image in
+// the gallery after reloads; when the CDN blocks CORS the raw link still renders fine.
+async function embedExternalImage(url: string): Promise<string> {
+  try {
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) return url;
+    const blob = await res.blob();
+    if (!blob.type.startsWith('image/') || blob.size === 0) return url;
+    const dataUrl = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(blob);
+    });
+    return dataUrl || url;
+  } catch {
+    return url;
   }
 }
 
@@ -916,7 +940,30 @@ export default function App() {
     if (!res.ok) {
       throw new Error((data && typeof data.error === 'string' && data.error) || `فشل توليد الصورة (${res.status})`);
     }
-    const rawSrc = data && typeof data.image === 'string' ? data.image : '';
+
+    let rawSrc = data && typeof data.image === 'string' ? data.image : '';
+    if (!rawSrc && data && data.pending === true && typeof data.hordeId === 'string' && data.hordeId) {
+      const hordeId = encodeURIComponent(data.hordeId);
+      setStatusText('جارٍ إنشاء الصورة... قد يستغرق حتى 90 ثانية');
+      const deadline = Date.now() + HORDE_POLL_TIMEOUT_MS;
+      while (!rawSrc && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, HORDE_POLL_INTERVAL_MS));
+        let check: { done?: boolean; faulted?: boolean } | null = null;
+        try {
+          const checkRes = await fetch(`${HORDE_API}/generate/check/${hordeId}`, { cache: 'no-store' });
+          check = await checkRes.json().catch(() => null);
+        } catch {
+          check = null;
+        }
+        if (check?.faulted) throw new Error('فشل توليد الصورة على شبكة AI Horde. حاول مرة أخرى.');
+        if (!check?.done) continue;
+        const statusRes = await fetch(`${HORDE_API}/generate/status/${hordeId}`, { cache: 'no-store' });
+        const status = await statusRes.json().catch(() => null);
+        const img = status?.generations?.[0]?.img;
+        if (typeof img === 'string' && img) rawSrc = await embedExternalImage(img);
+      }
+      if (!rawSrc) throw new Error('استغرق توليد الصورة وقتاً أطول من المتوقع. أعد المحاولة.');
+    }
     if (!rawSrc) throw new Error('لم تُرجع خدمة الصور صورة صالحة.');
     const src = await compressGeneratedImage(rawSrc);
 

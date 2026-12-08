@@ -7,7 +7,10 @@ const BOOST_MAX_CHARS = 120;
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 60;
 const FLUX_TIMEOUT_MS = 8_000;
-const BYOK_TIMEOUT_MS = 20_000;
+const BYOK_TIMEOUT_MS = 8_000;
+// The whole Cloudflare phase (BYOK + all shared accounts) shares this budget so the
+// function always answers quickly even on Vercel's 10s free plan.
+const CLOUDFLARE_BUDGET_MS = 7_000;
 // Unlimited, keyless fallback network. The public guest key is officially provided by
 // AI Horde and needs no signup; anonymous jobs simply get the lowest queue priority.
 const HORDE_BASE = 'https://aihorde.net/api/v2';
@@ -16,14 +19,9 @@ const HORDE_API_KEY = '0000000000';
 // there and would be rejected); AlbedoBase XL is the second choice when no FLUX worker is
 // free. Both run at 1024x1024 and 4 steps to match the Cloudflare flux-1-schnell output.
 const HORDE_MODELS = ['Flux.1-Schnell fp8 (Compact)', 'AlbedoBase XL (SDXL)'];
-const HORDE_POLL_MS = 2_500;
-// Per-fallback cap; the handler also passes an absolute deadline so the whole request
-// finishes inside the 60s function limit (see `config` and vercel.json).
-const HORDE_DEADLINE_MS = 50_000;
-const REQUEST_BUDGET_MS = 55_000;
-const HORDE_REQUEST_TIMEOUT_MS = 25_000;
+// Submitting a job takes under a second; polling happens in the browser, never in Vercel.
+const HORDE_SUBMIT_TIMEOUT_MS = 3_000;
 const HORDE_MAX_PROMPT_CHARS = 2_000;
-const HORDE_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const QUALITY_SUFFIX =
   ', masterpiece, ultra-detailed, photorealistic lighting, rich textures, 8k uhd, sharp focus, professional composition';
 
@@ -237,7 +235,8 @@ async function runModel(
 // Rotates through every Cloudflare account in order. A 429 means that account spent its
 // daily neuron quota, so the next account is tried immediately without logging. Other
 // failures are logged and skipped the same way: one bad token cannot break the chain.
-async function runCloudflare(prompt: string): Promise<GeneratedImage> {
+// The shared deadline keeps this phase short so the handler can always answer in seconds.
+async function runCloudflare(prompt: string, deadline: number): Promise<GeneratedImage> {
   const accounts = parseAccounts();
   if (accounts.length === 0) {
     throw new Error('Cloudflare credentials are not configured');
@@ -245,13 +244,15 @@ async function runCloudflare(prompt: string): Promise<GeneratedImage> {
 
   let lastError: unknown = null;
   for (const account of accounts) {
+    const remaining = deadline - Date.now();
+    if (remaining < 500) break;
     try {
       return await runModel(
         FLUX_MODEL,
         { prompt: prompt.slice(0, MAX_PROMPT_CHARS), steps: 4 },
         account.accountId,
         account.apiToken,
-        FLUX_TIMEOUT_MS,
+        Math.min(FLUX_TIMEOUT_MS, remaining),
       );
     } catch (error) {
       lastError = error;
@@ -265,17 +266,12 @@ async function runCloudflare(prompt: string): Promise<GeneratedImage> {
   throw lastError instanceof Error ? lastError : new Error('every Cloudflare account failed');
 }
 
-// ---------- AI Horde: the keyless, unlimited safety net ----------
+// ---------- AI Horde: submit-only, the browser polls ----------
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function hordeFetch(path: string, init: RequestInit = {}, timeoutMs = HORDE_REQUEST_TIMEOUT_MS): Promise<Response> {
-  const budget = Math.max(1_000, Math.min(timeoutMs, HORDE_REQUEST_TIMEOUT_MS));
+async function hordeFetch(path: string, init: RequestInit = {}): Promise<Response> {
   return fetch(`${HORDE_BASE}${path}`, {
     ...init,
-    signal: AbortSignal.timeout(budget),
+    signal: AbortSignal.timeout(HORDE_SUBMIT_TIMEOUT_MS),
     headers: {
       'Content-Type': 'application/json',
       apikey: HORDE_API_KEY,
@@ -292,7 +288,7 @@ function cleanHordePrompt(prompt: string): string {
     .slice(0, HORDE_MAX_PROMPT_CHARS);
 }
 
-async function submitHordeJob(prompt: string, withModels: boolean, timeoutMs: number): Promise<string> {
+async function submitHordeJob(prompt: string, withModels: boolean): Promise<string> {
   const payload: Record<string, unknown> = {
     prompt,
     params: { width: 1024, height: 1024, steps: 4, n: 1, cfg_scale: 1 },
@@ -304,11 +300,10 @@ async function submitHordeJob(prompt: string, withModels: boolean, timeoutMs: nu
   };
   if (withModels) payload.models = HORDE_MODELS;
 
-  const response = await hordeFetch(
-    '/generate/async',
-    { method: 'POST', body: JSON.stringify(payload) },
-    timeoutMs,
-  );
+  const response = await hordeFetch('/generate/async', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
   const data = await response.json().catch(() => null);
   const id = typeof data?.id === 'string' ? data.id : '';
   if (!response.ok || !id) {
@@ -317,71 +312,21 @@ async function submitHordeJob(prompt: string, withModels: boolean, timeoutMs: nu
   return id;
 }
 
-async function downloadHordeImage(url: string, timeoutMs: number): Promise<GeneratedImage> {
-  if (!/^https:\/\//i.test(url)) {
-    throw new ModelError('aihorde', 502, 'worker returned a non-https image url');
-  }
-  const response = await fetch(url, {
-    signal: AbortSignal.timeout(Math.max(1_000, Math.min(timeoutMs, HORDE_REQUEST_TIMEOUT_MS))),
-  });
-  if (!response.ok) {
-    throw new ModelError('aihorde', response.status, 'image download failed');
-  }
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.length === 0 || buffer.length > HORDE_MAX_IMAGE_BYTES) {
-    throw new ModelError('aihorde', 502, 'image download was empty or too large');
-  }
-  const contentType = (response.headers.get('content-type') || '').toLowerCase();
-  const mime = sniffMime(buffer) || (contentType.startsWith('image/') ? contentType.split(';')[0].trim() : '') || 'image/webp';
-  return { base64: buffer.toString('base64'), mime };
-}
-
-// Submits an anonymous job, then polls /generate/check every 2.5s until a worker finishes,
-// and finally downloads the finished image as base64 data. The deadline is capped by the
-// caller's absolute budget so the 60s function limit is never crossed (no 504 cut-offs).
-async function runHorde(rawPrompt: string, budgetDeadline: number): Promise<GeneratedImage> {
+// Queues an anonymous FLUX job and returns its id at once. All waiting happens in the
+// browser (see src/App.tsx), so no Vercel execution limit can ever cut the request off.
+async function startHordeJob(rawPrompt: string): Promise<string> {
   const prompt = cleanHordePrompt(rawPrompt);
   if (!prompt) throw new ModelError('aihorde', 400, 'empty prompt');
 
-  const deadline = Math.min(Date.now() + HORDE_DEADLINE_MS, budgetDeadline);
-  const remaining = () => deadline - Date.now();
-
-  let id: string;
   try {
-    id = await submitHordeJob(prompt, true, remaining());
+    return await submitHordeJob(prompt, true);
   } catch (error) {
     // An unknown/retired model name must never sink the request: retry unfiltered.
     if (error instanceof ModelError && error.status >= 400 && error.status < 500) {
-      id = await submitHordeJob(prompt, false, remaining());
-    } else {
-      throw error;
+      return await submitHordeJob(prompt, false);
     }
+    throw error;
   }
-
-  for (;;) {
-    const left = remaining();
-    if (left <= 0) {
-      throw new ModelError('aihorde', 504, 'no worker finished before the deadline');
-    }
-    const checkResponse = await hordeFetch(`/generate/check/${id}`, {}, left);
-    const check = await checkResponse.json().catch(() => null);
-    if (!checkResponse.ok || !check) {
-      throw new ModelError('aihorde', checkResponse.status, 'job status check failed');
-    }
-    if (check.faulted) {
-      throw new ModelError('aihorde', 502, 'every worker faulted on this job');
-    }
-    if (check.done) break;
-    await sleep(Math.min(HORDE_POLL_MS, Math.max(0, remaining())));
-  }
-
-  const statusResponse = await hordeFetch(`/generate/status/${id}`, {}, remaining());
-  const status = await statusResponse.json().catch(() => null);
-  const imgUrl = typeof status?.generations?.[0]?.img === 'string' ? status.generations[0].img : '';
-  if (!statusResponse.ok || !imgUrl) {
-    throw new ModelError('aihorde', statusResponse.status, 'finished job returned no image');
-  }
-  return downloadHordeImage(imgUrl, remaining());
 }
 
 export default async function handler(req: HandlerRequest, res: HandlerResponse) {
@@ -390,8 +335,8 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(405).json({ error: 'طريقة الطلب غير مدعومة.' });
   }
 
-  // Whole request must answer inside the 60s limit, so every fallback shares this budget.
-  const budgetDeadline = Date.now() + REQUEST_BUDGET_MS;
+  // Cloudflare must answer inside this budget; anything left then goes to AI Horde.
+  const cloudflareDeadline = Date.now() + CLOUDFLARE_BUDGET_MS;
 
   const ip = req.ip || req.socket?.remoteAddress || 'unknown';
   if (isRateLimited(ip)) {
@@ -417,12 +362,12 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(400).json({ error: 'بيانات مفتاح Cloudflare غير صالحة. تحقق من Account ID و API Token.' });
   }
 
-  // Three-tier chain that never tells the user "the keys are exhausted":
-  //   1. The visitor's own Cloudflare account (BYOK), used first and without touching
-  //      the shared quota.
+  // Three-tier chain that always answers immediately:
+  //   1. The visitor's own Cloudflare account (BYOK), without touching the shared quota.
   //   2. Shared server accounts, rotated instantly on quota exhaustion (429).
-  //   3. AI Horde with the official anonymous key: keyless, free and unlimited, reached
-  //      silently whenever every Cloudflare path fails or is spent.
+  //   3. AI Horde: the job is queued and its id is returned as { pending, hordeId } in
+  //      well under a second. The browser polls until the image is ready, so the request
+  //      never waits inside Vercel (immune to the 10s free-plan limit).
   let lastError: unknown = null;
   const attempt = async (name: string, run: () => Promise<GeneratedImage>): Promise<GeneratedImage | null> => {
     try {
@@ -436,12 +381,27 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
 
   let image = byokComplete
     ? await attempt('byok', () =>
-        runModel(FLUX_MODEL, { prompt: finalPrompt, steps: 4 }, byokId, byokToken, BYOK_TIMEOUT_MS),
+        runModel(
+          FLUX_MODEL,
+          { prompt: finalPrompt, steps: 4 },
+          byokId,
+          byokToken,
+          Math.max(1_000, Math.min(BYOK_TIMEOUT_MS, cloudflareDeadline - Date.now())),
+        ),
       )
     : null;
 
-  if (!image) image = await attempt('cloudflare', () => runCloudflare(finalPrompt));
-  if (!image) image = await attempt('aihorde', () => runHorde(finalPrompt, budgetDeadline));
+  if (!image) image = await attempt('cloudflare', () => runCloudflare(finalPrompt, cloudflareDeadline));
+
+  if (!image) {
+    try {
+      const hordeId = await startHordeJob(finalPrompt);
+      return res.status(200).json({ pending: true, hordeId });
+    } catch (error) {
+      lastError = error;
+      console.warn(`[api/image] aihorde submit failed (${describeError(error)})`);
+    }
+  }
 
   if (!image) {
     return res.status(502).json({ error: `تعذّر توليد الصورة: ${describeError(lastError)}` });
