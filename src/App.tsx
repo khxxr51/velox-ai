@@ -53,97 +53,6 @@ function sanitizeText(value: string): string {
     .replace(/javascript:/gi, '');
 }
 
-const AR_IMAGE_KEYWORDS = ['صورة', 'صوره', 'صور', 'صمم', 'تصميم', 'ارسم', 'أرسم', 'رسم', 'رسمة', 'رسمه', 'تخيل', 'انشئ', 'أنشئ', 'ولّد', 'ولد', 'اعمل', 'سوي', 'خلي', 'حول', 'حوّل', 'لوحة', 'لوحه', 'خلفية', 'خلفيه', 'شعار', 'لوجو', 'بوستر', 'كرتون', 'انمي', 'أنمي'];
-const EN_IMAGE_KEYWORDS = ['3d', '4k', 'illustration', 'render', 'lighting', 'masterpiece', 'draw', 'generate', 'paint', 'sketch', 'portrait', 'realistic'];
-const AR_IMAGE_RE = new RegExp(`(?:^|[^\\u0621-\\u064A])(?:و|ف|ب|ك|ل|ال)?(?:${AR_IMAGE_KEYWORDS.join('|')})`, 'i');
-const EN_IMAGE_RE = new RegExp(`(^|[^a-z0-9])(${EN_IMAGE_KEYWORDS.join('|')})(?=$|[^a-z0-9])`, 'i');
-
-function hasImageKeyword(text: string): boolean {
-  return AR_IMAGE_RE.test(text) || EN_IMAGE_RE.test(text);
-}
-
-async function detectImageIntent(userText: string): Promise<boolean> {
-  try {
-    const res = await fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'intent', text: userText }),
-    });
-    const data = await res.json().catch(() => null);
-    return Boolean(data && data.intent === 'IMAGE');
-  } catch {
-    return false;
-  }
-}
-
-function stripArabic(value: string): string {
-  return value.replace(/[\u0600-\u06FF]/g, '').replace(/\s+/g, ' ').trim();
-}
-
-async function translateImagePrompt(userText: string): Promise<string> {
-  try {
-    const translateRes = await fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'translate', text: userText }),
-    });
-    const translateData = await translateRes.json().catch(() => null);
-    const cleaned = translateRes.ok && translateData && typeof translateData.text === 'string' ? stripArabic(translateData.text) : '';
-    if (cleaned) return cleaned;
-  } catch {}
-
-  try {
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(userText)}`;
-    const res = await fetch(url);
-    const data = await res.json().catch(() => null);
-    const segments = Array.isArray(data) && Array.isArray(data[0]) ? (data[0] as unknown[]) : [];
-    const translated = segments.map((seg) => (Array.isArray(seg) ? String(seg[0] ?? '') : '')).join(' ');
-    const cleaned = stripArabic(translated);
-    if (cleaned) return cleaned;
-  } catch {}
-
-  return stripArabic(userText) || 'digital artwork, highly detailed, vibrant colors';
-}
-
-async function generateHordeImage(userPrompt: string, patch: (next: Partial<Message>) => void): Promise<void> {
-  try {
-    const english = await translateImagePrompt(userPrompt);
-
-    const submitRes = await fetch('/api/horde', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'generate', prompt: english }),
-    });
-    const submitData = await submitRes.json().catch(() => null);
-    if (!submitRes.ok || !submitData || typeof submitData.id !== 'string') {
-      throw new Error((submitData && typeof submitData.error === 'string' && submitData.error) || `فشل إرسال طلب الرسم (${submitRes.status})`);
-    }
-    const jobId = submitData.id;
-
-    const deadline = Date.now() + 240_000;
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 4000));
-      const statusRes = await fetch('/api/horde', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'status', id: jobId }),
-      });
-      const status = await statusRes.json().catch(() => null);
-      if (!statusRes.ok || !status) {
-        throw new Error((status && typeof status.error === 'string' && status.error) || `تعذّر فحص حالة الرسم (${statusRes.status})`);
-      }
-      if (status.done && typeof status.img === 'string' && status.img) {
-        patch({ content: `🖼️ الصورة جاهزة — الوصف الإنجليزي المستخدم:\n\n${english}`, image: status.img });
-        return;
-      }
-    }
-    throw new Error('انتهت مهلة الانتظار (4 دقائق). جرّب مرة أخرى.');
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'حاول مرة أخرى';
-    patch({ content: `⚠️ خطأ في توليد الصورة: ${sanitizeText(message)}` });
-  }
-}
-
 function readLoginGuard(): Record<string, LoginGuardEntry> {
   try { return JSON.parse(localStorage.getItem(LOGIN_GUARD_KEY) || '{}'); } catch { return {}; }
 }
@@ -172,7 +81,6 @@ export default function App() {
   const [isTempChat, setIsTempChat] = useState(false);
   const [tempMessages, setTempMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
-  const [drawMode, setDrawMode] = useState(false);
   const [attachment, setAttachment] = useState<Attachment | null>(null);
   const [search, setSearch] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -355,26 +263,6 @@ export default function App() {
       updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: historyForAI, updatedAt: Date.now() } : s)) }));
     }
 
-    const wantsImage = !att && (drawMode || hasImageKeyword(question) || (await detectImageIntent(question)));
-    if (wantsImage) {
-      const placeholder: Message = {
-        id: (Date.now() + 1).toString(),
-        role: 'assistant',
-        content: '🎨 جاري رسم الصورة عبر AI Horde (قد يستغرق 30-50 ثانية)...',
-        timestamp: Date.now(),
-      };
-      if (isTempChat) setTempMessages((p) => [...p, placeholder]);
-      else updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: [...s.messages, placeholder], updatedAt: Date.now() } : s)) }));
-
-      const patchMessage = (next: Partial<Message>) => {
-        if (isTempChat) setTempMessages((p) => p.map((m) => (m.id === placeholder.id ? { ...m, ...next } : m)));
-        else updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((s) => (s.id === sessionId ? { ...s, messages: s.messages.map((m) => (m.id === placeholder.id ? { ...m, ...next } : m)), updatedAt: Date.now() } : s)) }));
-      };
-
-      void generateHordeImage(question, patchMessage);
-      return placeholder.content;
-    }
-
     setIsLoading(true);
     try {
       const res = await fetch('/api/chat', {
@@ -460,25 +348,6 @@ export default function App() {
     setSpeakingId(message.id);
     const ok = speakText(message.content, { onEnd: () => setSpeakingId(null), onError: () => setSpeakingId(null) });
     if (!ok) setSpeakingId(null);
-  };
-
-  const downloadAssistantImage = async (message: Message) => {
-    if (!message.image) return;
-    try {
-      const res = await fetch(message.image);
-      if (!res.ok) throw new Error('failed');
-      const blob = await res.blob();
-      const objectUrl = URL.createObjectURL(blob);
-      const extMatch = /^data:image\/([a-z0-9.+-]+)/i.exec(message.image);
-      const ext = (extMatch?.[1] || 'webp').replace('jpeg', 'jpg');
-      const link = document.createElement('a');
-      link.href = objectUrl;
-      link.download = `velox-image-${message.id}.${ext}`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
-    } catch {
-      window.open(message.image, '_blank', 'noopener');
-    }
   };
 
   const commitRename = (id: string) => {
@@ -604,17 +473,9 @@ export default function App() {
             {displayedMessages.map((m) => (
               <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-start' : 'items-end'}`}>
                 <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm ${m.role === 'user' ? 'bg-emerald-600 text-white whitespace-pre-wrap' : isDark ? 'bg-[#1e1f20] border border-gray-800' : 'bg-gray-100'}`}>
-                  {m.role === 'assistant' && m.image && (
-                    <img src={m.image} alt={m.fileName || 'الصورة المولّدة'} className="rounded-xl max-w-full max-h-72 object-contain border border-white/20 mb-2" />
-                  )}
                   {m.role === 'assistant' ? <MarkdownRenderer content={m.content} /> : <p>{m.content}</p>}
-                  {m.role === 'user' && m.image && (
+                  {m.image && (
                     <img src={m.image} alt={m.fileName || 'مرفق'} className="mt-2 rounded-xl max-w-full max-h-72 object-contain border border-white/20" />
-                  )}
-                  {m.role === 'assistant' && m.image && (
-                    <div className="mt-2 flex">
-                      <button onClick={() => downloadAssistantImage(m)} className="text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white">⬇️ تحميل الصورة</button>
-                    </div>
                   )}
                   {m.fileName && (
                     <div className={`mt-2 inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg ${m.role === 'user' ? 'bg-black/20' : 'bg-black/10'}`}>📄 {m.fileName}</div>
@@ -652,8 +513,7 @@ export default function App() {
               <input ref={fileInputRef} type="file" accept="image/*,application/pdf" onChange={handleFileSelect} className="hidden" />
               <button onClick={toggleDictation} title={dictating ? 'إيقاف الإملاء الصوتي' : 'إملاء صوتي'} className={`text-lg leading-none px-1 ${dictating ? 'text-red-400 animate-pulse' : 'text-gray-400 hover:text-emerald-400'}`}>{dictating ? '⏹' : '🎤'}</button>
               <button onClick={() => { stopSpeaking(); setSpeakingId(null); setLiveOpen(true); }} title="محادثة صوتية مباشرة" className="text-lg leading-none px-1 text-gray-400 hover:text-emerald-400">📞</button>
-              <button onClick={() => setDrawMode((v) => !v)} title={drawMode ? 'وضع الرسم مفعّل — سيتم رسم أي نص تكتبه' : 'وضع الرسم: اجعل أي رسالة طلب رسم صورة'} aria-pressed={drawMode} className={`text-lg leading-none px-1 ${drawMode ? 'text-emerald-400' : 'text-gray-400 hover:text-emerald-400'} ${drawMode ? 'animate-pulse' : ''}`}>🎨</button>
-              <input type="text" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSend()} onPaste={handlePaste} placeholder={drawMode ? 'وضع الرسم مفعّل 🎨 — اكتب وصف الصورة...' : 'اكتب رسالتك أو أرفق صورة/PDF للتحليل...'} className="flex-1 bg-transparent text-sm focus:outline-none px-1" />
+              <input type="text" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleSend()} onPaste={handlePaste} placeholder="اكتب رسالتك أو أرفق صورة/PDF للتحليل..." className="flex-1 bg-transparent text-sm focus:outline-none px-1" />
               <button onClick={handleSend} disabled={isLoading || (!input.trim() && !attachment)} className="px-4 py-1.5 rounded-xl bg-emerald-600 text-white text-sm">إرسال</button>
             </div>
           </div>
