@@ -56,7 +56,7 @@ interface ChatAttachment {
 
 type HandlerRequest = {
   method?: string;
-  body?: { mode?: unknown; text?: unknown; messages?: unknown; attachment?: unknown; settings?: { tone?: unknown; customInstructions?: unknown } } | string;
+  body?: { mode?: unknown; text?: unknown; messages?: unknown; attachment?: unknown; settings?: { tone?: unknown; customInstructions?: unknown; persona?: unknown } } | string;
   headers?: Record<string, unknown>;
   ip?: string;
   socket?: { remoteAddress?: string };
@@ -279,7 +279,8 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
 
   const tone = typeof body.settings?.tone === 'string' ? cleanText(body.settings.tone).slice(0, 80) : 'متوازن وودود';
   const custom = typeof body.settings?.customInstructions === 'string' ? cleanText(body.settings.customInstructions).slice(0, 2000) : '';
-  const systemInstruction = `أنت Velox AI، مساعد ذكي عربي. أسلوبك: ${tone}.${custom ? ` ${custom}` : ''} أجب دائماً باللغة العربية. نسّق ردودك باستخدام Markdown عند الحاجة، وضع الأكواد داخل كتل محددة باللغة.`;
+  const persona = typeof body.settings?.persona === 'string' ? cleanText(body.settings.persona).slice(0, 800) : '';
+  const systemInstruction = `أنت Velox AI، مساعد ذكي عربي. أسلوبك: ${tone}.${persona ? ` ${persona}` : ''}${custom ? ` ${custom}` : ''} أجب دائماً باللغة العربية. نسّق ردودك باستخدام Markdown عند الحاجة، وضع الأكواد داخل كتل محددة باللغة.`;
 
   type Part = { text: string } | { inlineData: { mimeType: string; data: string } };
   const contents: Array<{ role: 'user' | 'model'; parts: Part[] }> = messages.map((m) => ({

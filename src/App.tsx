@@ -38,6 +38,47 @@ const IMAGE_STYLES: ImageStyle[] = [
   { id: 'logo', label: 'تصميم شعار', prompt: 'minimalist logo design, clean vector style, centered emblem, balanced negative space, professional branding' },
 ];
 
+interface Persona { id: string; label: string; emoji: string; instruction: string; }
+const PERSONAS: Persona[] = [
+  {
+    id: 'general',
+    label: 'المساعد العام الذكي',
+    emoji: '🌟',
+    instruction: 'أنت المساعد العام الذكي. أجب بدقة ووضوح وبأسلوب منظم، وقدّم خطوات عملية قابلة للتنفيذ عند الحاجة.',
+  },
+  {
+    id: 'code',
+    label: 'خبير البرمجة والأكواد',
+    emoji: '💻',
+    instruction: 'أنت مهندس برمجيات خبير (Senior). اكتب أكواداً كاملة قابلة للتشغيل بأفضل الممارسات، اشرح الحل باختصار، ونبّه إلى الأخطاء والحالات الحدية المحتملة.',
+  },
+  {
+    id: 'english',
+    label: 'مُعلّم اللغة الإنجليزية',
+    emoji: '📚',
+    instruction: 'أنت معلّم لغة إنجليزية محترف للناطقين بالعربية. صحّح الأخطاء بلطف، اشرح القواعد بالعربية مع أمثلة إنجليزية، وشجّع المستخدم على التدرّب بحوار قصير.',
+  },
+  {
+    id: 'stories',
+    label: 'مؤلف القصص والسيناريوهات',
+    emoji: '🎬',
+    instruction: 'أنت مؤلف قصص وسيناريوهات محترف. حافظ على الحبكة والتشويق، اكتب الحوار بشكل طبيعي ومقنع، وقدّم بدائل درامية عند الحاجة.',
+  },
+];
+const PERSONA_KEY = 'velox_ai_persona_v1';
+
+interface SmartAction { id: string; label: string; emoji: string; instruction: string; }
+const SMART_ACTIONS: SmartAction[] = [
+  { id: 'summarize', label: 'تلخيص في نقاط', emoji: '📝', instruction: 'لخّص المحتوى التالي في نقاط رئيسية واضحة وموجزة مع الحفاظ على المعلومات المهمة.' },
+  { id: 'translate', label: 'ترجمة احترافية', emoji: '🌐', instruction: 'ترجم المحتوى التالي ترجمة احترافية: إذا كان عربياً فترجمه إلى الإنجليزية، وإذا كان بلغة أخرى فترجمه إلى العربية، مع الحفاظ على التنسيق والمعنى.' },
+  { id: 'ideas', label: 'استخراج الأفكار الرئيسية', emoji: '💡', instruction: 'استخرج أهم الأفكار والنقاط الرئيسية من المحتوى التالي وأعد صياغتها في قائمة مرتبة.' },
+];
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
 function arabicKeywordRegex(words: string[]): RegExp {
   return new RegExp(
     `(?:^|[\\s،,.;:!؟?"'()\\[\\]{}\\-])(?:ال|وال|بال|كال|فال|لل|و|ب|ل|ف|ك)?(?:${words.join('|')})(?=$|[\\s،,.;:!؟?"'()\\[\\]{}\\-])`
@@ -146,6 +187,15 @@ function sanitizeText(value: string): string {
     .replace(/javascript:/gi, '');
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function readLoginGuard(): Record<string, LoginGuardEntry> {
   try { return JSON.parse(localStorage.getItem(LOGIN_GUARD_KEY) || '{}'); } catch { return {}; }
 }
@@ -215,6 +265,9 @@ export default function App() {
   const [dictating, setDictating] = useState(false);
   const [liveOpen, setLiveOpen] = useState(false);
   const [revealCounts, setRevealCounts] = useState<Record<string, number>>({});
+  const [personaId, setPersonaId] = useState<string>(() => localStorage.getItem(PERSONA_KEY) || 'general');
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
 
   const endRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -231,6 +284,20 @@ export default function App() {
     const id = setInterval(() => setTick(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
+  useEffect(() => { localStorage.setItem(PERSONA_KEY, personaId); }, [personaId]);
+  useEffect(() => {
+    const onPrompt = (e: Event) => {
+      e.preventDefault();
+      setInstallEvent(e as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => setInstallEvent(null);
+    window.addEventListener('beforeinstallprompt', onPrompt);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onPrompt);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
   useEffect(() => () => {
     Object.values(typerRef.current).forEach((timer) => window.clearInterval(timer));
     typerRef.current = {};
@@ -245,6 +312,14 @@ export default function App() {
   const currentUser = accounts.find((a) => a.id === activeUserId) || null;
   const activeSession = currentUser?.sessions.find((s) => s.id === activeSessionId) || null;
   const displayedMessages = isTempChat ? tempMessages : activeSession?.messages || [];
+  const activePersona = PERSONAS.find((p) => p.id === personaId) || PERSONAS[0];
+  const galleryImages = (currentUser?.sessions || [])
+    .flatMap((s) =>
+      s.messages
+        .filter((m) => Boolean(m.image))
+        .map((m) => ({ id: m.id, src: m.image as string, prompt: m.imagePrompt || m.content, sessionTitle: s.title, timestamp: m.timestamp })),
+    )
+    .sort((a, b) => b.timestamp - a.timestamp);
 
   const guard = readLoginGuard();
   const pendingGuard = guard[sanitizeText(nameInput).trim().toLowerCase()];
@@ -499,7 +574,9 @@ export default function App() {
     const data = await postChat({
       messages: history.slice(-10).map((m) => ({ role: m.role, content: m.content })),
       attachment: att ? { mimeType: att.mimeType, data: att.base64, name: att.name } : undefined,
-      settings: currentUser ? { tone: currentUser.settings.assistantTone, customInstructions: currentUser.settings.customInstructions } : undefined,
+      settings: currentUser
+        ? { tone: currentUser.settings.assistantTone, customInstructions: currentUser.settings.customInstructions, persona: activePersona.instruction }
+        : undefined,
     });
     const reply = data && typeof data.text === 'string' ? data.text.trim() : '';
     if (!reply) throw new Error('لم يصل رد من الخادم. أعد المحاولة.');
@@ -724,6 +801,121 @@ export default function App() {
     setSidebarOpen(false);
   };
 
+  const runSmartAction = async (action: SmartAction) => {
+    if (isLoading || !currentUser) return;
+    const att = attachment;
+    const typed = input.trim();
+    if (!att && !typed) return;
+    const composed = att
+      ? `${action.instruction}\n(طُبّق ذلك على الملف المرفق: ${att.name})`
+      : `${action.instruction}\n\n${typed}`;
+    setInput('');
+    setAttachment(null);
+    await sendMessage(composed, att);
+  };
+
+  const copyPrompt = async (prompt: string, id: string) => {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1600);
+    } catch {
+      alert('تعذّر النسخ إلى الحافظة.');
+    }
+  };
+
+  const promptInstall = async () => {
+    if (!installEvent) return;
+    try {
+      await installEvent.prompt();
+      const choice = await installEvent.userChoice;
+      if (choice.outcome === 'accepted') setInstallEvent(null);
+    } catch {}
+  };
+
+  const exportPdf = () => {
+    const messages = displayedMessages;
+    if (messages.length === 0) {
+      alert('لا توجد محادثة لتصديرها بعد.');
+      return;
+    }
+    const title = (activeSession?.title || (isTempChat ? 'دردشة مؤقتة' : 'محادثة Velox AI')).slice(0, 120);
+    const blocks = messages.map((m) => {
+      const who = m.role === 'user' ? 'أنت' : 'Velox AI';
+      const when = new Date(m.timestamp).toLocaleString('ar', { dateStyle: 'medium', timeStyle: 'short' });
+      const image = m.image && /^data:image\//i.test(m.image)
+        ? `<img src="${m.image}" alt="" />${m.imagePrompt ? `<p class="prompt" dir="ltr">${escapeHtml(m.imagePrompt)}</p>` : ''}`
+        : '';
+      const file = m.fileName ? `<p class="file">📄 ${escapeHtml(m.fileName)}</p>` : '';
+      return `<section class="msg ${m.role}">
+        <header><span class="who">${who}</span><time>${when}</time></header>
+        <div class="body">${escapeHtml(m.content)}</div>
+        ${file}
+        ${image}
+      </section>`;
+    }).join('');
+    const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<title>${escapeHtml(title)} — Velox AI</title>
+<style>
+  @page { margin: 16mm; }
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0; color: #1a1a1a; background: #fff; font-family: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif; font-size: 12.5pt; line-height: 1.9; }
+  .doc-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 2px solid #10b981; padding-bottom: 10px; margin-bottom: 22px; }
+  .doc-head h1 { font-size: 17pt; margin: 0; }
+  .doc-head .brand { font-size: 11pt; font-weight: 700; color: #059669; }
+  .doc-head .meta { font-size: 9.5pt; color: #666; margin-top: 2px; }
+  .msg { margin: 0 0 18px; padding: 12px 16px; border-radius: 12px; break-inside: avoid; }
+  .msg.user { background: #f4f4f4; border-inline-start: 3px solid #9ca3af; }
+  .msg.assistant { border: 1px solid #e5e5e5; background: #fbfbfb; }
+  .msg header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+  .who { font-weight: 700; font-size: 10.5pt; color: #059669; }
+  .msg.user .who { color: #374151; }
+  time { font-size: 8.5pt; color: #888; }
+  .body { white-space: pre-wrap; word-wrap: break-word; }
+  .file { font-size: 10pt; color: #555; margin: 6px 0 0; }
+  img { display: block; max-width: 100%; max-height: 320px; width: auto; margin-top: 10px; border-radius: 10px; border: 1px solid #e5e5e5; }
+  .prompt { direction: ltr; text-align: left; font-family: "JetBrains Mono", Consolas, monospace; font-size: 8.5pt; color: #777; margin: 6px 0 0; }
+  .doc-foot { margin-top: 24px; border-top: 1px solid #e5e5e5; padding-top: 8px; font-size: 9pt; color: #999; text-align: center; }
+</style>
+</head>
+<body>
+  <div class="doc-head">
+    <div>
+      <h1>${escapeHtml(title)}</h1>
+      <div class="meta">${escapeHtml(currentUser?.name || '')} · ${new Date().toLocaleDateString('ar', { dateStyle: 'full' })}</div>
+    </div>
+    <div class="brand">Velox AI</div>
+  </div>
+  ${blocks}
+  <div class="doc-foot">تم التصدير من Velox AI — استخدم خيار «حفظ كـ PDF» في نافذة الطباعة.</div>
+</body>
+</html>`;
+    const frame = document.createElement('iframe');
+    frame.setAttribute('aria-hidden', 'true');
+    frame.style.cssText = 'position:fixed;left:0;bottom:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none;';
+    document.body.appendChild(frame);
+    const frameDoc = frame.contentDocument;
+    if (!frameDoc) {
+      frame.remove();
+      alert('تعذّر تجهيز نسخة الطباعة. حاول مرة أخرى.');
+      return;
+    }
+    frameDoc.open();
+    frameDoc.write(html);
+    frameDoc.close();
+    window.setTimeout(() => {
+      try {
+        frame.contentWindow?.focus();
+        frame.contentWindow?.print();
+      } finally {
+        window.setTimeout(() => frame.remove(), 1500);
+      }
+    }, 600);
+  };
+
   if (!currentUser) {
     return (
       <div dir="rtl" className="flex min-h-screen items-center justify-center bg-[#212121] p-4 text-[#ececec]">
@@ -867,6 +1059,23 @@ export default function App() {
           >
             👻 دردشة مؤقتة (بدون حفظ)
           </button>
+          <button
+            onClick={() => { setGalleryOpen(true); setSidebarOpen(false); }}
+            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm text-[#ececec] transition-colors hover:bg-[#2f2f2f]"
+          >
+            <span>🖼️</span>
+            <span>معرض صوري</span>
+            <span className="mr-auto rounded-full bg-[#2f2f2f] px-1.5 text-[10px] text-gray-400">{galleryImages.length}</span>
+          </button>
+          {installEvent && (
+            <button
+              onClick={() => void promptInstall()}
+              className="flex w-full items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-300 transition-colors hover:bg-emerald-500/20"
+            >
+              <span>⬇️</span>
+              <span>تثبيت التطبيق</span>
+            </button>
+          )}
           <div className="relative">
             <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-500">🔍</span>
             <input
@@ -941,12 +1150,33 @@ export default function App() {
           <div className="flex-1 text-center text-[13px] font-medium text-gray-400">
             Velox AI {isTempChat && <span className="text-amber-400/90">· مؤقتة</span>}
           </div>
+          <button onClick={exportPdf} title="تصدير المحادثة PDF" className="rounded-lg px-2 py-1.5 text-sm text-gray-300 hover:bg-[#2f2f2f]">📄</button>
           {currentUser.settings.pinCode ? (
             <button onClick={() => setIsUnlocked(false)} title="قفل الشاشة" className="rounded-lg px-2 py-1.5 text-sm text-gray-300 hover:bg-[#2f2f2f]">🔒</button>
           ) : (
             <span className="w-8" />
           )}
         </header>
+
+        <div className="shrink-0 border-b border-white/5 px-3 py-1.5">
+          <div className="mx-auto flex max-w-3xl items-center gap-1.5 overflow-x-auto">
+            <span className="shrink-0 px-1 text-[11px] text-gray-500">🤖</span>
+            {PERSONAS.map((persona) => (
+              <button
+                key={persona.id}
+                onClick={() => setPersonaId(persona.id)}
+                title={persona.label}
+                className={`shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+                  personaId === persona.id
+                    ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-300'
+                    : 'border-transparent text-gray-400 hover:bg-white/5 hover:text-gray-200'
+                }`}
+              >
+                {persona.emoji} {persona.label}
+              </button>
+            ))}
+          </div>
+        </div>
 
         <main className="flex-1 overflow-y-auto">
           <div className="mx-auto flex min-h-full max-w-3xl flex-col px-4 pb-6 pt-4">
@@ -1036,6 +1266,20 @@ export default function App() {
 
         <footer className="shrink-0 px-3 pb-3 md:px-4 md:pb-4">
           <div className="mx-auto max-w-3xl">
+            {!isLoading && (attachment || input.trim().length >= 400) && (
+              <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                <span className="px-1 text-[11px] text-gray-500">⚡ إجراءات سريعة</span>
+                {SMART_ACTIONS.map((action) => (
+                  <button
+                    key={action.id}
+                    onClick={() => void runSmartAction(action)}
+                    className="flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-300 transition-colors hover:bg-emerald-500/20"
+                  >
+                    {action.emoji} {action.label}
+                  </button>
+                ))}
+              </div>
+            )}
             {imageMode && (
               <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-2xl border border-white/10 bg-[#2a2a2a] px-2.5 py-1.5 shadow-lg shadow-black/10">
                 <span className="px-1 text-[11px] text-gray-400">🎨 نمط الصورة</span>
@@ -1138,6 +1382,53 @@ export default function App() {
           </div>
         </footer>
       </div>
+
+      {galleryOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 md:p-6" onClick={() => setGalleryOpen(false)}>
+          <div
+            className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-2xl border border-white/10 bg-[#171717] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+              <h2 className="text-base font-bold">
+                🖼️ معرض صوري <span className="text-xs font-normal text-gray-500">({galleryImages.length})</span>
+              </h2>
+              <button onClick={() => setGalleryOpen(false)} className="rounded px-2 text-gray-400 hover:text-white">✕</button>
+            </div>
+            <div className="overflow-y-auto p-3 md:p-4">
+              {galleryImages.length === 0 ? (
+                <p className="py-16 text-center text-sm text-gray-500">لم تولّد أي صورة بعد — فعّل 🎨 واطلب صورة من محادثاتك.</p>
+              ) : (
+                <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+                  {galleryImages.map((img) => (
+                    <div key={img.id} className="overflow-hidden rounded-xl border border-white/10 bg-[#212121]">
+                      <img src={img.src} alt={img.prompt} loading="lazy" className="block h-36 w-full object-cover" />
+                      <div className="space-y-1.5 p-2">
+                        <p dir="ltr" title={img.prompt} className="line-clamp-2 text-[10px] leading-relaxed text-gray-400">{img.prompt}</p>
+                        <p className="truncate text-[10px] text-gray-600">{img.sessionTitle}</p>
+                        <div className="flex gap-1">
+                          <button
+                            onClick={() => void downloadImage(img.src, `velox-gallery-${img.id}`)}
+                            className="flex-1 rounded-md bg-white py-1 text-[10px] font-semibold text-black transition-colors hover:bg-gray-200"
+                          >
+                            ⬇ تحميل
+                          </button>
+                          <button
+                            onClick={() => void copyPrompt(img.prompt, img.id)}
+                            className="flex-1 rounded-md bg-[#2f2f2f] py-1 text-[10px] text-gray-300 transition-colors hover:bg-[#3a3a3a]"
+                          >
+                            {copiedId === img.id ? '✓ تم النسخ' : '📋 البرومبت'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {settingsOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
