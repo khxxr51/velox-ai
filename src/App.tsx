@@ -270,6 +270,7 @@ export default function App() {
   const [dictating, setDictating] = useState(false);
   const [liveOpen, setLiveOpen] = useState(false);
   const [revealCounts, setRevealCounts] = useState<Record<string, number>>({});
+  const [revealingId, setRevealingId] = useState<string | null>(null);
   const [personaId, setPersonaId] = useState<string>(() => localStorage.getItem(PERSONA_KEY) || 'general');
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
@@ -279,6 +280,8 @@ export default function App() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dictationRef = useRef<SpeechRecognition | null>(null);
   const typerRef = useRef<Record<string, number>>({});
+  const revealingIdRef = useRef<string | null>(null);
+  const lastScrollRef = useRef(0);
 
   useEffect(() => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(accounts)); } catch {} }, [accounts]);
   useEffect(() => {
@@ -332,7 +335,15 @@ export default function App() {
   const loginLockRemaining = pendingGuard && pendingGuard.lockUntil > tick ? Math.ceil((pendingGuard.lockUntil - tick) / 1000) : 0;
   const pinLockRemaining = pinLockUntil > tick ? Math.ceil((pinLockUntil - tick) / 1000) : 0;
 
-  useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [displayedMessages, isLoading, revealCounts]);
+  useEffect(() => {
+    const smooth = revealingIdRef.current !== null;
+    if (smooth) {
+      const now = Date.now();
+      if (now - lastScrollRef.current < 80) return;
+      lastScrollRef.current = now;
+    }
+    endRef.current?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'end' });
+  }, [displayedMessages, isLoading, revealCounts, revealingId]);
 
   const updateCurrentUser = (updater: (user: UserAccount) => UserAccount) => {
     if (!currentUser) return;
@@ -510,15 +521,30 @@ export default function App() {
     }
   };
 
+  const setRevealing = (id: string | null) => {
+    revealingIdRef.current = id;
+    setRevealingId(id);
+  };
+
+  // Stops the animated reveal but keeps everything shown so far (no snap to full text).
+  const stopReveal = () => {
+    const id = revealingIdRef.current;
+    if (!id) return;
+    stopTyper(id);
+    setRevealing(null);
+  };
+
   const startTypewriter = (id: string, text: string) => {
+    const previous = revealingIdRef.current;
+    if (previous) stopTyper(previous);
     stopTyper(id);
     const words = text.split(/\s+/).filter(Boolean);
     if (words.length === 0) return;
     let shown = 0;
     setRevealCounts((p) => ({ ...p, [id]: 0 }));
-    const chunk = 15;
+    setRevealing(id);
     const timer = window.setInterval(() => {
-      shown += chunk;
+      shown = Math.min(words.length, shown + 2);
       if (shown >= words.length) {
         stopTyper(id);
         setRevealCounts((p) => {
@@ -526,10 +552,11 @@ export default function App() {
           delete next[id];
           return next;
         });
+        if (revealingIdRef.current === id) setRevealing(null);
       } else {
         setRevealCounts((p) => ({ ...p, [id]: shown }));
       }
-    }, 10);
+    }, 25);
     typerRef.current[id] = timer;
   };
 
@@ -683,6 +710,7 @@ export default function App() {
 
   const sendMessage = async (rawText: string, att: Attachment | null): Promise<string> => {
     if (!currentUser) return '';
+    stopReveal();
     const question = sanitizeText(rawText).trim() || 'حلّل هذا الملف من فضلك.';
     const userMsg: Message = {
       id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -743,6 +771,7 @@ export default function App() {
       delete next[assistantId];
       return next;
     });
+    if (revealingIdRef.current === assistantId) setRevealing(null);
 
     if (isTempChat) {
       setTempMessages(history);
@@ -1275,8 +1304,8 @@ export default function App() {
                         ) : (
                           <div className="text-[15px] leading-relaxed text-[#ececec]">
                             <MarkdownRenderer content={displayedContent(m)} />
-                            {revealCounts[m.id] !== undefined && (
-                              <span className="ml-0.5 inline-block h-4 w-[3px] animate-pulse bg-gray-300 align-middle" />
+                            {revealingId === m.id && (
+                              <span aria-hidden="true" className="ml-0.5 inline-block animate-pulse text-emerald-400 align-middle">●</span>
                             )}
                           </div>
                         )}
@@ -1442,14 +1471,24 @@ export default function App() {
                 >
                   📞
                 </button>
-                <button
-                  onClick={handleSend}
-                  disabled={isLoading || (!input.trim() && !attachment)}
-                  title="إرسال"
-                  className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-base font-bold text-black transition-opacity hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-30"
-                >
-                  ↑
-                </button>
+                {revealingId ? (
+                  <button
+                    onClick={stopReveal}
+                    title="إيقاف العرض"
+                    className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-red-600 text-sm text-white transition-colors hover:bg-red-500"
+                  >
+                    ⏹
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleSend}
+                    disabled={isLoading || (!input.trim() && !attachment)}
+                    title="إرسال"
+                    className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-base font-bold text-black transition-opacity hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-30"
+                  >
+                    ↑
+                  </button>
+                )}
               </div>
             </div>
             <p className="mt-2 text-center text-[11px] text-gray-500">Velox AI قد يرتكب أخطاء. تحقّق من المعلومات المهمة.</p>
