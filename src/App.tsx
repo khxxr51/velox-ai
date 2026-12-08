@@ -123,6 +123,9 @@ const WEB_SEARCH_KEY = 'velox_ai_web_search_v1';
 // unlimited daily generations without sharing the server-side quota.
 const CF_ACCOUNT_KEY = 'velox_cf_account_id_v1';
 const CF_TOKEN_KEY = 'velox_cf_api_token_v1';
+// Tier 0: the visitor's own ComfyUI (local GPU or a cloudflared tunnel). Sent in every
+// image request as x-comfyui-url; the server falls back to the cloud when it is unreachable.
+const COMFY_URL_KEY = 'velox_comfy_url_v1';
 // AI Horde is the last-resort tier (512x512 SDXL, ~8-12s once a worker picks the job).
 // Polling runs in the browser so it is never cut off by a serverless timeout.
 const HORDE_API = 'https://aihorde.net/api/v2';
@@ -561,6 +564,7 @@ export default function App() {
   const [webSearch, setWebSearch] = useState<boolean>(() => localStorage.getItem(WEB_SEARCH_KEY) !== '0');
   const [cfAccountId, setCfAccountId] = useState<string>(() => localStorage.getItem(CF_ACCOUNT_KEY) || '');
   const [cfApiToken, setCfApiToken] = useState<string>(() => localStorage.getItem(CF_TOKEN_KEY) || '');
+  const [comfyUrl, setComfyUrl] = useState<string>(() => localStorage.getItem(COMFY_URL_KEY) || '');
   const [enhancing, setEnhancing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -603,6 +607,7 @@ export default function App() {
   useEffect(() => { try { localStorage.setItem(WEB_SEARCH_KEY, webSearch ? '1' : '0'); } catch {} }, [webSearch]);
   useEffect(() => { try { localStorage.setItem(CF_ACCOUNT_KEY, cfAccountId.trim()); } catch {} }, [cfAccountId]);
   useEffect(() => { try { localStorage.setItem(CF_TOKEN_KEY, cfApiToken.trim()); } catch {} }, [cfApiToken]);
+  useEffect(() => { try { localStorage.setItem(COMFY_URL_KEY, comfyUrl.trim()); } catch {} }, [comfyUrl]);
   useEffect(() => {
     const onPrompt = (e: Event) => {
       e.preventDefault();
@@ -949,6 +954,8 @@ export default function App() {
     if (hasArabic(base)) prompt = await translatePrompt(base);
 
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const localComfyUrl = comfyUrl.trim();
+    if (localComfyUrl) headers['x-comfyui-url'] = localComfyUrl;
     const byokId = cfAccountId.trim();
     const byokToken = cfApiToken.trim();
     if (byokId && byokToken) {
@@ -2031,6 +2038,22 @@ export default function App() {
                 rows={2}
                 value={currentUser.settings.customInstructions}
                 onChange={(e) => updateCurrentUser((u) => ({ ...u, settings: { ...u.settings, customInstructions: e.target.value } }))}
+                className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
+              />
+            </div>
+            <div className="space-y-2 rounded-xl border border-indigo-500/40 bg-indigo-500/5 p-3">
+              <p className="text-xs font-bold text-indigo-600 dark:text-indigo-300">🖥️ رابط خادم ComfyUI المحلي/السحابي (غير محدود)</p>
+              <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                شغّل start_velox_gpu.bat على جهازك، ثم الصق هنا رابط trycloudflare الظاهر في نافذة النفق (أو http://127.0.0.1:8188 محلياً). يُجرَّب هذا الخادم أولاً لكل صورة، وإذا كان جهازك مغلقاً يعود التوليد تلقائياً إلى السحابة دون أي خطأ.
+              </p>
+              <input
+                dir="ltr"
+                type="url"
+                value={comfyUrl}
+                onChange={(e) => setComfyUrl(e.target.value)}
+                placeholder="https://xxxx.trycloudflare.com"
+                autoComplete="off"
+                spellCheck={false}
                 className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
               />
             </div>

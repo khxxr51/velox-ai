@@ -8,6 +8,11 @@ const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 60;
 const FLUX_TIMEOUT_MS = 8_000;
 const BYOK_TIMEOUT_MS = 8_000;
+// Tier 0: the visitor's own ComfyUI instance (local GPU or a cloudflared quick tunnel).
+// It runs flux1-schnell-fp8 with 4 euler steps, which fits an 8GB laptop GPU in lowvram.
+const COMFY_CHECKPOINT = 'flux1-schnell-fp8.safetensors';
+const COMFY_TIMEOUT_MS = 45_000;
+const COMFY_POLL_INTERVAL_MS = 1_000;
 // The whole Cloudflare phase (BYOK + all shared accounts) shares this budget so the
 // function always answers quickly even on Vercel's 10s free plan.
 const CLOUDFLARE_BUDGET_MS = 7_000;
@@ -51,6 +56,11 @@ type CloudflarePayload = {
 
 type GeneratedImage = { base64: string; mime: string };
 type CloudflareAccount = { accountId: string; apiToken: string; position: number };
+type ComfyImageRef = { filename: string; subfolder: string; type: string };
+type ComfyHistoryEntry = {
+  outputs?: Record<string, { images?: Array<{ filename?: unknown; subfolder?: unknown; type?: unknown }> }>;
+  status?: { status_str?: unknown };
+};
 
 // Node lowercases incoming header names, but the handler is also used by local shims that
 // keep the caller's casing, so the lookup is always case-insensitive.
@@ -235,6 +245,120 @@ async function runModel(
   throw new ModelError(model, response.status, detail);
 }
 
+// ---------- Tier 0: the visitor's own ComfyUI ----------
+
+// Accepts what users actually paste (a tunnel URL, sometimes without a scheme) and rejects
+// anything that is not plain http(s), so the stored value can be interpolated into fetch
+// URLs safely.
+function normalizeComfyUrl(value: string): string {
+  let base = value.trim().replace(/\/+$/, '');
+  if (!base) return '';
+  if (!/^https?:\/\//i.test(base)) base = `https://${base}`;
+  try {
+    const parsed = new URL(base);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? base : '';
+  } catch {
+    return '';
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// API-format workflow: checkpoint -> CLIPTextEncode -> EmptyLatentImage 1024x1024 ->
+// KSampler (4 steps, cfg 1.0, euler/simple) -> VAEDecode -> SaveImage.
+function buildComfyWorkflow(prompt: string): Record<string, unknown> {
+  return {
+    '1': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: COMFY_CHECKPOINT } },
+    '2': { class_type: 'CLIPTextEncode', inputs: { text: prompt, clip: ['1', 1] } },
+    '3': { class_type: 'EmptyLatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+    '4': {
+      class_type: 'KSampler',
+      inputs: {
+        seed: Math.floor(Math.random() * 2_147_483_647),
+        steps: 4,
+        cfg: 1,
+        sampler_name: 'euler',
+        scheduler: 'simple',
+        denoise: 1,
+        model: ['1', 0],
+        positive: ['2', 0],
+        negative: ['2', 0],
+        latent_image: ['3', 0],
+      },
+    },
+    '5': { class_type: 'VAEDecode', inputs: { samples: ['4', 0], vae: ['1', 2] } },
+    '6': { class_type: 'SaveImage', inputs: { filename_prefix: 'velox', images: ['5', 0] } },
+  };
+}
+
+function findComfyImage(entry: ComfyHistoryEntry): ComfyImageRef | null {
+  for (const output of Object.values(entry.outputs || {})) {
+    for (const image of output?.images || []) {
+      if (typeof image?.filename === 'string' && image.filename) {
+        return {
+          filename: image.filename,
+          subfolder: typeof image.subfolder === 'string' ? image.subfolder : '',
+          type: typeof image.type === 'string' && image.type ? image.type : 'output',
+        };
+      }
+    }
+  }
+  return null;
+}
+
+// Queues the workflow on /prompt, polls /history/<id> until SaveImage reports a file, then
+// downloads it from /view and returns base64 + sniffed MIME. Any network failure or timeout
+// throws, and the caller silently falls through to the Cloudflare chain.
+async function runComfyUI(baseUrl: string, prompt: string, timeoutMs: number): Promise<GeneratedImage> {
+  const deadline = Date.now() + timeoutMs;
+  const queueResponse = await fetch(`${baseUrl}/prompt`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt: buildComfyWorkflow(prompt), client_id: `velox-${Date.now()}` }),
+    signal: AbortSignal.timeout(Math.min(10_000, timeoutMs)),
+  });
+  const queued = (await queueResponse.json().catch(() => null)) as { prompt_id?: unknown; error?: unknown } | null;
+  const promptId = typeof queued?.prompt_id === 'string' ? queued.prompt_id : '';
+  if (!queueResponse.ok || !promptId) {
+    throw new ModelError('comfyui', queueResponse.status, 'the workflow was rejected');
+  }
+
+  while (Date.now() < deadline) {
+    await sleep(COMFY_POLL_INTERVAL_MS);
+    let entry: ComfyHistoryEntry | undefined;
+    try {
+      const historyResponse = await fetch(`${baseUrl}/history/${encodeURIComponent(promptId)}`, {
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!historyResponse.ok) continue;
+      const history = (await historyResponse.json().catch(() => null)) as Record<string, ComfyHistoryEntry> | null;
+      entry = history?.[promptId];
+    } catch {
+      continue;
+    }
+    if (!entry) continue;
+    if (entry.status?.status_str === 'error') {
+      throw new ModelError('comfyui', 500, 'generation failed inside ComfyUI');
+    }
+    const image = findComfyImage(entry);
+    if (!image) continue;
+
+    const params = new URLSearchParams({ filename: image.filename, subfolder: image.subfolder, type: image.type });
+    const imageResponse = await fetch(`${baseUrl}/view?${params.toString()}`, {
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!imageResponse.ok) throw new ModelError('comfyui', imageResponse.status, 'image download failed');
+    const buffer = Buffer.from(await imageResponse.arrayBuffer());
+    const mime = sniffMime(buffer);
+    if (!mime) throw new ModelError('comfyui', 502, 'the downloaded file is not an image');
+    return { base64: buffer.toString('base64'), mime };
+  }
+
+  throw new ModelError('comfyui', 504, 'generation timed out');
+}
+
 // Random starting point spreads requests evenly across the whole pool, then the remaining
 // accounts act as rotation: a 429 means that account spent its daily neuron quota, so the
 // next one is tried immediately without logging. Other failures are logged and skipped the
@@ -354,9 +478,6 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(405).json({ error: 'طريقة الطلب غير مدعومة.' });
   }
 
-  // Cloudflare must answer inside this budget; anything left then goes to AI Horde.
-  const cloudflareDeadline = Date.now() + CLOUDFLARE_BUDGET_MS;
-
   const ip = req.ip || req.socket?.remoteAddress || 'unknown';
   if (isRateLimited(ip)) {
     return res.status(429).json({ error: 'طلبات كثيرة جداً. انتظر دقيقة ثم أعد المحاولة.' });
@@ -403,17 +524,31 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     }
   };
 
-  let image = byokComplete
-    ? await attempt('byok', () =>
-        runModel(
-          FLUX_MODEL,
-          { prompt: finalPrompt, steps: 4 },
-          byokId,
-          byokToken,
-          Math.max(1_000, Math.min(BYOK_TIMEOUT_MS, cloudflareDeadline - Date.now())),
-        ),
-      )
-    : null;
+  // Tier 0: the visitor's own ComfyUI, configured via the settings screen (x-comfyui-url)
+  // or COMFYUI_URL on the server. It is free and unlimited; when the machine is off or the
+  // tunnel is stale the attempt fails fast and the chain below still answers.
+  let image: GeneratedImage | null = null;
+  const comfyUrl = normalizeComfyUrl(
+    headerValue(req.headers, 'x-comfyui-url') || process.env.COMFYUI_URL || '',
+  );
+  if (comfyUrl) {
+    image = await attempt('comfyui', () => runComfyUI(comfyUrl, finalPrompt, COMFY_TIMEOUT_MS));
+  }
+
+  // Cloudflare must answer inside this budget; anything left then goes to AI Horde.
+  const cloudflareDeadline = Date.now() + CLOUDFLARE_BUDGET_MS;
+
+  if (!image && byokComplete) {
+    image = await attempt('byok', () =>
+      runModel(
+        FLUX_MODEL,
+        { prompt: finalPrompt, steps: 4 },
+        byokId,
+        byokToken,
+        Math.max(1_000, Math.min(BYOK_TIMEOUT_MS, cloudflareDeadline - Date.now())),
+      ),
+    );
+  }
 
   if (!image && !forceHorde) {
     image = await attempt('cloudflare', () => runCloudflare(finalPrompt, cloudflareDeadline));
