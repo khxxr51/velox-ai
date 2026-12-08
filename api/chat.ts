@@ -1,9 +1,14 @@
 import { GoogleGenAI } from '@google/genai';
 
-// Free-tier quotas are per model, so rotate across independent models on 429/503.
-const MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite'];
-const ATTEMPT_TIMEOUT_MS = 5000;
-const SEARCH_ATTEMPT_TIMEOUT_MS = 15000;
+// Free-tier quotas are per model, so rotate across independent models on 429/503. Verified against
+// https://aistudio.google.com/docs/models on 2026-12-08: gemini-2.0-flash and gemini-2.0-flash-lite
+// are permanently shut down (every call 404s), and gemini-2.5-flash is deprecated but its API alias
+// still routes to gemini-3.5-flash-lite. The chain keeps the requested order and ends with the stable
+// models that actually serve traffic, so one dead model can never be the reason a reply fails.
+const MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+const ATTEMPT_TIMEOUT_MS = 8000;
+const RETRY_DELAY_MS = 1000;
+const TOTAL_BUDGET_MS = 45_000;
 const FREE_SEARCH_TIMEOUT_MS = 3000;
 const FREE_WEATHER_TIMEOUT_MS = 3000;
 const MAX_FREE_RESULTS = 5;
@@ -56,35 +61,54 @@ function stripTools(params: GenerateParams): GenerateParams {
   return { ...params, config };
 }
 
-async function generateStable(ai: GoogleGenAI, params: GenerateParams, attemptTimeoutMs = ATTEMPT_TIMEOUT_MS) {
+async function generateStable(
+  ai: GoogleGenAI,
+  params: GenerateParams,
+  attemptTimeoutMs = ATTEMPT_TIMEOUT_MS,
+  budgetMs = TOTAL_BUDGET_MS,
+) {
+  const deadline = Date.now() + budgetMs;
   let lastError: unknown = null;
   let useTools = Boolean(params.config?.tools);
-  for (let index = 0; index < MODELS.length; index++) {
-    const model = MODELS[index];
-    const isLast = index === MODELS.length - 1;
-    const callParams = useTools ? params : stripTools(params);
-    try {
-      const call = ai.models.generateContent({ ...callParams, model });
-      return await (isLast ? call : withTimeout(call, attemptTimeoutMs, model));
-    } catch (error) {
-      lastError = error;
-      if (useTools) {
-        // Google Search grounding relies on the tiny free googleSearch quota and fails with
-        // 429/400/503 even when the request itself is valid. Real free search results are
-        // already embedded in the contents, so drop the tool and retry instantly instead of
-        // bubbling up a "rate limit exceeded" error to the client.
-        useTools = false;
-        console.warn(`[api/chat] ${model} search grounding failed (${describeError(lastError)}), retrying without tools`);
-        try {
-          const retry = ai.models.generateContent({ ...stripTools(params), model });
-          return await (isLast ? retry : withTimeout(retry, attemptTimeoutMs, model));
-        } catch (retryError) {
-          lastError = retryError;
+  // Two passes: after the whole chain fails, wait 1s and run it again before any error is
+  // returned, so transient 429/503 spikes never reach the user.
+  for (let pass = 0; pass < 2; pass++) {
+    for (const model of MODELS) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      try {
+        return await withTimeout(
+          ai.models.generateContent({ ...(useTools ? params : stripTools(params)), model }),
+          Math.min(attemptTimeoutMs, remaining),
+          model,
+        );
+      } catch (error) {
+        lastError = error;
+        if (useTools) {
+          // Google Search grounding depends on the tiny free googleSearch quota and fails with
+          // 429/400/503 even when the request itself is valid. It is attempted on the first model
+          // only; on any failure the same call is retried instantly without tools.
+          useTools = false;
+          console.warn(`[api/chat] ${model} search grounding failed (${describeError(lastError)}), retrying without tools`);
+          try {
+            return await withTimeout(
+              ai.models.generateContent({ ...stripTools(params), model }),
+              Math.min(attemptTimeoutMs, Math.max(1000, deadline - Date.now())),
+              model,
+            );
+          } catch (retryError) {
+            lastError = retryError;
+          }
         }
+        if (!shouldTryFallback(lastError)) throw lastError;
+        console.warn(`[api/chat] ${model} failed (${describeError(lastError)}), trying next fallback model`);
       }
-      if (!shouldTryFallback(lastError)) throw lastError;
-      console.warn(`[api/chat] ${model} failed (${describeError(lastError)}), trying next fallback model`);
     }
+    if (pass === 0 && shouldTryFallback(lastError) && deadline - Date.now() > RETRY_DELAY_MS) {
+      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+      continue;
+    }
+    break;
   }
   throw lastError;
 }
@@ -180,13 +204,13 @@ function mapError(error: unknown): { status: number; message: string } {
     return { status: 403, message: 'تعذّر التحقق من مفتاح الخادم. راجع إعدادات المفتاح.' };
   }
   if (code === 429 || /RESOURCE_EXHAUSTED|\b429\b/.test(raw)) {
-    return { status: 429, message: 'تم تجاوز حد الطلبات حالياً. انتظر قليلاً ثم أعد المحاولة.' };
+    return { status: 429, message: 'تعذّر إكمال الطلب الآن. أعد المحاولة بعد لحظات.' };
   }
   if (code === 404 || /NOT_FOUND|\b404\b/.test(raw)) {
     return { status: 502, message: 'النموذج المطلوب غير متاح حالياً. أعد المحاولة بعد لحظات.' };
   }
   if ((code !== null && code >= 500) || /UNAVAILABLE|OVERLOADED|INTERNAL|\b50[0-9]\b/.test(raw)) {
-    return { status: 500, message: 'الخدمة مشغولة حالياً بسبب الضغط. جرّب إعادة المحاولة بعد لحظات.' };
+    return { status: 502, message: 'تعذّر إكمال الرد الآن. أعد المحاولة بعد لحظات.' };
   }
   return { status: 500, message: 'فشل الاتصال بخادم الذكاء الاصطناعي. أعد المحاولة بعد لحظات.' };
 }
@@ -394,8 +418,8 @@ async function fetchWikiSummary(lang: string, title: string): Promise<string | n
   return null;
 }
 
-async function searchWikipedia(query: string): Promise<FreeResult[]> {
-  const lang = /[\u0600-\u06FF]/.test(query) ? 'ar' : 'en';
+async function searchWikipedia(query: string, forcedLang?: 'ar' | 'en'): Promise<FreeResult[]> {
+  const lang = forcedLang ?? (/[\u0600-\u06FF]/.test(query) ? 'ar' : 'en');
   const raw = await fetchText(
     `https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&utf8=1&srlimit=${MAX_FREE_RESULTS}`,
     FREE_SEARCH_TIMEOUT_MS,
@@ -419,18 +443,22 @@ async function searchWikipedia(query: string): Promise<FreeResult[]> {
 }
 
 async function fetchFreeSearch(query: string): Promise<FreeResult[]> {
-  // Run the free engines in parallel for speed. Wikipedia leads with its documented summary;
-  // DuckDuckGo fills the remaining slots and also covers questions Wikipedia has no article for
-  // (common when DuckDuckGo is rate-limited on datacenter IPs, hence both are always consulted).
+  // Run the free engines in parallel for speed. Wikipedia leads with its documented summary in
+  // both ar.wikipedia.org and en.wikipedia.org; DuckDuckGo fills the remaining slots and also
+  // covers questions Wikipedia has no article for (common when DuckDuckGo is rate-limited on
+  // datacenter IPs, hence every engine is always consulted).
   try {
-    const [duck, instant, wiki] = await Promise.all([
+    const primaryLang = /[\u0600-\u06FF]/.test(query) ? 'ar' : 'en';
+    const secondaryLang = primaryLang === 'ar' ? 'en' : 'ar';
+    const [duck, instant, wiki, wikiAlt] = await Promise.all([
       searchDuckDuckGo(query),
       searchDuckDuckGoInstant(query),
-      searchWikipedia(query),
+      searchWikipedia(query, primaryLang),
+      searchWikipedia(query, secondaryLang),
     ]);
     const merged: FreeResult[] = [];
     const seen = new Set<string>();
-    for (const result of [...wiki.slice(0, 2), ...duck, ...instant, ...wiki.slice(2)]) {
+    for (const result of [...wiki.slice(0, 2), ...duck, ...instant, ...wiki.slice(2), ...wikiAlt.slice(0, 2)]) {
       const key = result.url ?? result.title;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -447,29 +475,45 @@ async function fetchFreeSearch(query: string): Promise<FreeResult[]> {
 // of pronoun follow-ups like "بحثلي عن طقسها" that still need live weather.
 const WEATHER_INTENT =
   /(?:^|[^\p{L}])(?:الطقس|طقس|الأجواء|أجواء|الجو|جو|الحرارة|حرارة|درجات?\s+الحرارة|الرطوبة|رطوبة|الأمطار|أمطار|امطار|مطر|ثلوج|ثلج|رياح|عاصفة|weather|forecast|temperature|humidity|rain|snow|wind|storm)(?:هما|هم|كما|كم|نا|ها|ه|ك|ي)?(?![\p{L}])/iu;
+// Everything that typically surrounds the city in weather requests ("ابحثلي عن حالة الطقس في
+// الرياض اليوم") must be stripped so Open-Meteo geocoding receives only the place name.
 const WEATHER_STOPWORDS = new Set([
-  'اليوم', 'الان', 'الآن', 'غدا', 'غداً', 'بكرة', 'حاليا', 'حالياً', 'هذا', 'هذه', 'هناك', 'هنا',
-  'الاسبوع', 'الأسبوع', 'الليلة', 'صباحا', 'صباحاً', 'مساء', 'مساءً', 'في', 'عن', 'على',
+  'ابحثلي', 'بحثلي', 'ابحث', 'ابحثى', 'بحث', 'اعطني', 'أعطني', 'عطني', 'اخبرني', 'أخبرني',
+  'قل', 'لي', 'عن', 'في', 'على', 'إلى', 'الى', 'من', 'مع', 'حول', 'مدينة', 'مدينه',
+  'حالة', 'حاله', 'الوقت', 'افضل', 'أفضل', 'متوقع', 'متوقعة',
+  'حار', 'بارد', 'دافئ', 'ممطر', 'مشمس', 'غائم', 'رطب', 'جاف',
+  'اليوم', 'الان', 'الآن', 'غدا', 'غداً', 'بكرة', 'حاليا', 'حالياً', 'هذا', 'هذه', 'هناك',
+  'هنا', 'الاسبوع', 'الأسبوع', 'الليلة', 'صباحا', 'صباحاً', 'مساء', 'مساءً',
+  'هل', 'ما', 'ماذا', 'كيف', 'كم', 'هي', 'هو',
   'please', 'now', 'today', 'tomorrow', 'tonight', 'this', 'week', 'currently',
+  'what', 'whats', "what's", 'is', 'the', 'in', 'at', 'for', 'me', 'tell', 'how',
+  'weather', 'forecast', 'temperature', 'humidity', 'rain', 'snow', 'wind', 'storm', 'city',
 ]);
+
+function cleanCity(raw: string): string | null {
+  const words = raw
+    .replace(/[؟?.,!،:;"'“”‘’()[\]{}]/g, ' ')
+    .split(/\s+/)
+    .filter((word) => word && !WEATHER_STOPWORDS.has(word.toLowerCase()) && !WEATHER_INTENT.test(word));
+  if (words.length === 0 || words.length > 3) return null;
+  return words.join(' ').trim() || null;
+}
 
 function extractWeatherLocation(text: string): string | null {
   const patterns = [
-    /(?:في|بمدينة|لمدينة)\s+([\p{L}\-'’]{2,}(?:\s+[\p{L}\-'’]{2,}){0,2})/u,
+    /(?:في|بمدينة|لمدينة|عن)\s+([\p{L}\-'’]{2,}(?:\s+[\p{L}\-'’]{2,}){0,2})/u,
     /(?:weather|forecast|temperature|rain|snow|wind|storm)\s+(?:in|at|for)?\s*([A-Za-z\-'’]{2,}(?:\s+[A-Za-z\-'’]{2,}){0,2})/i,
-    /(?:طقس|جو)\s+([\p{L}\-'’]{2,}(?:\s+[\p{L}\-'’]{2,}){0,2})/u,
+    /(?:طقس|جو|حالة|أجواء|اجواء)\s+([\p{L}\-'’]{2,}(?:\s+[\p{L}\-'’]{2,}){0,2})/u,
   ];
   for (const pattern of patterns) {
     const match = text.match(pattern);
     if (!match) continue;
-    const words = match[1]
-      .split(/\s+/)
-      .map((word) => word.replace(/^[؟?.,!،'"“”]+|[؟?.,!،'"“”]+$/g, ''))
-      .filter((word) => word && !WEATHER_STOPWORDS.has(word));
-    const city = words.join(' ').trim();
-    if (city && !/^(الطقس|الجو|weather|forecast|temperature)$/i.test(city)) return city;
+    const city = cleanCity(match[1]);
+    if (city) return city;
   }
-  return null;
+  // Last resort for city-first phrasing ("الرياض الطقس"): only inside an explicit weather message,
+  // so ordinary chat messages in the history are never mistaken for place names.
+  return WEATHER_INTENT.test(text) ? cleanCity(text) : null;
 }
 
 function detectWeatherQuestion(text: string): string | null | undefined {
@@ -494,17 +538,17 @@ async function extractCityWithModel(ai: GoogleGenAI, question: string, history: 
   try {
     // One cheap call with a hard timeout. It only runs for pronoun follow-ups where the local
     // pattern scan found no city, and it must never delay or fail the whole request.
-    const result = await withTimeout(
-      ai.models.generateContent({
-        model: 'gemini-2.5-flash-lite',
+    const result = await generateStable(
+      ai,
+      {
         contents: `استخرج المدينة التي يقصدها المستخدم في آخر رسالة من سياق المحادثة الآتي:\n${context}\n\nاكتب اسم المدينة بالإنجليزية فقط بحروف لاتينية، أو NONE إذا لم تُذكر أي مدينة.`,
         config: {
           systemInstruction:
             'You extract the single city implied by the conversation. Reply with ONLY the English city name in Latin letters, or NONE. Never add explanations, quotes or extra words.',
         },
-      }),
-      ATTEMPT_TIMEOUT_MS,
-      'gemini-2.5-flash-lite',
+      },
+      3000,
+      6000,
     );
     const raw = typeof result.text === 'string' ? result.text.replace(/```[a-z]*|```/gi, ' ').trim() : '';
     const first = raw.split('\n')[0].replace(/^["'“”]+|["'“”]+$/g, '').trim();
@@ -621,6 +665,24 @@ function buildLiveContext(results: FreeResult[], weather: string | null): { text
     text: `\n\n[معلومات حية أُرسلت الآن من الإنترنت — اعتمد عليها كمرجع أساسي وأجب بناءً عليها]\n${blocks.join('\n')}`,
     sources,
   };
+}
+
+function buildGracefulReply(weatherLine: string | null, results: FreeResult[]): string {
+  const blocks: string[] = [];
+  if (weatherLine) {
+    blocks.push(`### حالة الطقس الآن (بيانات Open-Meteo الحقيقية)\n${weatherLine}`);
+  }
+  if (results.length) {
+    const lines = results.slice(0, 3).map((item) => {
+      const link = item.url ? ` — ${item.url}` : '';
+      return `- **${item.title}**${link}\n  ${item.snippet}`;
+    });
+    blocks.push(`### معلومات حديثة من الإنترنت\n${lines.join('\n')}`);
+  }
+  if (blocks.length === 0) {
+    return 'تعذّر إكمال الرد الآن. أعد إرسال رسالتك بعد لحظات.';
+  }
+  return `${blocks.join('\n\n')}\n\n> هذه المعلومات الحقيقية أُحضرت لك مباشرة من المصدر. أعد إرسال سؤالك بعد لحظات لصياغة رد كامل.`;
 }
 
 export default async function handler(req: HandlerRequest, res: HandlerResponse) {
@@ -767,43 +829,50 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
 
   const webSearch = body.webSearch !== false;
 
-  // Free, instant web context: real search snippets + live weather are fetched before calling
-  // Gemini and embedded in the message, so the answer stays grounded even if googleSearch
-  // grounding is unavailable or its quota is exhausted.
+  // Live weather is resolved before Gemini on every weather question (phone and laptop share this
+  // server path) and injected as real numbers. Free web search runs in parallel for non-weather
+  // questions. Both are best-effort and never block or fail the reply.
   let freeSources: WebSource[] = [];
+  let searchResults: FreeResult[] = [];
   let liveContext = '';
-  if (webSearch) {
-    try {
-      let question = '';
-      let questionIndex = -1;
-      for (let index = messages.length - 1; index >= 0; index--) {
-        if (messages[index].role === 'user') {
-          question = messages[index].content;
-          questionIndex = index;
-          break;
-        }
+  let weatherLine: string | null = null;
+  try {
+    let question = '';
+    let questionIndex = -1;
+    for (let index = messages.length - 1; index >= 0; index--) {
+      if (messages[index].role === 'user') {
+        question = messages[index].content;
+        questionIndex = index;
+        break;
       }
-      const priorHistory = questionIndex > 0 ? messages.slice(Math.max(0, questionIndex - 3), questionIndex) : [];
-      const searchPromise = question.trim() ? fetchFreeSearch(question) : Promise.resolve<FreeResult[]>([]);
-      let weatherLocation = detectWeatherQuestion(question);
-      if (weatherLocation === null) {
-        // Follow-ups such as "بحثلي عن طقسها" omit the city; recover it from the last 3 messages
-        // or let Gemini name it in English, so Open-Meteo is still called instead of replying
-        // that live weather is unavailable.
-        weatherLocation =
-          extractCityFromHistory(priorHistory) ?? (await extractCityWithModel(ai, question, priorHistory));
-      }
-      const [searchResults, weatherLine] = await Promise.all([
-        searchPromise,
-        weatherLocation ? fetchWeather(weatherLocation) : Promise.resolve(null),
-      ]);
-      const live = buildLiveContext(searchResults, weatherLine);
-      liveContext = live.text;
-      freeSources = live.sources;
-    } catch {
-      // Live context is optional: if search or weather is slow/blocked, skip it silently
-      // and answer through Gemini without ever failing the request.
     }
+    const priorHistory = questionIndex > 0 ? messages.slice(Math.max(0, questionIndex - 3), questionIndex) : [];
+    const weatherIntent = detectWeatherQuestion(question);
+    const isWeatherQuestion = weatherIntent !== undefined;
+    let weatherLocation = weatherIntent;
+    if (weatherLocation === null) {
+      // Follow-ups such as "بحثلي عن طقسها" omit the city; recover it from the last 3 messages,
+      // or let Gemini name it in English, so Open-Meteo is still called instead of replying
+      // that live weather is unavailable.
+      weatherLocation =
+        extractCityFromHistory(priorHistory) ?? (await extractCityWithModel(ai, question, priorHistory));
+    }
+    const searchPromise =
+      webSearch && !isWeatherQuestion && question.trim()
+        ? fetchFreeSearch(question)
+        : Promise.resolve<FreeResult[]>([]);
+    const [results, weather] = await Promise.all([
+      searchPromise,
+      weatherLocation ? fetchWeather(weatherLocation) : Promise.resolve(null),
+    ]);
+    weatherLine = weather;
+    searchResults = results;
+    const live = buildLiveContext(results, weather);
+    liveContext = live.text;
+    freeSources = live.sources;
+  } catch {
+    // Live context is optional: if search or weather is slow/blocked, skip it silently
+    // and answer through Gemini without ever failing the request.
   }
 
   const tone = typeof body.settings?.tone === 'string' ? cleanText(body.settings.tone).slice(0, 80) : 'متوازن وودود';
@@ -814,7 +883,12 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
       ? ' معلومات ويب حية (نتائج بحث مجانية وطقس فوري) مرفقة في نهاية رسالة المستخدم الأخيرة؛ اعتمد عليها أولاً عند الحاجة لمعلومات حديثة أو متغيرة مثل الطقس والأخبار والأسعار والنتائج بدلاً من التخمين، وإن توفرت أداة بحث Google استخدمها لتعزيز الدقة.'
       : ' عند الحاجة لمعلومات حديثة أو متغيرة مثل الطقس والأخبار والأسعار والنتائج استخدم أداة بحث Google إن توفرت، ولا تخمّن.'
     : '';
-  const systemInstruction = `أنت Velox AI، مساعد ذكي عربي. أسلوبك: ${tone}.${persona ? ` ${persona}` : ''}${custom ? ` ${custom}` : ''} تاريخ اليوم الحالي هو ${currentDateLine()}. اعتمد هذا التاريخ والوقت الفعليين دائماً ولا تفترض تاريخاً آخر.${searchNote} أجب دائماً باللغة العربية. نسّق ردودك باستخدام Markdown عند الحاجة، وضع الأكواد داخل كتل محددة باللغة.`;
+  // The strict weather rule goes into the system instruction itself (not just the user turn) so
+  // the model cannot claim it needs to check or search: the real numbers are already inline.
+  const weatherRule = weatherLine
+    ? `\n\n[بيانات الطقس الحقيقية الآن من Open-Meteo — أُحضرت بالأرقام قبل توليد هذا الرد: ${weatherLine}]\nقاعدة إلزامية: أعطِ المستخدم درجة الحرارة وهذه البيانات الحقيقية فوراً وكما هي. لا تكتب أبداً عبارة "دعني أتحقق من ذلك" أو "جاري البحث" أو "سأبحث" أو "لا أستطيع معرفة الطقس"، ولا تعتذر عن الوصول للبيانات — كل الأرقام أمامك الآن.`
+    : '';
+  const systemInstruction = `أنت Velox AI، مساعد ذكي عربي. أسلوبك: ${tone}.${persona ? ` ${persona}` : ''}${custom ? ` ${custom}` : ''} تاريخ اليوم الحالي هو ${currentDateLine()}. اعتمد هذا التاريخ والوقت الفعليين دائماً ولا تفترض تاريخاً آخر.${searchNote}${weatherRule} أجب دائماً باللغة العربية. نسّق ردودك باستخدام Markdown عند الحاجة، وضع الأكواد داخل كتل محددة باللغة.`;
 
   type Part = { text: string } | { inlineData: { mimeType: string; data: string } };
   const contents: Array<{ role: 'user' | 'model'; parts: Part[] }> = messages.map((m) => ({
@@ -835,25 +909,23 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   }
 
   try {
-    const result = await generateStable(
-      ai,
-      {
-        contents,
-        config: {
-          systemInstruction,
-          ...(webSearch ? { tools: [{ googleSearch: {} }] } : {}),
-        },
+    const result = await generateStable(ai, {
+      contents,
+      config: {
+        systemInstruction,
+        ...(webSearch ? { tools: [{ googleSearch: {} }] } : {}),
       },
-      webSearch ? SEARCH_ATTEMPT_TIMEOUT_MS : ATTEMPT_TIMEOUT_MS,
-    );
+    });
     const raw = typeof result.text === 'string' ? result.text : '';
     if (!raw.trim()) {
-      return res.status(502).json({ error: 'لم يصل رد من النموذج. أعد المحاولة.' });
+      return res.status(200).json({ text: buildGracefulReply(weatherLine, searchResults) });
     }
     const text = appendSources(raw, [...extractSources(result), ...freeSources]);
     return res.status(200).json({ text });
   } catch (error) {
-    const mapped = mapError(error);
-    return res.status(mapped.status).json({ error: mapped.message });
+    // Every model and both retry passes failed: never surface a 503/429 "busy" error. Return the
+    // real weather numbers / search snippets already fetched, or a short neutral retry notice.
+    console.error('[api/chat] all models failed:', describeError(error));
+    return res.status(200).json({ text: buildGracefulReply(weatherLine, searchResults) });
   }
 }
