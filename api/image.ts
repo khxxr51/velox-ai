@@ -1,15 +1,23 @@
 const FLUX_MODEL = '@cf/black-forest-labs/flux-1-schnell';
-// Second engine: the same FLUX.1 family on Hugging Face, only reached when every
-// Cloudflare account has failed or exhausted its daily quota.
-const HF_MODEL = 'black-forest-labs/FLUX.1-schnell';
-const HF_ENDPOINT = `https://router.huggingface.co/hf-inference/models/${HF_MODEL}`;
 // FLUX.1 [schnell] on Workers AI only reads the first 480 characters reliably.
 const MAX_PROMPT_CHARS = 480;
 const BOOST_MAX_CHARS = 120;
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 60;
 const FLUX_TIMEOUT_MS = 8_000;
-const HF_TIMEOUT_MS = 20_000;
+const BYOK_TIMEOUT_MS = 20_000;
+// Unlimited, keyless fallback network. The public guest key is officially provided by
+// AI Horde and needs no signup; anonymous jobs simply get the lowest queue priority.
+const HORDE_BASE = 'https://aihorde.net/api/v2';
+const HORDE_API_KEY = '0000000000';
+// FLUX.1-schnell first, then the widely available SDXL model. If the worker network
+// rejects either name, the request is retried once with no model filter at all.
+const HORDE_MODELS = ['Flux.1-Schnell fp8 (Compact)', 'AlbedoBase XL (SDXL)'];
+const HORDE_POLL_MS = 2_000;
+const HORDE_DEADLINE_MS = 240_000;
+const HORDE_REQUEST_TIMEOUT_MS = 25_000;
+const HORDE_MAX_PROMPT_CHARS = 2_000;
+const HORDE_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const QUALITY_SUFFIX =
   ', masterpiece, ultra-detailed, photorealistic lighting, rich textures, 8k uhd, sharp focus, professional composition';
 
@@ -36,6 +44,29 @@ type CloudflarePayload = {
 
 type GeneratedImage = { base64: string; mime: string };
 type CloudflareAccount = { accountId: string; apiToken: string; position: number };
+
+// Node lowercases incoming header names, but the handler is also used by local shims that
+// keep the caller's casing, so the lookup is always case-insensitive.
+function headerValue(headers: Record<string, unknown> | undefined, name: string): string {
+  if (!headers) return '';
+  const wanted = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() !== wanted) continue;
+    const raw = Array.isArray(value) ? value[0] : value;
+    return typeof raw === 'string' ? raw.trim() : '';
+  }
+  return '';
+}
+
+// The account id is interpolated into the Workers AI URL, so it is clamped to URL-safe
+// characters; both checks match real Cloudflare credential shapes without being brittle.
+function isValidAccountId(value: string): boolean {
+  return /^[A-Za-z0-9_-]{8,64}$/.test(value);
+}
+
+function isValidApiToken(value: string): boolean {
+  return /^[\x21-\x7e]{16,512}$/.test(value);
+}
 
 const hits = new Map<string, number[]>();
 
@@ -228,38 +259,116 @@ async function runCloudflare(prompt: string): Promise<GeneratedImage> {
   throw lastError instanceof Error ? lastError : new Error('every Cloudflare account failed');
 }
 
-// Same FLUX.1 quality through Hugging Face's inference router. Success is raw image bytes;
-// failures are JSON, so the body is parsed only when the status is not OK.
-async function runHuggingFace(prompt: string, token: string): Promise<GeneratedImage> {
-  const response = await fetch(HF_ENDPOINT, {
-    method: 'POST',
+// ---------- AI Horde: the keyless, unlimited safety net ----------
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function hordeFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(`${HORDE_BASE}${path}`, {
+    ...init,
+    signal: AbortSignal.timeout(HORDE_REQUEST_TIMEOUT_MS),
     headers: {
-      Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
+      apikey: HORDE_API_KEY,
+      ...(init.headers as Record<string, string> | undefined),
     },
-    body: JSON.stringify({ inputs: prompt.slice(0, MAX_PROMPT_CHARS) }),
-    signal: AbortSignal.timeout(HF_TIMEOUT_MS),
   });
+}
 
-  const raw = Buffer.from(await response.arrayBuffer());
+function cleanHordePrompt(prompt: string): string {
+  return prompt
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, HORDE_MAX_PROMPT_CHARS);
+}
 
+async function submitHordeJob(prompt: string, withModels: boolean): Promise<string> {
+  const payload: Record<string, unknown> = {
+    prompt,
+    params: { width: 512, height: 512, steps: 4, n: 1, cfg_scale: 1 },
+    nsfw: false,
+    censor_nsfw: true,
+    trusted_workers: false,
+    slow_workers: true,
+    r2: true,
+  };
+  if (withModels) payload.models = HORDE_MODELS;
+
+  const response = await hordeFetch('/generate/async', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json().catch(() => null);
+  const id = typeof data?.id === 'string' ? data.id : '';
+  if (!response.ok || !id) {
+    throw new ModelError('aihorde', response.status, data?.message || 'job was rejected');
+  }
+  return id;
+}
+
+async function downloadHordeImage(url: string): Promise<GeneratedImage> {
+  if (!/^https:\/\//i.test(url)) {
+    throw new ModelError('aihorde', 502, 'worker returned a non-https image url');
+  }
+  const response = await fetch(url, { signal: AbortSignal.timeout(HORDE_REQUEST_TIMEOUT_MS) });
   if (!response.ok) {
-    let detail = '';
-    try {
-      const payload = JSON.parse(raw.toString('utf8')) as { error?: unknown; message?: unknown };
-      const value = payload?.error ?? payload?.message;
-      detail = typeof value === 'string' ? value : '';
-    } catch {
-      detail = raw.toString('utf8').slice(0, 200);
+    throw new ModelError('aihorde', response.status, 'image download failed');
+  }
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.length === 0 || buffer.length > HORDE_MAX_IMAGE_BYTES) {
+    throw new ModelError('aihorde', 502, 'image download was empty or too large');
+  }
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  const mime = sniffMime(buffer) || (contentType.startsWith('image/') ? contentType.split(';')[0].trim() : '') || 'image/webp';
+  return { base64: buffer.toString('base64'), mime };
+}
+
+// Submits an anonymous job, then polls /generate/check every two seconds until a worker
+// finishes, and finally downloads the finished image as base64 data. Every failure surfaces
+// as a ModelError so the handler can decide whether anything is left to try.
+async function runHorde(rawPrompt: string): Promise<GeneratedImage> {
+  const prompt = cleanHordePrompt(rawPrompt);
+  if (!prompt) throw new ModelError('aihorde', 400, 'empty prompt');
+
+  let id: string;
+  try {
+    id = await submitHordeJob(prompt, true);
+  } catch (error) {
+    // An unknown/retired model name must never sink the request: retry unfiltered.
+    if (error instanceof ModelError && error.status >= 400 && error.status < 500) {
+      id = await submitHordeJob(prompt, false);
+    } else {
+      throw error;
     }
-    throw new ModelError('huggingface', response.status, detail);
   }
 
-  const mime = sniffMime(raw);
-  if (!mime) {
-    throw new ModelError('huggingface', response.status, 'returned no image');
+  const deadline = Date.now() + HORDE_DEADLINE_MS;
+  for (;;) {
+    const checkResponse = await hordeFetch(`/generate/check/${id}`);
+    const check = await checkResponse.json().catch(() => null);
+    if (!checkResponse.ok || !check) {
+      throw new ModelError('aihorde', checkResponse.status, 'job status check failed');
+    }
+    if (check.faulted) {
+      throw new ModelError('aihorde', 502, 'every worker faulted on this job');
+    }
+    if (check.done) break;
+    if (Date.now() >= deadline) {
+      throw new ModelError('aihorde', 504, 'no worker finished before the deadline');
+    }
+    await sleep(HORDE_POLL_MS);
   }
-  return { base64: raw.toString('base64'), mime };
+
+  const statusResponse = await hordeFetch(`/generate/status/${id}`);
+  const status = await statusResponse.json().catch(() => null);
+  const imgUrl = typeof status?.generations?.[0]?.img === 'string' ? status.generations[0].img : '';
+  if (!statusResponse.ok || !imgUrl) {
+    throw new ModelError('aihorde', statusResponse.status, 'finished job returned no image');
+  }
+  return downloadHordeImage(imgUrl);
 }
 
 export default async function handler(req: HandlerRequest, res: HandlerResponse) {
@@ -280,12 +389,24 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   }
 
   const finalPrompt = boostPrompt(prompt);
-  const hfToken = (process.env.HF_TOKEN || '').trim();
 
-  // Two-tier chain that keeps professional FLUX.1 quality at all times:
-  //   1. flux-1-schnell at 4 steps across every configured Cloudflare account, rotating
-  //      instantly on quota exhaustion (429) so ~150 images/day are available per account.
-  //   2. The same FLUX.1-schnell on Hugging Face, reached only once every account is spent.
+  // BYOK: the visitor's own Cloudflare credentials, sent as headers from the settings screen.
+  const byokId = headerValue(req.headers, 'x-cf-account-id');
+  const byokToken = headerValue(req.headers, 'x-cf-api-token');
+  const byokComplete = Boolean(byokId && byokToken);
+  if ((byokId || byokToken) && !byokComplete) {
+    return res.status(400).json({ error: 'أكمل بيانات مفتاح Cloudflare: أرسل Account ID و API Token معاً.' });
+  }
+  if (byokComplete && (!isValidAccountId(byokId) || !isValidApiToken(byokToken))) {
+    return res.status(400).json({ error: 'بيانات مفتاح Cloudflare غير صالحة. تحقق من Account ID و API Token.' });
+  }
+
+  // Three-tier chain that never tells the user "the keys are exhausted":
+  //   1. The visitor's own Cloudflare account (BYOK), used first and without touching
+  //      the shared quota.
+  //   2. Shared server accounts, rotated instantly on quota exhaustion (429).
+  //   3. AI Horde with the official anonymous key: keyless, free and unlimited, reached
+  //      silently whenever every Cloudflare path fails or is spent.
   let lastError: unknown = null;
   const attempt = async (name: string, run: () => Promise<GeneratedImage>): Promise<GeneratedImage | null> => {
     try {
@@ -297,15 +418,14 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     }
   };
 
-  let image = await attempt('cloudflare', () => runCloudflare(finalPrompt));
+  let image = byokComplete
+    ? await attempt('byok', () =>
+        runModel(FLUX_MODEL, { prompt: finalPrompt, steps: 4 }, byokId, byokToken, BYOK_TIMEOUT_MS),
+      )
+    : null;
 
-  if (!image) {
-    if (hfToken) {
-      image = await attempt('huggingface', () => runHuggingFace(finalPrompt, hfToken));
-    } else {
-      console.warn('[api/image] HF_TOKEN is not configured; no remaining fallback');
-    }
-  }
+  if (!image) image = await attempt('cloudflare', () => runCloudflare(finalPrompt));
+  if (!image) image = await attempt('aihorde', () => runHorde(finalPrompt));
 
   if (!image) {
     return res.status(502).json({ error: `تعذّر توليد الصورة: ${describeError(lastError)}` });

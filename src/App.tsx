@@ -119,6 +119,10 @@ const PERSONAS: Persona[] = [
 ];
 const PERSONA_KEY = 'velox_ai_persona_v1';
 const WEB_SEARCH_KEY = 'velox_ai_web_search_v1';
+// Optional BYOK credentials: the visitor's own Cloudflare Workers AI account, used for
+// unlimited daily generations without sharing the server-side quota.
+const CF_ACCOUNT_KEY = 'velox_cf_account_id_v1';
+const CF_TOKEN_KEY = 'velox_cf_api_token_v1';
 // Queries that almost always need live data, so the UI can show the web-search indicator.
 const LIVE_INFO_QUERY = /(طقس|أخبار|عاجل|أسعار|سعر|صرف|عملة|دولار|يورو|ريال|بتكوين|بيتكوين|ذهب|أسهم|بورصة|مباراة|نتيجة|الدوري|weather|forecast|news|price|prices|stock|earnings|exchange rate|score|match|latest|current|today|tonight|who is|release date)/i;
 const isLiveInfoQuery = (text: string): boolean => LIVE_INFO_QUERY.test(text);
@@ -506,6 +510,8 @@ export default function App() {
   const [imageMode, setImageMode] = useState(false);
   const [imageStyle, setImageStyle] = useState<string | null>(null);
   const [webSearch, setWebSearch] = useState<boolean>(() => localStorage.getItem(WEB_SEARCH_KEY) !== '0');
+  const [cfAccountId, setCfAccountId] = useState<string>(() => localStorage.getItem(CF_ACCOUNT_KEY) || '');
+  const [cfApiToken, setCfApiToken] = useState<string>(() => localStorage.getItem(CF_TOKEN_KEY) || '');
   const [enhancing, setEnhancing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -546,6 +552,8 @@ export default function App() {
   }, []);
   useEffect(() => { try { localStorage.setItem(PERSONA_KEY, personaId); } catch {} }, [personaId]);
   useEffect(() => { try { localStorage.setItem(WEB_SEARCH_KEY, webSearch ? '1' : '0'); } catch {} }, [webSearch]);
+  useEffect(() => { try { localStorage.setItem(CF_ACCOUNT_KEY, cfAccountId.trim()); } catch {} }, [cfAccountId]);
+  useEffect(() => { try { localStorage.setItem(CF_TOKEN_KEY, cfApiToken.trim()); } catch {} }, [cfApiToken]);
   useEffect(() => {
     const onPrompt = (e: Event) => {
       e.preventDefault();
@@ -891,9 +899,17 @@ export default function App() {
     let prompt = base;
     if (hasArabic(base)) prompt = await translatePrompt(base);
 
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const byokId = cfAccountId.trim();
+    const byokToken = cfApiToken.trim();
+    if (byokId && byokToken) {
+      headers['x-cf-account-id'] = byokId;
+      headers['x-cf-api-token'] = byokToken;
+    }
+
     const res = await fetch('/api/image', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ prompt }),
     });
     const data = await res.json().catch(() => null);
@@ -1898,7 +1914,7 @@ export default function App() {
 
       {settingsOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md space-y-3 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-5 text-sm text-[var(--text-main)]">
+          <div className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-5 text-sm text-[var(--text-main)]">
             <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2">
               <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--text-strong)]">
                 <Settings className="h-4 w-4" /> الإعدادات والأمان
@@ -1941,6 +1957,40 @@ export default function App() {
                 onChange={(e) => updateCurrentUser((u) => ({ ...u, settings: { ...u.settings, customInstructions: e.target.value } }))}
                 className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
               />
+            </div>
+            <div className="space-y-2 rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-3">
+              <p className="text-xs font-bold text-emerald-600 dark:text-emerald-300">🔑 مفتاح الصور الخاص (اختياري - غير محدود)</p>
+              <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                التوليد يعمل مجاناً بدون أي إعداد. أضف مفتاح Cloudflare الخاص بك لتوليد مئات الصور يومياً دون انتظار أو استهلاك رصيد الخادم.
+              </p>
+              <input
+                dir="ltr"
+                type="text"
+                value={cfAccountId}
+                onChange={(e) => setCfAccountId(e.target.value)}
+                placeholder="Cloudflare Account ID (اختياري)"
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
+              />
+              <input
+                dir="ltr"
+                type="password"
+                value={cfApiToken}
+                onChange={(e) => setCfApiToken(e.target.value)}
+                placeholder="Cloudflare API Token (اختياري)"
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
+              />
+              <a
+                href="https://developers.cloudflare.com/workers-ai/get-started/rest-api/"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-block text-[11px] font-medium text-emerald-600 hover:underline dark:text-emerald-300"
+              >
+                كيف أحصل على مفتاح مجاني من Cloudflare؟ (شرح مختصر)
+              </a>
             </div>
             <div>
               <label className="mb-1 block text-xs text-[var(--text-muted)]">رمز قفل PIN (مشفّر SHA-256):</label>
