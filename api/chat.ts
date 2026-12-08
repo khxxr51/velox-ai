@@ -188,6 +188,45 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     }
   }
 
+  if (body.mode === 'enhance') {
+    const source = typeof body.text === 'string' ? cleanText(body.text).slice(0, 4000) : '';
+    if (!source) {
+      return res.status(400).json({ error: 'يرجى إرسال النص المطلوب تحسينه.' });
+    }
+    const enhanceKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
+    if (!enhanceKey) {
+      return res.status(500).json({ error: 'مفتاح Gemini API غير مهيأ على الخادم.' });
+    }
+    try {
+      const ai = new GoogleGenAI({ apiKey: enhanceKey });
+      const result = await generateStable(ai, {
+        model: MODEL,
+        contents: `Rewrite the following idea as ONE professional English image-generation prompt. Enrich it with vivid visual details: subject, environment, composition, camera and lens, color palette, mood, and cinematic lighting. End the prompt with the quality tags: 8k, sharp focus, masterpiece. Output ONLY the English prompt with no quotes, no Arabic, no explanations.\n\nIdea: ${source}`,
+        config: {
+          systemInstruction:
+            'You are an expert prompt engineer. Convert the user idea into a single rich, detailed English image-generation prompt with cinematic lighting and quality tags "8k, sharp focus, masterpiece". Output ONLY the English prompt. Never output Arabic, explanations, quotes or code fences.',
+        },
+      });
+      const raw = typeof result.text === 'string' ? result.text : '';
+      let text = raw
+        .replace(/```[a-z]*|```/gi, ' ')
+        .replace(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/g, ' ')
+        .replace(/^["'“”‘’]+|["'“”‘’]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .replace(/[\s,]+$/, '')
+        .trim();
+      if (!text) {
+        return res.status(502).json({ error: 'تعذّر تحسين البرومبت. أعد صياغة الوصف.' });
+      }
+      const hasQualityTags = /8k/i.test(text) && /sharp focus/i.test(text) && /masterpiece/i.test(text);
+      if (!hasQualityTags) text = `${text}, 8k, sharp focus, masterpiece`;
+      return res.status(200).json({ text });
+    } catch (error) {
+      const mapped = mapError(error);
+      return res.status(mapped.status).json({ error: mapped.message });
+    }
+  }
+
   if (body.mode === 'intent') {
     const source = typeof body.text === 'string' ? cleanText(body.text).slice(0, 2000) : '';
     if (!source) {

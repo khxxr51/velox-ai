@@ -30,6 +30,14 @@ const EN_IMAGE_STRONG = [
 ];
 const EN_IMAGE_WEAK = ['generate'];
 
+interface ImageStyle { id: string; label: string; prompt: string; }
+const IMAGE_STYLES: ImageStyle[] = [
+  { id: 'graphic-novel', label: 'رواية مصورة درامية', prompt: 'dramatic graphic novel illustration, bold inked linework, moody high-contrast shading, cinematic framing' },
+  { id: 'realistic', label: 'واقعي 8K', prompt: 'photorealistic 8k photography, natural lighting, ultra-detailed textures, sharp focus, shallow depth of field' },
+  { id: 'anime', label: 'أنمي سينمائي', prompt: 'cinematic anime art, lush detailed background, dramatic lighting, vibrant colors, dynamic composition' },
+  { id: 'logo', label: 'تصميم شعار', prompt: 'minimalist logo design, clean vector style, centered emblem, balanced negative space, professional branding' },
+];
+
 function arabicKeywordRegex(words: string[]): RegExp {
   return new RegExp(
     `(?:^|[\\s،,.;:!؟?"'()\\[\\]{}\\-])(?:ال|وال|بال|كال|فال|لل|و|ب|ل|ف|ك)?(?:${words.join('|')})(?=$|[\\s،,.;:!؟?"'()\\[\\]{}\\-])`
@@ -196,6 +204,8 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [statusText, setStatusText] = useState('');
   const [imageMode, setImageMode] = useState(false);
+  const [imageStyle, setImageStyle] = useState<string | null>(null);
+  const [enhancing, setEnhancing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -440,9 +450,28 @@ export default function App() {
     }
   };
 
+  const enhanceInputPrompt = async () => {
+    const text = input.trim();
+    if (!text || enhancing) return;
+    setEnhancing(true);
+    try {
+      const data = await postChat({ mode: 'enhance', text });
+      const enhanced = typeof data?.text === 'string' ? data.text.trim() : '';
+      if (!enhanced) throw new Error('لم يتم استلام برومبت محسّن.');
+      setInput(enhanced);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'تعذّر تحسين البرومبت.');
+    } finally {
+      setEnhancing(false);
+    }
+  };
+
   const generateImageMessage = async (userText: string): Promise<Message> => {
-    let prompt = userText;
-    if (hasArabic(userText)) prompt = await translatePrompt(userText);
+    const style = imageMode ? IMAGE_STYLES.find((s) => s.id === imageStyle) : undefined;
+    const base = style ? `${userText} — style: ${style.prompt}` : userText;
+    let prompt = base;
+    if (hasArabic(base)) prompt = await translatePrompt(base);
 
     const res = await fetch('/api/image', {
       method: 'POST',
@@ -1007,6 +1036,24 @@ export default function App() {
 
         <footer className="shrink-0 px-3 pb-3 md:px-4 md:pb-4">
           <div className="mx-auto max-w-3xl">
+            {imageMode && (
+              <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-2xl border border-white/10 bg-[#2a2a2a] px-2.5 py-1.5 shadow-lg shadow-black/10">
+                <span className="px-1 text-[11px] text-gray-400">🎨 نمط الصورة</span>
+                {IMAGE_STYLES.map((style) => (
+                  <button
+                    key={style.id}
+                    onClick={() => setImageStyle((cur) => (cur === style.id ? null : style.id))}
+                    className={`rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+                      imageStyle === style.id
+                        ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-300'
+                        : 'border-white/10 text-gray-400 hover:bg-white/5 hover:text-gray-200'
+                    }`}
+                  >
+                    {style.label}
+                  </button>
+                ))}
+              </div>
+            )}
             {attachment && (
               <div className="mb-2 flex items-center gap-2">
                 {attachment.isPdf ? (
@@ -1037,6 +1084,16 @@ export default function App() {
                   }`}
                 >
                   🎨
+                </button>
+                <button
+                  onClick={enhanceInputPrompt}
+                  disabled={enhancing || !input.trim()}
+                  title={enhancing ? 'جارٍ تحسين البرومبت...' : 'تحسين البرومبت بالذكاء الاصطناعي'}
+                  className={`mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-base transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                    enhancing ? 'animate-pulse text-amber-300' : 'text-gray-400 hover:bg-white/5 hover:text-white'
+                  }`}
+                >
+                  ✨
                 </button>
                 <textarea
                   ref={textareaRef}
