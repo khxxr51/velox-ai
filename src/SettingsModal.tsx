@@ -15,7 +15,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [customInstructions, setCustomInstructions] = useState(account.settings.customInstructions);
   const [assistantTone, setAssistantTone] = useState(account.settings.assistantTone);
-  const [theme, setTheme] = useState<'dark' | 'light'>(account.settings.theme);
+  const [theme, setTheme] = useState<'dark' | 'midnight' | 'light'>(account.settings.theme);
   const [pinCode, setPinCode] = useState(account.settings.pinCode);
 
   if (!isOpen) return null;
@@ -77,9 +77,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             <div>
               <label className="block text-xs text-gray-400 mb-1">مظهر التطبيق</label>
-              <select value={theme} onChange={(e) => setTheme(e.target.value as 'dark' | 'light')} className="w-full p-2 rounded-xl bg-[#131314] border border-gray-700 text-xs">
-                <option value="dark">الوضع الداكن (Dark)</option>
-                <option value="light">الوضع الفاتح (Light)</option>
+              <select value={theme} onChange={(e) => setTheme(e.target.value as 'dark' | 'midnight' | 'light')} className="w-full p-2 rounded-xl bg-[#131314] border border-gray-700 text-xs">
+                <option value="dark">الوضع الداكن الكلاسيكي (ChatGPT Dark)</option>
+                <option value="midnight">الأزرق الليلي العميق (Midnight Blue)</option>
+                <option value="light">الوضع النهاري الفاتح (Clean Light)</option>
               </select>
             </div>
           </div>

@@ -2,26 +2,120 @@
 @source "../index.html";
 @source "./";
 
+/* Class-based dark variant so `dark:` utilities follow the selected theme. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   --font-sans: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
   --font-display: "Readex Pro", "IBM Plex Sans Arabic", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
+/* ---------- Themes ---------- */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-main: #212121;
+  --bg-panel: #171717;
+  --bg-elev: #2f2f2f;
+  --bg-elev-2: #2a2a2a;
+  --bg-hover: #3a3a3a;
+  --text-main: #ececec;
+  --text-strong: #ffffff;
+  --text-soft: #d1d5db;
+  --text-muted: #9ca3af;
+  --text-dim: #6b7280;
+  --border-color: rgba(255, 255, 255, 0.1);
+  --border-subtle: rgba(255, 255, 255, 0.05);
+  --hover-tint: rgba(255, 255, 255, 0.06);
+  --focus-ring: rgba(255, 255, 255, 0.15);
+  --chip-bg: rgba(0, 0, 0, 0.25);
+  --inverse-bg: #ffffff;
+  --inverse-text: #0b0b0b;
+  --md-text: #e2e8f0;
+  --md-text-muted: #cbd5e1;
+  --md-text-dim: #94a3b8;
+  --md-strong: #ffffff;
+  --md-accent: #7dd3fc;
+  --md-border: rgba(255, 255, 255, 0.08);
+  --md-surface: rgba(255, 255, 255, 0.02);
+  --md-surface-2: rgba(255, 255, 255, 0.04);
+  --md-code-bg: rgba(255, 255, 255, 0.08);
+}
+
+:root[data-theme="midnight"] {
+  color-scheme: dark;
+  --bg-main: #0b1220;
+  --bg-panel: #0e1626;
+  --bg-elev: #1e293b;
+  --bg-elev-2: #1a2436;
+  --bg-hover: #273449;
+  --text-main: #e2e8f0;
+  --text-strong: #ffffff;
+  --text-soft: #cbd5e1;
+  --text-muted: #94a3b8;
+  --text-dim: #64748b;
+  --border-color: rgba(148, 163, 184, 0.18);
+  --border-subtle: rgba(148, 163, 184, 0.1);
+  --hover-tint: rgba(148, 163, 184, 0.1);
+  --focus-ring: rgba(148, 163, 184, 0.3);
+  --chip-bg: rgba(2, 6, 23, 0.35);
+  --inverse-bg: #ffffff;
+  --inverse-text: #0b1220;
+  --md-text: #dbe4f0;
+  --md-text-muted: #c3d0e2;
+  --md-text-dim: #8fa1b8;
+  --md-strong: #ffffff;
+  --md-accent: #93c5fd;
+  --md-border: rgba(148, 163, 184, 0.16);
+  --md-surface: rgba(148, 163, 184, 0.05);
+  --md-surface-2: rgba(148, 163, 184, 0.08);
+  --md-code-bg: rgba(148, 163, 184, 0.12);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-main: #f5f6f8;
+  --bg-panel: #ffffff;
+  --bg-elev: #eceff3;
+  --bg-elev-2: #f0f2f5;
+  --bg-hover: #e2e6eb;
+  --text-main: #1f2937;
+  --text-strong: #0b1220;
+  --text-soft: #374151;
+  --text-muted: #5b6472;
+  --text-dim: #7a8494;
+  --border-color: rgba(15, 23, 42, 0.12);
+  --border-subtle: rgba(15, 23, 42, 0.06);
+  --hover-tint: rgba(15, 23, 42, 0.05);
+  --focus-ring: rgba(15, 23, 42, 0.2);
+  --chip-bg: rgba(15, 23, 42, 0.06);
+  --inverse-bg: #111827;
+  --inverse-text: #ffffff;
+  --md-text: #1f2937;
+  --md-text-muted: #374151;
+  --md-text-dim: #6b7280;
+  --md-strong: #0b1220;
+  --md-accent: #0369a1;
+  --md-border: rgba(15, 23, 42, 0.1);
+  --md-surface: rgba(15, 23, 42, 0.025);
+  --md-surface-2: rgba(15, 23, 42, 0.05);
+  --md-code-bg: rgba(15, 23, 42, 0.07);
+}
+
 @layer base {
   html {
     font-family: var(--font-sans);
-    color-scheme: dark;
   }
 
   body {
-    background-color: #212121;
-    color: #ececec;
+    background-color: var(--bg-main);
+    color: var(--text-main);
     letter-spacing: 0.005em;
   }
 }
 
-/* Custom sleek dark scrollbar */
+/* Custom sleek scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;

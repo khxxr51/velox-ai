@@ -16,7 +16,7 @@ export interface ChatSession {
 export interface UserSettings {
   customInstructions: string;
   assistantTone: string;
-  theme: 'dark' | 'light';
+  theme: 'dark' | 'midnight' | 'light';
   pinCode: string;
 }
 

@@ -14,6 +14,9 @@ const FREE_WEATHER_TIMEOUT_MS = 3000;
 const FREE_WEATHER_BUDGET_MS = 6500;
 const GOOGLE_SEARCH_TIMEOUT_MS = 8000;
 const MAX_FREE_RESULTS = 5;
+const ARTICLE_TIMEOUT_MS = 4000;
+const ARTICLE_MAX_CHARS = 6000;
+const ARTICLE_MAX_BYTES = 800_000;
 
 type GenerateParams = Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>;
 
@@ -348,6 +351,77 @@ function decodeEntities(input: string): string {
 
 function stripHtml(html: string): string {
   return decodeEntities(html.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+}
+
+const URL_IN_TEXT = /https?:\/\/[^\s<>"'“”«»]+/i;
+
+function extractFirstUrl(text: string): string | null {
+  const match = text.match(URL_IN_TEXT);
+  if (!match) return null;
+  const trimmed = match[0].replace(/[.,!?;:،؛؟)\]}]+$/g, '');
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function isPrivateHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (/^(0\.|10\.|127\.|169\.254\.|192\.168\.)/.test(host)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
+  return host === '::1' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd');
+}
+
+interface ArticleContent {
+  url: string;
+  title: string;
+  text: string;
+}
+
+async function fetchArticle(url: string): Promise<ArticleContent | null> {
+  // Direct URL reader: fetches the page the user pasted, strips scripts/styles/tags and keeps
+  // the first 6000 readable characters so Gemini can summarize or answer questions about it.
+  // Private/local hosts are refused and the whole read is capped at 4 seconds.
+  try {
+    const parsed = new URL(url);
+    if (isPrivateHost(parsed.hostname)) return null;
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(ARTICLE_TIMEOUT_MS),
+      redirect: 'follow',
+      headers: {
+        'User-Agent': BROWSER_UA,
+        Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'ar,en;q=0.8',
+      },
+    });
+    if (!response.ok) return null;
+    const type = (response.headers.get('content-type') || '').toLowerCase();
+    if (type && !/text\/|application\/(xhtml\+xml|xml|json)/.test(type)) return null;
+    const raw = (await response.text()).slice(0, ARTICLE_MAX_BYTES);
+    const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const title = titleMatch ? stripHtml(titleMatch[1]).slice(0, 140) : '';
+    const cleaned = decodeEntities(
+      raw
+        .replace(/<!--[\s\S]*?-->/g, ' ')
+        .replace(/<\s*(script|style|noscript|iframe|svg|canvas|template)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, ' ')
+        .replace(/<(?:br|\/p|\/div|\/h[1-6]|\/li|\/tr)[^>]*>/gi, '\n')
+        .replace(/<[^>]*>/g, ' '),
+    )
+      .replace(/[ \t\f\v]+/g, ' ')
+      .replace(/\n\s*\n+/g, '\n')
+      .trim();
+    if (cleaned.length < 80) return null;
+    return {
+      url,
+      title: title || parsed.hostname,
+      text: cleaned.slice(0, ARTICLE_MAX_CHARS),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function collectAnchors(html: string, className: string): Array<{ href: string; text: string }> {
@@ -720,10 +794,20 @@ async function fetchWeather(city: string | null): Promise<string | null> {
   }
 }
 
-function buildLiveContext(results: FreeResult[], weather: string | null): { text: string; sources: WebSource[] } {
+function buildLiveContext(
+  results: FreeResult[],
+  weather: string | null,
+  article?: ArticleContent | null,
+): { text: string; sources: WebSource[] } {
   const blocks: string[] = [];
   const sources: WebSource[] = [];
   if (weather) blocks.push(`- الطقس الآن (Open-Meteo): ${weather}`);
+  if (article) {
+    blocks.push(
+      `محتوى الصفحة التي أرسل المستخدم رابطها — ${article.url}\nالعنوان: ${article.title}\nنص الصفحة المستخرج (أول ${article.text.length} حرف):\n${article.text}\n[نهاية محتوى الرابط]`,
+    );
+    sources.push({ title: article.title, uri: article.url });
+  }
   if (results.length) {
     blocks.push('نتائج بحث ويب حية من الإنترنت (مقتطفات مجانية):');
     results.forEach((item, index) => {
@@ -910,6 +994,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   let searchResults: FreeResult[] = [];
   let liveContext = '';
   let weatherLine: string | null = null;
+  let article: ArticleContent | null = null;
   try {
     let questionIndex = -1;
     for (let index = messages.length - 1; index >= 0; index--) {
@@ -934,13 +1019,19 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
       webSearch && !isWeatherQuestion && question.trim()
         ? fetchFreeSearch(question)
         : Promise.resolve<FreeResult[]>([]);
-    const [results, weather] = await Promise.all([
+    // A link pasted by the user is always read directly (4s cap), even with web search off, so
+    // Gemini receives the real page text and can summarize it or answer questions about it.
+    const articleUrl = extractFirstUrl(question);
+    const articlePromise = articleUrl ? fetchArticle(articleUrl) : Promise.resolve(null);
+    const [results, weather, fetchedArticle] = await Promise.all([
       searchPromise,
       weatherLocation ? fetchWeather(weatherLocation) : Promise.resolve(null),
+      articlePromise,
     ]);
+    article = fetchedArticle;
     weatherLine = weather;
     searchResults = results;
-    const live = buildLiveContext(results, weather);
+    const live = buildLiveContext(results, weather, article);
     liveContext = live.text;
     freeSources = live.sources;
   } catch {
@@ -1013,7 +1104,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
           const deep = await fetchDeepWiki(question);
           if (deep.length) {
             searchResults = mergeResults(deep, searchResults);
-            const live = buildLiveContext(searchResults, weatherLine);
+            const live = buildLiveContext(searchResults, weatherLine, article);
             liveContext = live.text;
             freeSources = live.sources;
           }
