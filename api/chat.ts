@@ -382,6 +382,18 @@ async function searchDuckDuckGoInstant(query: string): Promise<FreeResult[]> {
   }
 }
 
+async function fetchWikiSummary(lang: string, title: string): Promise<string | null> {
+  const json = await fetchJson<{ query?: { pages?: Record<string, { extract?: string }> } }>(
+    `https://${lang}.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&exchars=600&redirects=1&format=json&utf8=1&titles=${encodeURIComponent(title)}`,
+    FREE_SEARCH_TIMEOUT_MS,
+  );
+  for (const page of Object.values(json?.query?.pages ?? {})) {
+    const extract = page.extract?.replace(/\s+/g, ' ').trim();
+    if (extract) return extract.slice(0, 600);
+  }
+  return null;
+}
+
 async function searchWikipedia(query: string): Promise<FreeResult[]> {
   const lang = /[\u0600-\u06FF]/.test(query) ? 'ar' : 'en';
   const raw = await fetchText(
@@ -391,31 +403,41 @@ async function searchWikipedia(query: string): Promise<FreeResult[]> {
   if (!raw) return [];
   try {
     const json = JSON.parse(raw) as { query?: { search?: Array<{ title?: string; snippet?: string }> } };
-    return (json.query?.search ?? [])
-      .filter((item) => item.title && item.snippet)
-      .slice(0, MAX_FREE_RESULTS)
-      .map((item) => ({
-        title: (item.title ?? '').slice(0, 120),
-        snippet: stripHtml(item.snippet ?? '').slice(0, 400),
-        url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(item.title ?? '')}`,
-      }));
+    const hits = (json.query?.search ?? []).filter((item) => item.title).slice(0, MAX_FREE_RESULTS);
+    // The list=search snippet is only a keyword fragment; fetch the official intro extract (the
+    // article lead) for the top hits so Gemini receives documented facts. All calls share the
+    // same 3s budget, and snippets fall back to the search fragment when an extract is missing.
+    const summaries = await Promise.all(hits.slice(0, 2).map((item) => fetchWikiSummary(lang, item.title ?? '')));
+    return hits.map((item, index) => ({
+      title: (item.title ?? '').slice(0, 120),
+      snippet: (summaries[index] ?? stripHtml(item.snippet ?? '')).slice(0, 600),
+      url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(item.title ?? '')}`,
+    }));
   } catch {
     return [];
   }
 }
 
 async function fetchFreeSearch(query: string): Promise<FreeResult[]> {
-  // Run the free engines in parallel for speed; prefer DuckDuckGo and fall back when it is
-  // blocked or rate-limited on the current network (common for datacenter IPs).
+  // Run the free engines in parallel for speed. Wikipedia leads with its documented summary;
+  // DuckDuckGo fills the remaining slots and also covers questions Wikipedia has no article for
+  // (common when DuckDuckGo is rate-limited on datacenter IPs, hence both are always consulted).
   try {
     const [duck, instant, wiki] = await Promise.all([
       searchDuckDuckGo(query),
       searchDuckDuckGoInstant(query),
       searchWikipedia(query),
     ]);
-    if (duck.length) return duck;
-    if (instant.length) return instant;
-    return wiki;
+    const merged: FreeResult[] = [];
+    const seen = new Set<string>();
+    for (const result of [...wiki.slice(0, 2), ...duck, ...instant, ...wiki.slice(2)]) {
+      const key = result.url ?? result.title;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(result);
+      if (merged.length >= MAX_FREE_RESULTS) break;
+    }
+    return merged;
   } catch {
     return [];
   }
