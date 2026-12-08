@@ -1,36 +1,34 @@
 import { GoogleGenAI } from '@google/genai';
 
-const MODEL = 'gemini-3.8-flash';
-const MODEL_FALLBACKS = ['gemini-3.5-flash-lite'];
+const MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-3.5-flash-lite'];
 
-function modelCandidates(): string[] {
-  return [...new Set([MODEL, ...MODEL_FALLBACKS])];
+type GenerateParams = Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>;
+
+function errorCode(error: unknown): number | null {
+  const err = error as { status?: unknown; code?: unknown; error?: { code?: unknown } } | null;
+  const value = err?.status ?? err?.code ?? err?.error?.code;
+  const code = typeof value === 'string' ? Number(value) : value;
+  return typeof code === 'number' && Number.isFinite(code) ? code : null;
 }
 
 function shouldTryFallback(error: unknown): boolean {
+  const code = errorCode(error);
+  if (code !== null) return code === 404 || code === 408 || code === 429 || code >= 500;
   const raw = error instanceof Error ? error.message : String(error);
-  return (
-    raw.includes('NOT_FOUND') ||
-    raw.includes('404') ||
-    raw.includes('503') ||
-    raw.includes('429') ||
-    raw.includes('UNAVAILABLE') ||
-    raw.includes('RESOURCE_EXHAUSTED')
+  return /NOT_FOUND|UNAVAILABLE|OVERLOADED|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED|INTERNAL|fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|socket hang up|network/i.test(
+    raw,
   );
 }
 
-async function generateStable(
-  ai: GoogleGenAI,
-  params: Parameters<GoogleGenAI['models']['generateContent']>[0],
-) {
+async function generateStable(ai: GoogleGenAI, params: GenerateParams) {
   let lastError: unknown = null;
-  for (const model of modelCandidates()) {
+  for (const model of MODELS) {
     try {
       return await ai.models.generateContent({ ...params, model });
     } catch (error) {
       lastError = error;
       if (!shouldTryFallback(error)) throw error;
-      console.warn(`[api/chat] model ${model} failed transiently, trying fallback`);
+      console.warn(`[api/chat] ${model} failed (${errorCode(error) ?? 'network'}), trying next fallback model`);
     }
   }
   throw lastError;
@@ -121,15 +119,19 @@ function normalizeAttachment(raw: unknown): ChatAttachment | null | undefined {
 
 function mapError(error: unknown): { status: number; message: string } {
   const raw = error instanceof Error ? error.message : String(error);
+  const code = errorCode(error);
   console.error('[api/chat] upstream error:', raw);
-  if (raw.includes('API_KEY_INVALID') || raw.includes('PERMISSION_DENIED') || raw.includes('403') || raw.includes('401')) {
+  if (code === 401 || code === 403 || /API_KEY_INVALID|PERMISSION_DENIED|\b(401|403)\b/.test(raw)) {
     return { status: 403, message: 'تعذّر التحقق من مفتاح الخادم. راجع إعدادات المفتاح.' };
   }
-  if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
+  if (code === 429 || /RESOURCE_EXHAUSTED|\b429\b/.test(raw)) {
     return { status: 429, message: 'تم تجاوز حد الطلبات حالياً. انتظر قليلاً ثم أعد المحاولة.' };
   }
-  if (raw.includes('NOT_FOUND') || raw.includes('404')) {
+  if (code === 404 || /NOT_FOUND|\b404\b/.test(raw)) {
     return { status: 502, message: raw };
+  }
+  if ((code !== null && code >= 500) || /UNAVAILABLE|OVERLOADED|INTERNAL|\b50[0-9]\b/.test(raw)) {
+    return { status: 500, message: 'الخدمة مشغولة حالياً بسبب الضغط. جرّب إعادة المحاولة بعد لحظات.' };
   }
   return { status: 500, message: `فشل الاتصال بخادم Google: ${raw}` };
 }
@@ -164,7 +166,6 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     try {
       const ai = new GoogleGenAI({ apiKey: translateKey });
       const result = await generateStable(ai, {
-        model: MODEL,
         contents: `Translate this image request into a clear, detailed English Stable Diffusion prompt ONLY (no Arabic, no explanation, no quotes): ${source}`,
         config: {
           systemInstruction:
@@ -200,7 +201,6 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     try {
       const ai = new GoogleGenAI({ apiKey: enhanceKey });
       const result = await generateStable(ai, {
-        model: MODEL,
         contents: `Rewrite the following idea as ONE professional English image-generation prompt. Enrich it with vivid visual details: subject, environment, composition, camera and lens, color palette, mood, and cinematic lighting. End the prompt with the quality tags: 8k, sharp focus, masterpiece. Output ONLY the English prompt with no quotes, no Arabic, no explanations.\n\nIdea: ${source}`,
         config: {
           systemInstruction:
@@ -239,7 +239,6 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     try {
       const ai = new GoogleGenAI({ apiKey: intentKey });
       const result = await generateStable(ai, {
-        model: MODEL,
         contents: `هل يطلب المستخدم في هذه الرسالة إنشاء/رسم صورة أم يريد محادثة نصية عادية؟ أجب بكلمة IMAGE أو CHAT فقط: ${source}`,
         config: {
           systemInstruction:
@@ -298,7 +297,6 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   try {
     const ai = new GoogleGenAI({ apiKey });
     const result = await generateStable(ai, {
-      model: MODEL,
       contents,
       config: { systemInstruction },
     });
