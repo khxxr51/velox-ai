@@ -123,11 +123,35 @@ const WEB_SEARCH_KEY = 'velox_ai_web_search_v1';
 // unlimited daily generations without sharing the server-side quota.
 const CF_ACCOUNT_KEY = 'velox_cf_account_id_v1';
 const CF_TOKEN_KEY = 'velox_cf_api_token_v1';
-// AI Horde is the last-resort tier (768x768 SDXL, ~12s once a worker picks the job).
+// AI Horde is the last-resort tier (512x512 SDXL, ~8-12s once a worker picks the job).
 // Polling runs in the browser so it is never cut off by a serverless timeout.
 const HORDE_API = 'https://aihorde.net/api/v2';
 const HORDE_POLL_INTERVAL_MS = 2_000;
 const HORDE_POLL_TIMEOUT_MS = 90_000;
+// Fair-use quota per device: the first 6 images a day use the shared Cloudflare pool;
+// after that the request carries x-use-horde so heavy users spare the shared balance.
+const DAILY_IMAGE_KEY = 'velox_daily_images_v1';
+const DAILY_IMAGE_LIMIT = 6;
+
+const localDayKey = (): string => {
+  const d = new Date();
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+};
+
+const readDailyImageCount = (): number => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DAILY_IMAGE_KEY) || '') as { date?: string; count?: number };
+    return parsed.date === localDayKey() && typeof parsed.count === 'number' ? parsed.count : 0;
+  } catch {
+    return 0;
+  }
+};
+
+const bumpDailyImageCount = (): void => {
+  try {
+    localStorage.setItem(DAILY_IMAGE_KEY, JSON.stringify({ date: localDayKey(), count: readDailyImageCount() + 1 }));
+  } catch {}
+};
 // Queries that almost always need live data, so the UI can show the web-search indicator.
 const LIVE_INFO_QUERY = /(طقس|أخبار|عاجل|أسعار|سعر|صرف|عملة|دولار|يورو|ريال|بتكوين|بيتكوين|ذهب|أسهم|بورصة|مباراة|نتيجة|الدوري|weather|forecast|news|price|prices|stock|earnings|exchange rate|score|match|latest|current|today|tonight|who is|release date)/i;
 const isLiveInfoQuery = (text: string): boolean => LIVE_INFO_QUERY.test(text);
@@ -931,6 +955,9 @@ export default function App() {
       headers['x-cf-account-id'] = byokId;
       headers['x-cf-api-token'] = byokToken;
     }
+    if (readDailyImageCount() >= DAILY_IMAGE_LIMIT) {
+      headers['x-use-horde'] = 'true';
+    }
 
     const res = await fetch('/api/image', {
       method: 'POST',
@@ -967,6 +994,7 @@ export default function App() {
     }
     if (!rawSrc) throw new Error('لم تُرجع خدمة الصور صورة صالحة.');
     const src = await compressGeneratedImage(rawSrc);
+    bumpDailyImageCount();
 
     return {
       id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,

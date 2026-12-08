@@ -15,11 +15,11 @@ const CLOUDFLARE_BUDGET_MS = 7_000;
 // by AI Horde and needs no signup; anonymous jobs simply get the lowest queue priority.
 const HORDE_BASE = 'https://aihorde.net/api/v2';
 const HORDE_API_KEY = '0000000000';
-// SDXL models accept 768x768 instantly in the free anonymous queue (1024x1024 is rejected
-// there), and 20 steps with CFG 7 is each model's standard quality preset.
+// SDXL models accept 512x512 instantly in the free anonymous queue (both 1024x1024 and
+// 768x768 can stall there), and 20 steps with CFG 7 is each model's quality preset.
 const HORDE_MODELS = ['AlbedoBase XL (SDXL)', 'Juggernaut XL'];
-const HORDE_WIDTH = 768;
-const HORDE_HEIGHT = 768;
+const HORDE_WIDTH = 512;
+const HORDE_HEIGHT = 512;
 const HORDE_STEPS = 20;
 const HORDE_CFG = 7;
 // Submitting a job takes under a second; polling happens in the browser, never in Vercel.
@@ -235,10 +235,20 @@ async function runModel(
   throw new ModelError(model, response.status, detail);
 }
 
-// Rotates through every Cloudflare account in order. A 429 means that account spent its
-// daily neuron quota, so the next account is tried immediately without logging. Other
-// failures are logged and skipped the same way: one bad token cannot break the chain.
-// The shared deadline keeps this phase short so the handler can always answer in seconds.
+// Random starting point spreads requests evenly across the whole pool, then the remaining
+// accounts act as rotation: a 429 means that account spent its daily neuron quota, so the
+// next one is tried immediately without logging. Other failures are logged and skipped the
+// same way: one bad token cannot break the chain. The shared deadline keeps this phase
+// short so the handler can always answer in seconds.
+function shuffled<T>(items: T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
 async function runCloudflare(prompt: string, deadline: number): Promise<GeneratedImage> {
   const accounts = parseAccounts();
   if (accounts.length === 0) {
@@ -246,7 +256,7 @@ async function runCloudflare(prompt: string, deadline: number): Promise<Generate
   }
 
   let lastError: unknown = null;
-  for (const account of accounts) {
+  for (const account of shuffled(accounts)) {
     const remaining = deadline - Date.now();
     if (remaining < 500) break;
     try {
@@ -321,7 +331,7 @@ async function submitHordeJob(prompt: string, withModels: boolean): Promise<stri
   return id;
 }
 
-// Queues an anonymous FLUX job and returns its id at once. All waiting happens in the
+// Queues an anonymous SDXL job and returns its id at once. All waiting happens in the
 // browser (see src/App.tsx), so no Vercel execution limit can ever cut the request off.
 async function startHordeJob(rawPrompt: string): Promise<string> {
   const prompt = cleanHordePrompt(rawPrompt);
@@ -371,10 +381,15 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(400).json({ error: 'بيانات مفتاح Cloudflare غير صالحة. تحقق من Account ID و API Token.' });
   }
 
+  // Fair-use quota: the browser sets x-use-horde after its daily free images, so heavy
+  // users skip the shared Cloudflare pool and never drain the balance other visitors need.
+  const forceHorde = headerValue(req.headers, 'x-use-horde').toLowerCase() === 'true';
+
   // Two-engine chain that always answers immediately (an optional BYOK account is tried
   // first):
-  //   1. Shared Cloudflare accounts, rotated instantly on quota exhaustion (429).
-  //   2. AI Horde: the 768x768 SDXL job is queued and its id is returned as
+  //   1. Shared Cloudflare accounts, picked in random order and rotated instantly on quota
+  //      exhaustion (429).
+  //   2. AI Horde: the 512x512 SDXL job is queued and its id is returned as
   //      { pending, hordeId } in well under a second. The browser polls until the image is
   //      ready, so the request never waits inside Vercel (immune to the 10s free-plan limit).
   let lastError: unknown = null;
@@ -400,10 +415,12 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
       )
     : null;
 
-  if (!image) image = await attempt('cloudflare', () => runCloudflare(finalPrompt, cloudflareDeadline));
+  if (!image && !forceHorde) {
+    image = await attempt('cloudflare', () => runCloudflare(finalPrompt, cloudflareDeadline));
+  }
 
-  // Cloudflare is out of quota (or not configured): queue the SDXL job and let the
-  // browser poll it.
+  // Quota used up in the browser or Cloudflare out of credits: queue the 512x512 SDXL job
+  // and let the browser poll it.
   if (!image) {
     try {
       const hordeId = await startHordeJob(finalPrompt);
