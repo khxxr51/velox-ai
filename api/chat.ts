@@ -1,7 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 
-const MODEL = 'gemini-2.5-flash';
-const MODEL_FALLBACKS = ['gemini-2.0-flash'];
+const MODEL = 'gemini-3.8-flash';
+const MODEL_FALLBACKS = ['gemini-3.5-flash-lite'];
 
 function modelCandidates(): string[] {
   return [...new Set([MODEL, ...MODEL_FALLBACKS])];
