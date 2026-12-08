@@ -1,7 +1,10 @@
 const FLUX_MODEL = '@cf/black-forest-labs/flux-1-schnell';
 const LUCID_MODEL = '@cf/leonardo/lucid-origin';
 const SDXL_MODEL = '@cf/stabilityai/stable-diffusion-xl-base-1.0';
-const MAX_PROMPT_CHARS = 2000;
+// Cloudflare rejects oversized prompts, so everything is hard-clamped to 480 chars and the
+// quality booster only applies to short prompts.
+const MAX_PROMPT_CHARS = 480;
+const BOOST_MAX_CHARS = 100;
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 60;
 // The whole request must stay under Vercel's 10s hard limit: FLUX is primary and gets the
@@ -9,11 +12,8 @@ const RATE_MAX_REQUESTS = 60;
 const FLUX_TIMEOUT_MS = 4_500;
 const LUCID_TIMEOUT_MS = 3_000;
 const SDXL_TIMEOUT_MS = 1_800;
-const SHORT_PROMPT_CHARS = 120;
 const QUALITY_SUFFIX =
   ', masterpiece, ultra-detailed, photorealistic lighting, rich textures, 8k uhd, sharp focus, professional composition';
-const QUALITY_WORDS =
-  /masterpiece|ultra[- ]detailed|photorealistic|\b8k\b|\buhd\b|sharp focus|professional composition|hyper[- ]?realistic|highly detailed|\bhdr\b/i;
 
 type HandlerRequest = {
   method?: string;
@@ -57,14 +57,14 @@ function isRateLimited(ip: string): boolean {
   return false;
 }
 
-// Short or plain prompts still produce professional output: append cinematic quality guidance
-// once, never duplicating the full suffix, and keep within the model's prompt limit.
+// Prompts over 100 chars are already descriptive: return them as-is (hard-clamped to 480).
+// Only short prompts get the quality suffix, and the result never exceeds the 480-char limit.
 function boostPrompt(prompt: string): string {
   const cleaned = prompt.trim().replace(/\s+/g, ' ');
-  const hasQuality = QUALITY_WORDS.test(cleaned);
-  const isShort = cleaned.length < SHORT_PROMPT_CHARS;
-  if (hasQuality && !isShort) return cleaned;
-  if (cleaned.toLowerCase().includes('8k uhd, sharp focus, professional composition')) return cleaned;
+  if (cleaned.length > BOOST_MAX_CHARS) return cleaned.slice(0, MAX_PROMPT_CHARS);
+  if (cleaned.toLowerCase().includes('8k uhd, sharp focus, professional composition')) {
+    return cleaned.slice(0, MAX_PROMPT_CHARS);
+  }
   const baseLimit = MAX_PROMPT_CHARS - QUALITY_SUFFIX.length;
   const base = cleaned.length > baseLimit ? cleaned.slice(0, baseLimit).trimEnd() : cleaned;
   return `${base}${QUALITY_SUFFIX}`;
@@ -88,7 +88,22 @@ function sniffMime(buffer: Buffer): string {
   return '';
 }
 
+class ModelError extends Error {
+  model: string;
+  status: number;
+
+  constructor(model: string, status: number, message: string) {
+    super(message);
+    this.name = 'ModelError';
+    this.model = model;
+    this.status = status;
+  }
+}
+
 function describeError(error: unknown): string {
+  if (error instanceof ModelError) {
+    return `${error.model} HTTP ${error.status}${error.message ? `: ${error.message}` : ''}`;
+  }
   if (error instanceof Error) return `${error.name}: ${error.message}`;
   return String(error);
 }
@@ -120,11 +135,11 @@ async function runModel(
     let detail = '';
     try {
       const payload = JSON.parse(raw.toString('utf8')) as CloudflarePayload;
-      detail = payload?.errors?.map((e) => e.message).filter(Boolean).join(' | ') || '';
+      detail = payload?.errors?.[0]?.message || '';
     } catch {
       detail = raw.toString('utf8').slice(0, 200);
     }
-    throw new Error(`${model} HTTP ${response.status}${detail ? `: ${detail}` : ''}`);
+    throw new ModelError(model, response.status, detail);
   }
 
   const binaryMime = sniffMime(raw);
@@ -148,8 +163,8 @@ async function runModel(
     return { base64: image, mime: sniffMime(head) || 'image/jpeg' };
   }
 
-  const detail = payload?.errors?.map((e) => e.message).filter(Boolean).join(' | ');
-  throw new Error(`${model} returned no image${detail ? `: ${detail}` : ''}`);
+  const detail = payload?.errors?.[0]?.message || 'returned no image';
+  throw new ModelError(model, response.status, detail);
 }
 
 export default async function handler(req: HandlerRequest, res: HandlerResponse) {
@@ -180,10 +195,12 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   // Primary: FLUX.1 [schnell] at max steps (8) — prime quality in ~3s, under the 10s budget and
   // without the content restrictions that trip up some models on famous names. Any failure falls
   // back silently to Lucid Origin (896x896, 12 steps), then to SDXL base 1.0.
+  let lastError: unknown = null;
   const image = await (async (): Promise<GeneratedImage | null> => {
     try {
       return await runModel(FLUX_MODEL, { prompt: boostedPrompt, steps: 8 }, accountId, apiToken, FLUX_TIMEOUT_MS);
     } catch (fluxError) {
+      lastError = fluxError;
       console.warn(`[api/image] ${FLUX_MODEL} failed (${describeError(fluxError)}), falling back to lucid`);
     }
 
@@ -196,12 +213,14 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
         LUCID_TIMEOUT_MS,
       );
     } catch (lucidError) {
+      lastError = lucidError;
       console.warn(`[api/image] ${LUCID_MODEL} failed (${describeError(lucidError)}), falling back to sdxl`);
     }
 
     try {
       return await runModel(SDXL_MODEL, { prompt: boostedPrompt }, accountId, apiToken, SDXL_TIMEOUT_MS);
     } catch (sdxlError) {
+      lastError = sdxlError;
       console.error(`[api/image] ${SDXL_MODEL} failed too (${describeError(sdxlError)})`);
     }
 
@@ -209,7 +228,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   })();
 
   if (!image) {
-    return res.status(502).json({ error: 'تعذّر توليد الصورة حالياً. أعد المحاولة بعد لحظات.' });
+    return res.status(502).json({ error: `تعذّر توليد الصورة: ${describeError(lastError)}` });
   }
 
   return res.status(200).json({ image: `data:${image.mime};base64,${image.base64}` });
