@@ -122,7 +122,7 @@ function mapError(error: unknown): { status: number; message: string } {
     return { status: 429, message: 'تم تجاوز حد الطلبات حالياً. انتظر قليلاً ثم أعد المحاولة.' };
   }
   if (raw.includes('NOT_FOUND') || raw.includes('404')) {
-    return { status: 502, message: 'تعذّر الوصول إلى النموذج المحدد على الخادم.' };
+    return { status: 502, message: raw };
   }
   return { status: 500, message: `فشل الاتصال بخادم Google: ${raw}` };
 }
@@ -150,7 +150,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     if (!source) {
       return res.status(400).json({ error: 'يرجى إرسال النص المطلوب ترجمته.' });
     }
-    const translateKey = process.env.GEMINI_API_KEY;
+    const translateKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
     if (!translateKey) {
       return res.status(500).json({ error: 'مفتاح Gemini API غير مهيأ على الخادم.' });
     }
@@ -186,7 +186,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     if (!source) {
       return res.status(400).json({ error: 'يرجى إرسال الرسالة المطلوب تصنيفها.' });
     }
-    const intentKey = process.env.GEMINI_API_KEY;
+    const intentKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
     if (!intentKey) {
       return res.status(500).json({ error: 'مفتاح Gemini API غير مهيأ على الخادم.' });
     }
@@ -226,7 +226,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(400).json({ error: 'المرفق غير صالح أو يتجاوز الحد المسموح.' });
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
   if (!apiKey) {
     return res.status(500).json({ error: 'مفتاح Gemini API غير مهيأ على الخادم.' });
   }
