@@ -546,16 +546,10 @@ export default function App() {
     return data as { text?: string; intent?: string; error?: string } | null;
   };
 
-  const detectIntent = async (text: string, forceImage = false): Promise<'IMAGE' | 'CHAT'> => {
+  const detectIntent = (text: string, forceImage = false): 'IMAGE' | 'CHAT' => {
     if (forceImage || imageMode) return 'IMAGE';
     if (hasStrongImageKeyword(text)) return 'IMAGE';
-    try {
-      const data = await postChat({ mode: 'intent', text });
-      return data?.intent === 'IMAGE' ? 'IMAGE' : 'CHAT';
-    } catch {
-      // If the classifier is unreachable, fall back to the keyword hint.
-      return hasWeakImageKeyword(text) ? 'IMAGE' : 'CHAT';
-    }
+    return hasWeakImageKeyword(text) ? 'IMAGE' : 'CHAT';
   };
 
   const translatePrompt = async (text: string): Promise<string> => {
@@ -647,7 +641,7 @@ export default function App() {
     setIsLoading(true);
     setStatusText('يفكر...');
     try {
-      const intent = att ? 'CHAT' : await detectIntent(question, forceImage);
+      const intent = att ? 'CHAT' : detectIntent(question, forceImage);
       if (intent === 'IMAGE') {
         setStatusText('جارٍ إنشاء الصورة... قد يستغرق الأمر لحظات');
         const botMsg = await generateImageMessage(question);

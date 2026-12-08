@@ -1,7 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 
-const MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
-// gemini-2.5-flash is deprecated and now routes to gemini-3.5-flash-lite, so call the replacement directly.
+// Free-tier quotas are per model, so rotate across independent models on 429/503.
+const MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite'];
 const ATTEMPT_TIMEOUT_MS = 5000;
 
 type GenerateParams = Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>;
