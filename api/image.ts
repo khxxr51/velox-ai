@@ -1,33 +1,22 @@
-// Image generation with automatic failover:
-// 1. Cloudflare Workers AI (flux-1-schnell) — fast, but the daily free quota is small.
-// 2. Agnes AI — silent fallback when Cloudflare fails or is rate limited; walks a model
-//    ladder because the exact model id available varies per account.
-// The Vercel Hobby plan caps functions at 10s, so Cloudflare gets only 4.5s and any direct
-// image URL is handed to the client after a 2s download budget instead of blocking further.
+// Image generation on Vercel Edge Runtime (25s budget instead of the Hobby 10s limit).
+// Order: Agnes AI first (rich models, slower), Cloudflare Workers AI as a fast fallback.
+// Edge exposes the Web Fetch API only, so everything here uses Request/Response, Uint8Array
+// and btoa — no Node Buffer.
 
-const CLOUDFLARE_MODEL = '@cf/black-forest-labs/flux-1-schnell';
-const CLOUDFLARE_STEPS = 4;
-const CLOUDFLARE_TIMEOUT_MS = 4_500;
+export const config = { runtime: 'edge' };
 
 const AGNES_ENDPOINT = 'https://apihub.agnes-ai.com/v1/images/generations';
 const AGNES_MODELS = ['agnes-image-2.1-flash', 'agnes-image-2.0-flash', 'agnes-image'];
-const AGNES_TIMEOUT_MS = 5_000;
+const AGNES_TIMEOUT_MS = 18_000;
 const AGNES_RETRY_DELAY_MS = 1_500;
 const AGNES_RETRY_LIMIT = 1;
 
+const CLOUDFLARE_MODEL = '@cf/black-forest-labs/flux-1-schnell';
+const CLOUDFLARE_STEPS = 4;
+const CLOUDFLARE_TIMEOUT_MS = 6_000;
+
 const IMAGE_URL_FETCH_TIMEOUT_MS = 2_000;
 const MAX_PROMPT_CHARS = 450;
-
-type HandlerRequest = {
-  method?: string;
-  body?: { prompt?: unknown } | string;
-};
-
-type HandlerResponse = {
-  status: (code: number) => HandlerResponse;
-  json: (body: unknown) => unknown;
-  setHeader?: (name: string, value: string) => unknown;
-};
 
 type CloudflareError = { code?: unknown; message?: unknown };
 
@@ -58,11 +47,31 @@ class ImageError extends Error {
   }
 }
 
+function json(body: unknown, status: number): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 function splitList(value: string | undefined): string[] {
   return (value || '')
     .split(',')
     .map((entry) => entry.trim().replace(/^["']|["']$/g, ''))
     .filter(Boolean);
+}
+
+function agnesKeys(): string[] {
+  return splitList(process.env.AGNES_API_KEY);
 }
 
 function cloudflareAccounts(): CloudflareAccount[] {
@@ -77,10 +86,6 @@ function cloudflareAccounts(): CloudflareAccount[] {
     if (accountId && token) accounts.push({ accountId, token });
   }
   return accounts;
-}
-
-function agnesKeys(): string[] {
-  return splitList(process.env.AGNES_API_KEY);
 }
 
 function cleanPrompt(value: unknown): string {
@@ -100,72 +105,9 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// ---------- Cloudflare Workers AI ----------
-
-function upstreamMessage(data: CloudflareResponse | null): string {
-  if (!data || !Array.isArray(data.errors)) return '';
-  return data.errors
-    .map((entry) => (typeof entry?.message === 'string' ? entry.message : ''))
-    .filter(Boolean)
-    .join(' | ');
-}
-
-function cloudflareEndpoint(accountId: string): string {
-  return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${CLOUDFLARE_MODEL}`;
-}
-
-async function requestCloudflare(account: CloudflareAccount, prompt: string): Promise<string> {
-  const response = await fetch(cloudflareEndpoint(account.accountId), {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${account.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ prompt, steps: CLOUDFLARE_STEPS }),
-    signal: AbortSignal.timeout(CLOUDFLARE_TIMEOUT_MS),
-  });
-
-  const contentType = (response.headers.get('content-type') || '').toLowerCase();
-
-  if (contentType.includes('application/json')) {
-    const data = (await response.json().catch(() => null)) as CloudflareResponse | null;
-    if (!response.ok || data?.success === false) {
-      const upstream = upstreamMessage(data);
-      console.warn(`[api/image] Cloudflare responded ${response.status}${upstream ? `: ${upstream.slice(0, 160)}` : ''}`);
-      throw new ImageError(response.status || 502, upstream || `HTTP ${response.status}`);
-    }
-    const image =
-      data && typeof data.result === 'object' && data.result !== null ? data.result.image : data?.result;
-    if (typeof image !== 'string' || image.length === 0) {
-      throw new ImageError(502, 'لم يُرجع محرك الصور أي بيانات للصورة.');
-    }
-    return /^data:image\//i.test(image) ? image : `data:image/jpeg;base64,${image}`;
-  }
-
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (!response.ok) {
-    throw new ImageError(response.status || 502, buffer.toString('utf8').slice(0, 200) || `HTTP ${response.status}`);
-  }
-  if (buffer.length === 0) throw new ImageError(502, 'وصلت صورة فارغة من محرك الصور.');
-  const mime = contentType.startsWith('image/') ? contentType.split(';')[0].trim().toLowerCase() : 'image/png';
-  return `data:${mime};base64,${buffer.toString('base64')}`;
-}
-
-async function generateWithCloudflare(prompt: string, accounts: CloudflareAccount[]): Promise<string> {
-  let lastError: ImageError | null = null;
-  for (const account of accounts) {
-    try {
-      return await requestCloudflare(account, prompt);
-    } catch (error) {
-      if (error instanceof ImageError) {
-        lastError = error;
-        continue;
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      lastError = new ImageError(502, message);
-    }
-  }
-  throw lastError ?? new ImageError(502, 'تعذّر الاتصال بمحرك الصور.');
+function mimeFromContentType(contentType: string, fallback: string): string {
+  const lower = contentType.toLowerCase();
+  return lower.startsWith('image/') ? lower.split(';')[0].trim() : fallback;
 }
 
 // ---------- Agnes AI ----------
@@ -195,16 +137,15 @@ function agnesItem(data: AgnesResponse | null): { b64_json?: unknown; url?: unkn
 }
 
 // Download the generated image within a 2s budget; otherwise return the URL so the
-// response reaches the client before Vercel cuts the function off.
+// response reaches the client before the runtime kills the request.
 async function resolveRemoteImage(url: string): Promise<ImageResult> {
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(IMAGE_URL_FETCH_TIMEOUT_MS) });
     if (!response.ok) return { imageUrl: url };
-    const contentType = (response.headers.get('content-type') || '').toLowerCase();
-    const buffer = Buffer.from(await response.arrayBuffer());
+    const buffer = new Uint8Array(await response.arrayBuffer());
     if (buffer.length === 0) return { imageUrl: url };
-    const mime = contentType.startsWith('image/') ? contentType.split(';')[0].trim().toLowerCase() : 'image/jpeg';
-    return { image: `data:${mime};base64,${buffer.toString('base64')}` };
+    const mime = mimeFromContentType(response.headers.get('content-type') || '', 'image/jpeg');
+    return { image: `data:${mime};base64,${bytesToBase64(buffer)}` };
   } catch {
     return { imageUrl: url };
   }
@@ -243,13 +184,14 @@ async function requestAgnes(key: string, model: string, prompt: string): Promise
     throw new ImageError(502, upstream || 'لم يُرجع محرك الصور أي بيانات للصورة.');
   }
 
-  const buffer = Buffer.from(await response.arrayBuffer());
+  const buffer = new Uint8Array(await response.arrayBuffer());
   if (!response.ok) {
-    throw new ImageError(response.status || 502, buffer.toString('utf8').slice(0, 200) || `HTTP ${response.status}`);
+    const text = new TextDecoder().decode(buffer.subarray(0, 400));
+    throw new ImageError(response.status || 502, text || `HTTP ${response.status}`);
   }
   if (buffer.length === 0) throw new ImageError(502, 'وصلت صورة فارغة من محرك الصور.');
-  const mime = contentType.startsWith('image/') ? contentType.split(';')[0].trim().toLowerCase() : 'image/png';
-  return { image: `data:${mime};base64,${buffer.toString('base64')}` };
+  const mime = mimeFromContentType(contentType, 'image/png');
+  return { image: `data:${mime};base64,${bytesToBase64(buffer)}` };
 }
 
 async function agnesAttempt(key: string, model: string, prompt: string): Promise<ImageResult> {
@@ -289,50 +231,119 @@ async function generateWithAgnes(prompt: string, keys: string[]): Promise<ImageR
   throw lastError ?? new ImageError(502, 'تعذّر الاتصال بمحرك الصور.');
 }
 
-// ---------- request handler ----------
+// ---------- Cloudflare Workers AI ----------
 
-export default async function handler(req: HandlerRequest, res: HandlerResponse) {
-  if (req.method !== 'POST') {
-    res.setHeader?.('Allow', 'POST');
-    return res.status(405).json({ error: 'طريقة الطلب غير مدعومة.' });
+function cloudflareMessage(data: CloudflareResponse | null): string {
+  if (!data || !Array.isArray(data.errors)) return '';
+  return data.errors
+    .map((entry) => (typeof entry?.message === 'string' ? entry.message : ''))
+    .filter(Boolean)
+    .join(' | ');
+}
+
+function cloudflareEndpoint(accountId: string): string {
+  return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${CLOUDFLARE_MODEL}`;
+}
+
+async function requestCloudflare(account: CloudflareAccount, prompt: string): Promise<string> {
+  const response = await fetch(cloudflareEndpoint(account.accountId), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${account.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ prompt, steps: CLOUDFLARE_STEPS }),
+    signal: AbortSignal.timeout(CLOUDFLARE_TIMEOUT_MS),
+  });
+
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+
+  if (contentType.includes('application/json')) {
+    const data = (await response.json().catch(() => null)) as CloudflareResponse | null;
+    if (!response.ok || data?.success === false) {
+      const upstream = cloudflareMessage(data);
+      console.warn(`[api/image] Cloudflare responded ${response.status}${upstream ? `: ${upstream.slice(0, 160)}` : ''}`);
+      throw new ImageError(response.status || 502, upstream || `HTTP ${response.status}`);
+    }
+    const image =
+      data && typeof data.result === 'object' && data.result !== null ? data.result.image : data?.result;
+    if (typeof image !== 'string' || image.length === 0) {
+      throw new ImageError(502, 'لم يُرجع محرك الصور أي بيانات للصورة.');
+    }
+    return /^data:image\//i.test(image) ? image : `data:image/jpeg;base64,${image}`;
   }
 
-  const body = typeof req.body === 'object' && req.body !== null ? req.body : {};
-  const prompt = cleanPrompt((body as { prompt?: unknown }).prompt);
-  if (!prompt) {
-    return res.status(400).json({ error: 'يرجى إرسال وصف الصورة المطلوب.' });
+  const buffer = new Uint8Array(await response.arrayBuffer());
+  if (!response.ok) {
+    throw new ImageError(response.status || 502, new TextDecoder().decode(buffer.subarray(0, 400)) || `HTTP ${response.status}`);
   }
+  if (buffer.length === 0) throw new ImageError(502, 'وصلت صورة فارغة من محرك الصور.');
+  const mime = mimeFromContentType(contentType, 'image/png');
+  return `data:${mime};base64,${bytesToBase64(buffer)}`;
+}
 
-  const cfAccounts = cloudflareAccounts();
-  const keys = agnesKeys();
-  if (cfAccounts.length === 0 && keys.length === 0) {
-    return res.status(500).json({ error: 'مفاتيح Cloudflare و Agnes غير مضافة في Vercel' });
-  }
-
-  let cloudflareError: ImageError | null = null;
-
-  if (cfAccounts.length > 0) {
+async function generateWithCloudflare(prompt: string, accounts: CloudflareAccount[]): Promise<string> {
+  let lastError: ImageError | null = null;
+  for (const account of accounts) {
     try {
-      const image = await generateWithCloudflare(prompt, cfAccounts);
-      return res.status(200).json({ image });
+      return await requestCloudflare(account, prompt);
     } catch (error) {
-      cloudflareError = error instanceof ImageError ? error : new ImageError(502, String(error));
-      console.warn('[api/image] Cloudflare failed, falling back to Agnes:', cloudflareError.message);
+      if (error instanceof ImageError) {
+        lastError = error;
+        continue;
+      }
+      lastError = new ImageError(502, error instanceof Error ? error.message : String(error));
     }
   }
+  throw lastError ?? new ImageError(502, 'تعذّر الاتصال بمحرك الصور.');
+}
+
+// ---------- request handler ----------
+
+export default async function handler(request: Request): Promise<Response> {
+  if (request.method !== 'POST') {
+    return new Response(JSON.stringify({ error: 'طريقة الطلب غير مدعومة.' }), {
+      status: 405,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', Allow: 'POST' },
+    });
+  }
+
+  const body = (await request.json().catch(() => null)) as { prompt?: unknown } | null;
+  const prompt = cleanPrompt(body?.prompt);
+  if (!prompt) {
+    return json({ error: 'يرجى إرسال وصف الصورة المطلوب.' }, 400);
+  }
+
+  const keys = agnesKeys();
+  const accounts = cloudflareAccounts();
+  if (keys.length === 0 && accounts.length === 0) {
+    return json({ error: 'مفاتيح Agnes و Cloudflare غير مضافة في Vercel' }, 500);
+  }
+
+  let agnesError: ImageError | null = null;
 
   if (keys.length > 0) {
     try {
       const result = await generateWithAgnes(prompt, keys);
-      return res.status(200).json(result);
+      return json(result, 200);
     } catch (error) {
-      const status = error instanceof ImageError && error.status >= 400 && error.status <= 599 ? error.status : 502;
-      const message = error instanceof ImageError && error.message ? error.message : 'تعذّر الاتصال بمحرك الصور.';
-      console.error('[api/image] Agnes failed:', message);
-      return res.status(status).json({ error: message });
+      agnesError = error instanceof ImageError ? error : new ImageError(502, String(error));
+      console.warn('[api/image] Agnes failed, falling back to Cloudflare:', agnesError.message);
     }
   }
 
-  const status = cloudflareError && cloudflareError.status >= 400 && cloudflareError.status <= 599 ? cloudflareError.status : 502;
-  return res.status(status).json({ error: cloudflareError?.message || 'تعذّر الاتصال بمحرك الصور.' });
+  if (accounts.length > 0) {
+    try {
+      const image = await generateWithCloudflare(prompt, accounts);
+      return json({ image }, 200);
+    } catch (error) {
+      const failure = error instanceof ImageError ? error : new ImageError(502, String(error));
+      console.error('[api/image] Cloudflare failed:', failure.message);
+      const status = failure.status >= 400 && failure.status <= 599 ? failure.status : 502;
+      return json({ error: failure.message || 'تعذّر الاتصال بمحرك الصور.' }, status);
+    }
+  }
+
+  const status = agnesError && agnesError.status >= 400 && agnesError.status <= 599 ? agnesError.status : 502;
+  return json({ error: agnesError?.message || 'تعذّر الاتصال بمحرك الصور.' }, status);
 }
