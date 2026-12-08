@@ -4,6 +4,9 @@ import { GoogleGenAI } from '@google/genai';
 const MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite'];
 const ATTEMPT_TIMEOUT_MS = 5000;
 const SEARCH_ATTEMPT_TIMEOUT_MS = 15000;
+const FREE_SEARCH_TIMEOUT_MS = 6000;
+const FREE_WEATHER_TIMEOUT_MS = 5000;
+const MAX_FREE_RESULTS = 5;
 
 type GenerateParams = Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>;
 
@@ -39,32 +42,48 @@ function shouldTryFallback(error: unknown): boolean {
   );
 }
 
-function isToolUnsupportedError(error: unknown): boolean {
+function describeError(error: unknown): string {
+  if (error instanceof ModelTimeoutError) return 'timeout';
+  const code = errorCode(error);
+  if (code !== null) return String(code);
   const raw = error instanceof Error ? error.message : String(error);
-  return errorCode(error) === 400 && /tool|grounding|google_?search/i.test(raw);
+  return raw.slice(0, 120);
+}
+
+function stripTools(params: GenerateParams): GenerateParams {
+  if (!params.config?.tools) return params;
+  const { tools: _tools, ...config } = params.config;
+  return { ...params, config };
 }
 
 async function generateStable(ai: GoogleGenAI, params: GenerateParams, attemptTimeoutMs = ATTEMPT_TIMEOUT_MS) {
   let lastError: unknown = null;
+  let useTools = Boolean(params.config?.tools);
   for (let index = 0; index < MODELS.length; index++) {
     const model = MODELS[index];
     const isLast = index === MODELS.length - 1;
-    const call = ai.models.generateContent({ ...params, model });
+    const callParams = useTools ? params : stripTools(params);
     try {
+      const call = ai.models.generateContent({ ...callParams, model });
       return await (isLast ? call : withTimeout(call, attemptTimeoutMs, model));
     } catch (error) {
       lastError = error;
-      if (params.config?.tools && isToolUnsupportedError(error)) {
-        const { tools: _unsupported, ...config } = params.config;
-        console.warn(`[api/chat] ${model} rejected search tools, retrying without them`);
+      if (useTools) {
+        // Google Search grounding relies on the tiny free googleSearch quota and fails with
+        // 429/400/503 even when the request itself is valid. Real free search results are
+        // already embedded in the contents, so drop the tool and retry instantly instead of
+        // bubbling up a "rate limit exceeded" error to the client.
+        useTools = false;
+        console.warn(`[api/chat] ${model} search grounding failed (${describeError(lastError)}), retrying without tools`);
         try {
-          return await ai.models.generateContent({ ...params, model, config });
+          const retry = ai.models.generateContent({ ...stripTools(params), model });
+          return await (isLast ? retry : withTimeout(retry, attemptTimeoutMs, model));
         } catch (retryError) {
           lastError = retryError;
         }
       }
       if (!shouldTryFallback(lastError)) throw lastError;
-      console.warn(`[api/chat] ${model} failed (${lastError instanceof ModelTimeoutError ? 'timeout' : errorCode(lastError) ?? 'network'}), trying next fallback model`);
+      console.warn(`[api/chat] ${model} failed (${describeError(lastError)}), trying next fallback model`);
     }
   }
   throw lastError;
@@ -214,9 +233,246 @@ function extractSources(result: GroundingResponse): WebSource[] {
 }
 
 function appendSources(text: string, sources: WebSource[]): string {
-  if (sources.length === 0) return text;
-  const list = sources.map((source) => `- [${source.title}](${source.uri})`).join('\n');
+  const unique = dedupeSources(sources).slice(0, 6);
+  if (unique.length === 0) return text;
+  const list = unique.map((source) => `- [${source.title}](${source.uri})`).join('\n');
   return `${text.trimEnd()}\n\n---\n**🔎 المصادر:**\n\n${list}`;
+}
+
+function dedupeSources(sources: WebSource[]): WebSource[] {
+  const seen = new Set<string>();
+  const unique: WebSource[] = [];
+  for (const source of sources) {
+    if (seen.has(source.uri)) continue;
+    seen.add(source.uri);
+    unique.push(source);
+  }
+  return unique;
+}
+
+interface FreeResult {
+  title: string;
+  snippet: string;
+  url?: string;
+}
+
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+async function fetchText(url: string, timeoutMs: number, extraHeaders: Record<string, string> = {}): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {
+      signal: controller.signal,
+      redirect: 'follow',
+      headers: {
+        'User-Agent': BROWSER_UA,
+        Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'ar,en;q=0.8',
+        ...extraHeaders,
+      },
+    });
+    if (!response.ok) return null;
+    return await response.text();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function decodeEntities(input: string): string {
+  return input
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#x27;|&#39;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)));
+}
+
+function stripHtml(html: string): string {
+  return decodeEntities(html.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+}
+
+function collectAnchors(html: string, className: string): Array<{ href: string; text: string }> {
+  const anchors: Array<{ href: string; text: string }> = [];
+  const tagRe = /<a\b[^>]*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = tagRe.exec(html))) {
+    const tag = match[0];
+    if (!tag.includes(className)) continue;
+    const close = html.indexOf('</a>', tagRe.lastIndex);
+    if (close === -1) continue;
+    const text = stripHtml(html.slice(tagRe.lastIndex, close));
+    if (!text) continue;
+    const href = tag.match(/href="([^"]*)"/i)?.[1] ?? '';
+    anchors.push({ href, text });
+  }
+  return anchors;
+}
+
+function resolveDuckUrl(href: string): string | null {
+  const absolute = href.startsWith('//') ? `https:${href}` : href;
+  const encoded = absolute.match(/[?&]uddg=([^&]+)/);
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded[1]);
+    } catch {
+      return null;
+    }
+  }
+  return /^https?:\/\//i.test(absolute) ? absolute : null;
+}
+
+async function searchDuckDuckGo(query: string): Promise<FreeResult[]> {
+  const html = await fetchText(
+    `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
+    FREE_SEARCH_TIMEOUT_MS,
+  );
+  if (!html) return [];
+  const titles = collectAnchors(html, 'result__a');
+  const snippets = collectAnchors(html, 'result__snippet');
+  const results: FreeResult[] = [];
+  for (let index = 0; index < titles.length && results.length < MAX_FREE_RESULTS; index++) {
+    const title = titles[index].text.slice(0, 160);
+    if (!title) continue;
+    results.push({
+      title,
+      snippet: (snippets[index]?.text ?? '').slice(0, 400),
+      url: resolveDuckUrl(titles[index].href) ?? undefined,
+    });
+  }
+  return results;
+}
+
+async function searchDuckDuckGoInstant(query: string): Promise<FreeResult[]> {
+  const raw = await fetchText(
+    `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`,
+    FREE_SEARCH_TIMEOUT_MS,
+  );
+  if (!raw) return [];
+  try {
+    const json = JSON.parse(raw) as {
+      AbstractText?: string;
+      AbstractURL?: string;
+      RelatedTopics?: Array<{ Text?: string; FirstURL?: string; Topics?: Array<{ Text?: string; FirstURL?: string }> }>;
+    };
+    const results: FreeResult[] = [];
+    if (json.AbstractText) {
+      results.push({ title: 'DuckDuckGo', snippet: json.AbstractText.slice(0, 400), url: json.AbstractURL || undefined });
+    }
+    for (const topic of json.RelatedTopics ?? []) {
+      if (results.length >= MAX_FREE_RESULTS) break;
+      const text = topic.Text ?? topic.Topics?.[0]?.Text;
+      const url = topic.FirstURL ?? topic.Topics?.[0]?.FirstURL;
+      if (text) results.push({ title: text.slice(0, 120), snippet: text.slice(0, 400), url });
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+async function searchWikipedia(query: string): Promise<FreeResult[]> {
+  const lang = /[\u0600-\u06FF]/.test(query) ? 'ar' : 'en';
+  const raw = await fetchText(
+    `https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&utf8=1&srlimit=${MAX_FREE_RESULTS}`,
+    FREE_SEARCH_TIMEOUT_MS,
+  );
+  if (!raw) return [];
+  try {
+    const json = JSON.parse(raw) as { query?: { search?: Array<{ title?: string; snippet?: string }> } };
+    return (json.query?.search ?? [])
+      .filter((item) => item.title && item.snippet)
+      .slice(0, MAX_FREE_RESULTS)
+      .map((item) => ({
+        title: (item.title ?? '').slice(0, 120),
+        snippet: stripHtml(item.snippet ?? '').slice(0, 400),
+        url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(item.title ?? '')}`,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchFreeSearch(query: string): Promise<FreeResult[]> {
+  // Run the free engines in parallel for speed; prefer DuckDuckGo and fall back when it is
+  // blocked or rate-limited on the current network (common for datacenter IPs).
+  const [duck, instant, wiki] = await Promise.all([
+    searchDuckDuckGo(query),
+    searchDuckDuckGoInstant(query),
+    searchWikipedia(query),
+  ]);
+  if (duck.length) return duck;
+  if (instant.length) return instant;
+  return wiki;
+}
+
+const WEATHER_INTENT =
+  /(?:^|[^\p{L}])(?:الطقس|طقس|الأجواء|أجواء|الجو|جو|الحرارة|حرارة|درجات?\s+الحرارة|الرطوبة|رطوبة|الأمطار|أمطار|امطار|مطر|ثلوج|ثلج|رياح|عاصفة|weather|forecast|temperature|humidity|rain|snow|wind|storm)(?![\p{L}])/iu;
+const WEATHER_STOPWORDS = new Set([
+  'اليوم', 'الان', 'الآن', 'غدا', 'غداً', 'بكرة', 'حاليا', 'حالياً', 'هذا', 'هذه', 'هناك', 'هنا',
+  'الاسبوع', 'الأسبوع', 'الليلة', 'صباحا', 'صباحاً', 'مساء', 'مساءً', 'في', 'عن', 'على',
+  'please', 'now', 'today', 'tomorrow', 'tonight', 'this', 'week', 'currently',
+]);
+
+function extractWeatherLocation(text: string): string | null {
+  const patterns = [
+    /(?:في|بمدينة|لمدينة)\s+([\p{L}\-'’]{2,}(?:\s+[\p{L}\-'’]{2,}){0,2})/u,
+    /(?:weather|forecast|temperature|rain|snow|wind|storm)\s+(?:in|at|for)?\s*([A-Za-z\-'’]{2,}(?:\s+[A-Za-z\-'’]{2,}){0,2})/i,
+    /(?:طقس|جو)\s+([\p{L}\-'’]{2,}(?:\s+[\p{L}\-'’]{2,}){0,2})/u,
+  ];
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
+    if (!match) continue;
+    const words = match[1]
+      .split(/\s+/)
+      .map((word) => word.replace(/^[؟?.,!،'"“”]+|[؟?.,!،'"“”]+$/g, ''))
+      .filter((word) => word && !WEATHER_STOPWORDS.has(word));
+    const city = words.join(' ').trim();
+    if (city && !/^(الطقس|الجو|weather|forecast|temperature)$/i.test(city)) return city;
+  }
+  return null;
+}
+
+function detectWeatherQuestion(text: string): string | null | undefined {
+  if (!WEATHER_INTENT.test(text)) return undefined;
+  return extractWeatherLocation(text);
+}
+
+async function fetchWeather(city: string | null): Promise<string | null> {
+  const target = city ? encodeURIComponent(city) : '';
+  // wttr.in serves an HTML page to browser user agents; use a curl-like UA to get format=3 text.
+  const raw = await fetchText(`https://wttr.in/${target}?format=3`, FREE_WEATHER_TIMEOUT_MS, {
+    'User-Agent': 'curl/8.4.0',
+    Accept: 'text/plain,*/*',
+  });
+  if (!raw || /^\s*<(?:!doctype|html)/i.test(raw)) return null;
+  const line = raw.split('\n').map((part) => part.trim()).find(Boolean) ?? '';
+  if (!line || /unknown location|location not found/i.test(line)) return null;
+  return line.slice(0, 200);
+}
+
+function buildLiveContext(results: FreeResult[], weather: string | null): { text: string; sources: WebSource[] } {
+  const blocks: string[] = [];
+  const sources: WebSource[] = [];
+  if (weather) blocks.push(`- الطقس الآن (wttr.in): ${weather}`);
+  if (results.length) {
+    blocks.push('نتائج بحث ويب حية من الإنترنت (مقتطفات مجانية):');
+    results.forEach((item, index) => {
+      const link = item.url ? ` (${item.url})` : '';
+      blocks.push(`${index + 1}. ${item.title}${link} — ${item.snippet}`);
+      if (item.url) sources.push({ title: item.title, uri: item.url });
+    });
+  }
+  if (blocks.length === 0) return { text: '', sources };
+  return {
+    text: `\n\n[معلومات حية أُرسلت الآن من الإنترنت — اعتمد عليها كمرجع أساسي وأجب بناءً عليها]\n${blocks.join('\n')}`,
+    sources,
+  };
 }
 
 export default async function handler(req: HandlerRequest, res: HandlerResponse) {
@@ -360,11 +616,31 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   }
 
   const webSearch = body.webSearch !== false;
+
+  // Free, instant web context: real search snippets + live weather are fetched before calling
+  // Gemini and embedded in the message, so the answer stays grounded even if googleSearch
+  // grounding is unavailable or its quota is exhausted.
+  let freeSources: WebSource[] = [];
+  let liveContext = '';
+  if (webSearch) {
+    const question = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+    const weatherLocation = detectWeatherQuestion(question);
+    const [searchResults, weatherLine] = await Promise.all([
+      question.trim() ? fetchFreeSearch(question) : Promise.resolve<FreeResult[]>([]),
+      weatherLocation === undefined ? Promise.resolve(null) : fetchWeather(weatherLocation),
+    ]);
+    const live = buildLiveContext(searchResults, weatherLine);
+    liveContext = live.text;
+    freeSources = live.sources;
+  }
+
   const tone = typeof body.settings?.tone === 'string' ? cleanText(body.settings.tone).slice(0, 80) : 'متوازن وودود';
   const custom = typeof body.settings?.customInstructions === 'string' ? cleanText(body.settings.customInstructions).slice(0, 2000) : '';
   const persona = typeof body.settings?.persona === 'string' ? cleanText(body.settings.persona).slice(0, 800) : '';
   const searchNote = webSearch
-    ? ' لديك أداة بحث مباشر في Google: استخدمها تلقائياً عندما تحتاج معلومات حديثة أو متغيرة مثل الطقس والأخبار والأسعار والنتائج، واعتمد على نتائجها بدلاً من التخمين.'
+    ? liveContext
+      ? ' معلومات ويب حية (نتائج بحث مجانية وطقس فوري) مرفقة في نهاية رسالة المستخدم الأخيرة؛ اعتمد عليها أولاً عند الحاجة لمعلومات حديثة أو متغيرة مثل الطقس والأخبار والأسعار والنتائج بدلاً من التخمين، وإن توفرت أداة بحث Google استخدمها لتعزيز الدقة.'
+      : ' عند الحاجة لمعلومات حديثة أو متغيرة مثل الطقس والأخبار والأسعار والنتائج استخدم أداة بحث Google إن توفرت، ولا تخمّن.'
     : '';
   const systemInstruction = `أنت Velox AI، مساعد ذكي عربي. أسلوبك: ${tone}.${persona ? ` ${persona}` : ''}${custom ? ` ${custom}` : ''} تاريخ اليوم الحالي هو ${currentDateLine()}. اعتمد هذا التاريخ والوقت الفعليين دائماً ولا تفترض تاريخاً آخر.${searchNote} أجب دائماً باللغة العربية. نسّق ردودك باستخدام Markdown عند الحاجة، وضع الأكواد داخل كتل محددة باللغة.`;
 
@@ -379,6 +655,11 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     if (lastUser) {
       lastUser.parts.push({ inlineData: { mimeType: attachment.mimeType, data: attachment.data } });
     }
+  }
+
+  if (liveContext) {
+    const lastUser = [...contents].reverse().find((c) => c.role === 'user');
+    lastUser?.parts.push({ text: liveContext });
   }
 
   try {
@@ -398,7 +679,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     if (!raw.trim()) {
       return res.status(502).json({ error: 'لم يصل رد من النموذج. أعد المحاولة.' });
     }
-    const text = appendSources(raw, extractSources(result));
+    const text = appendSources(raw, [...extractSources(result), ...freeSources]);
     return res.status(200).json({ text });
   } catch (error) {
     const mapped = mapError(error);
