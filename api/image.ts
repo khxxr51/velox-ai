@@ -3,9 +3,10 @@ const FLUX_MODEL = '@cf/black-forest-labs/flux-1-schnell';
 const MAX_PROMPT_CHARS = 2000;
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 15;
-// The handler's maxDuration is 60s (vercel.json), so both attempts together must stay below it.
-const LUCID_TIMEOUT_MS = 32_000;
-const FLUX_TIMEOUT_MS = 22_000;
+// The whole request must stay under Vercel's 10s hard limit: 7s for Lucid Origin, then the
+// remainder for the FLUX fallback, with a small margin for JSON/base64 overhead.
+const LUCID_TIMEOUT_MS = 7_000;
+const FLUX_TIMEOUT_MS = 2_900;
 const SHORT_PROMPT_CHARS = 120;
 const QUALITY_SUFFIX =
   ', masterpiece, ultra-detailed, photorealistic lighting, rich textures, 8k uhd, sharp focus, professional composition';
@@ -165,17 +166,18 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
 
   const boostedPrompt = boostPrompt(prompt);
 
-  // Primary: Leonardo Lucid Origin at 1120x1120, 25 steps — highest free quality. Any failure
-  // (timeout, quota, bad response format) silently falls back to FLUX.1 [schnell] at max steps.
+  // Primary: Leonardo Lucid Origin at 896x896, 14 steps — fast enough for the 10s budget while
+  // keeping strong quality. Hitting the 7s timeout (or any error) falls back silently to FLUX.1
+  // [schnell] at max steps.
   const image = await (async (): Promise<string> => {
     try {
       return await runModel(
         LUCID_MODEL,
         {
           prompt: boostedPrompt,
-          width: 1120,
-          height: 1120,
-          num_steps: 25,
+          width: 896,
+          height: 896,
+          num_steps: 14,
           guidance: 4.5,
         },
         accountId,
