@@ -4,8 +4,8 @@ import { GoogleGenAI } from '@google/genai';
 const MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite'];
 const ATTEMPT_TIMEOUT_MS = 5000;
 const SEARCH_ATTEMPT_TIMEOUT_MS = 15000;
-const FREE_SEARCH_TIMEOUT_MS = 6000;
-const FREE_WEATHER_TIMEOUT_MS = 5000;
+const FREE_SEARCH_TIMEOUT_MS = 3000;
+const FREE_WEATHER_TIMEOUT_MS = 3000;
 const MAX_FREE_RESULTS = 5;
 
 type GenerateParams = Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>;
@@ -260,11 +260,9 @@ const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
 async function fetchText(url: string, timeoutMs: number, extraHeaders: Record<string, string> = {}): Promise<string | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(url, {
-      signal: controller.signal,
+      signal: AbortSignal.timeout(timeoutMs),
       redirect: 'follow',
       headers: {
         'User-Agent': BROWSER_UA,
@@ -277,8 +275,16 @@ async function fetchText(url: string, timeoutMs: number, extraHeaders: Record<st
     return await response.text();
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
+  }
+}
+
+async function fetchJson<T>(url: string, timeoutMs: number): Promise<T | null> {
+  const raw = await fetchText(url, timeoutMs, { Accept: 'application/json' });
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
   }
 }
 
@@ -401,14 +407,18 @@ async function searchWikipedia(query: string): Promise<FreeResult[]> {
 async function fetchFreeSearch(query: string): Promise<FreeResult[]> {
   // Run the free engines in parallel for speed; prefer DuckDuckGo and fall back when it is
   // blocked or rate-limited on the current network (common for datacenter IPs).
-  const [duck, instant, wiki] = await Promise.all([
-    searchDuckDuckGo(query),
-    searchDuckDuckGoInstant(query),
-    searchWikipedia(query),
-  ]);
-  if (duck.length) return duck;
-  if (instant.length) return instant;
-  return wiki;
+  try {
+    const [duck, instant, wiki] = await Promise.all([
+      searchDuckDuckGo(query),
+      searchDuckDuckGoInstant(query),
+      searchWikipedia(query),
+    ]);
+    if (duck.length) return duck;
+    if (instant.length) return instant;
+    return wiki;
+  } catch {
+    return [];
+  }
 }
 
 const WEATHER_INTENT =
@@ -443,23 +453,99 @@ function detectWeatherQuestion(text: string): string | null | undefined {
   return extractWeatherLocation(text);
 }
 
+const WEATHER_CODES: Record<number, string> = {
+  0: 'صحو',
+  1: 'صحو غالباً',
+  2: 'غيوم متفرقة',
+  3: 'غائم',
+  45: 'ضباب',
+  48: 'ضباب متجمد',
+  51: 'رذاذ خفيف',
+  53: 'رذاذ',
+  55: 'رذاذ كثيف',
+  56: 'رذاذ متجمد خفيف',
+  57: 'رذاذ متجمد',
+  61: 'أمطار خفيفة',
+  63: 'أمطار',
+  65: 'أمطار غزيرة',
+  66: 'أمطار متجمدة خفيفة',
+  67: 'أمطار متجمدة',
+  71: 'ثلوج خفيفة',
+  73: 'ثلوج',
+  75: 'ثلوج كثيفة',
+  77: 'حبيبات ثلجية',
+  80: 'زخات مطر خفيفة',
+  81: 'زخات مطر',
+  82: 'زخات مطر غزيرة',
+  85: 'زخات ثلج خفيفة',
+  86: 'زخات ثلج',
+  95: 'عاصفة رعدية',
+  96: 'عاصفة رعدية مع برد',
+  99: 'عاصفة رعدية شديدة مع برد',
+};
+
+interface GeocodeResponse {
+  results?: Array<{ latitude?: number; longitude?: number; name?: string; country?: string }>;
+}
+
+interface ForecastResponse {
+  current?: {
+    temperature_2m?: number;
+    apparent_temperature?: number;
+    relative_humidity_2m?: number;
+    precipitation?: number;
+    weather_code?: number;
+    wind_speed_10m?: number;
+  };
+}
+
+async function resolveWeather(city: string): Promise<string | null> {
+  try {
+    const geo = await fetchJson<GeocodeResponse>(
+      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=ar&format=json`,
+      FREE_WEATHER_TIMEOUT_MS,
+    );
+    const place = geo?.results?.[0];
+    if (typeof place?.latitude !== 'number' || typeof place.longitude !== 'number') return null;
+    const forecast = await fetchJson<ForecastResponse>(
+      `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m&timezone=auto`,
+      FREE_WEATHER_TIMEOUT_MS,
+    );
+    const current = forecast?.current;
+    if (!current || typeof current.temperature_2m !== 'number') return null;
+    const label = WEATHER_CODES[current.weather_code ?? -1] ?? 'حالة جوية غير معروفة';
+    const parts = [`${label}، الحرارة ${Math.round(current.temperature_2m)}°م`];
+    if (typeof current.apparent_temperature === 'number') parts.push(`المحسوسة ${Math.round(current.apparent_temperature)}°م`);
+    if (typeof current.relative_humidity_2m === 'number') parts.push(`الرطوبة ${Math.round(current.relative_humidity_2m)}%`);
+    if (typeof current.wind_speed_10m === 'number') parts.push(`الرياح ${Math.round(current.wind_speed_10m)} كم/س`);
+    if (typeof current.precipitation === 'number' && current.precipitation > 0) parts.push(`هطول ${current.precipitation} مم`);
+    return `${place.name || city}: ${parts.join('، ')}`.slice(0, 200);
+  } catch {
+    return null;
+  }
+}
+
 async function fetchWeather(city: string | null): Promise<string | null> {
-  const target = city ? encodeURIComponent(city) : '';
-  // wttr.in serves an HTML page to browser user agents; use a curl-like UA to get format=3 text.
-  const raw = await fetchText(`https://wttr.in/${target}?format=3`, FREE_WEATHER_TIMEOUT_MS, {
-    'User-Agent': 'curl/8.4.0',
-    Accept: 'text/plain,*/*',
+  if (!city) return null;
+  // Hard 3s budget for the whole lookup so a slow geocoding or forecast call can never delay
+  // the Gemini reply; on timeout the live weather is simply omitted.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), FREE_WEATHER_TIMEOUT_MS);
   });
-  if (!raw || /^\s*<(?:!doctype|html)/i.test(raw)) return null;
-  const line = raw.split('\n').map((part) => part.trim()).find(Boolean) ?? '';
-  if (!line || /unknown location|location not found/i.test(line)) return null;
-  return line.slice(0, 200);
+  try {
+    return await Promise.race([resolveWeather(city), deadline]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function buildLiveContext(results: FreeResult[], weather: string | null): { text: string; sources: WebSource[] } {
   const blocks: string[] = [];
   const sources: WebSource[] = [];
-  if (weather) blocks.push(`- الطقس الآن (wttr.in): ${weather}`);
+  if (weather) blocks.push(`- الطقس الآن (Open-Meteo): ${weather}`);
   if (results.length) {
     blocks.push('نتائج بحث ويب حية من الإنترنت (مقتطفات مجانية):');
     results.forEach((item, index) => {
@@ -623,15 +709,20 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   let freeSources: WebSource[] = [];
   let liveContext = '';
   if (webSearch) {
-    const question = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
-    const weatherLocation = detectWeatherQuestion(question);
-    const [searchResults, weatherLine] = await Promise.all([
-      question.trim() ? fetchFreeSearch(question) : Promise.resolve<FreeResult[]>([]),
-      weatherLocation === undefined ? Promise.resolve(null) : fetchWeather(weatherLocation),
-    ]);
-    const live = buildLiveContext(searchResults, weatherLine);
-    liveContext = live.text;
-    freeSources = live.sources;
+    try {
+      const question = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+      const weatherLocation = detectWeatherQuestion(question);
+      const [searchResults, weatherLine] = await Promise.all([
+        question.trim() ? fetchFreeSearch(question) : Promise.resolve<FreeResult[]>([]),
+        weatherLocation === undefined ? Promise.resolve(null) : fetchWeather(weatherLocation),
+      ]);
+      const live = buildLiveContext(searchResults, weatherLine);
+      liveContext = live.text;
+      freeSources = live.sources;
+    } catch {
+      // Live context is optional: if search or weather is slow/blocked, skip it silently
+      // and answer through Gemini without ever failing the request.
+    }
   }
 
   const tone = typeof body.settings?.tone === 'string' ? cleanText(body.settings.tone).slice(0, 80) : 'متوازن وودود';
