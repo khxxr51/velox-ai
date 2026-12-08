@@ -1,14 +1,15 @@
 const FLUX_MODEL = '@cf/black-forest-labs/flux-1-schnell';
-// Free, keyless FLUX endpoint used once Workers AI fails or the daily neuron quota runs out.
-const POLLINATIONS_BASE = 'https://image.pollinations.ai/prompt';
-// Cloudflare rejects oversized prompts: everything is hard-clamped to 450 chars, and the
-// quality booster only applies to short prompts (<= 120 chars).
-const MAX_PROMPT_CHARS = 450;
+// Second engine: the same FLUX.1 family on Hugging Face, only reached when every
+// Cloudflare account has failed or exhausted its daily quota.
+const HF_MODEL = 'black-forest-labs/FLUX.1-schnell';
+const HF_ENDPOINT = `https://router.huggingface.co/hf-inference/models/${HF_MODEL}`;
+// FLUX.1 [schnell] on Workers AI only reads the first 480 characters reliably.
+const MAX_PROMPT_CHARS = 480;
 const BOOST_MAX_CHARS = 120;
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 60;
 const FLUX_TIMEOUT_MS = 8_000;
-const POLLINATIONS_TIMEOUT_MS = 12_000;
+const HF_TIMEOUT_MS = 20_000;
 const QUALITY_SUFFIX =
   ', masterpiece, ultra-detailed, photorealistic lighting, rich textures, 8k uhd, sharp focus, professional composition';
 
@@ -34,6 +35,7 @@ type CloudflarePayload = {
 };
 
 type GeneratedImage = { base64: string; mime: string };
+type CloudflareAccount = { accountId: string; apiToken: string; position: number };
 
 const hits = new Map<string, number[]>();
 
@@ -54,8 +56,8 @@ function isRateLimited(ip: string): boolean {
   return false;
 }
 
-// Prompts over 120 chars are already descriptive: return them as-is (hard-clamped to 450).
-// Only short prompts get the quality suffix, and the result never exceeds the 450-char limit.
+// Prompts over 120 chars are already descriptive: return them as-is (hard-clamped to 480).
+// Only short prompts get the quality suffix, and the result never exceeds the 480-char limit.
 function boostPrompt(prompt: string): string {
   const cleaned = prompt.trim().replace(/\s+/g, ' ');
   if (cleaned.length === 0) return '';
@@ -66,6 +68,31 @@ function boostPrompt(prompt: string): string {
   const baseLimit = MAX_PROMPT_CHARS - QUALITY_SUFFIX.length;
   const base = cleaned.length > baseLimit ? cleaned.slice(0, baseLimit).trimEnd() : cleaned;
   return `${base}${QUALITY_SUFFIX}`.slice(0, MAX_PROMPT_CHARS);
+}
+
+function splitEnv(value: string | undefined): string[] {
+  return (value || '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+// CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN accept comma-separated lists that are
+// paired by position (id1,id2 -> token1,token2). Extra entries on either side are ignored.
+function parseAccounts(): CloudflareAccount[] {
+  const ids = splitEnv(process.env.CLOUDFLARE_ACCOUNT_ID);
+  const tokens = splitEnv(process.env.CLOUDFLARE_API_TOKEN);
+  const count = Math.min(ids.length, tokens.length);
+  if (ids.length !== tokens.length) {
+    console.warn(
+      `[api/image] ${ids.length} account id(s) vs ${tokens.length} token(s) configured; using the first ${count} pair(s)`,
+    );
+  }
+  return Array.from({ length: count }, (_, index) => ({
+    accountId: ids[index],
+    apiToken: tokens[index],
+    position: index + 1,
+  }));
 }
 
 function toBase64String(value: unknown): string {
@@ -170,23 +197,67 @@ async function runModel(
   throw new ModelError(model, response.status, detail);
 }
 
-// Keyless FLUX fallback. Pollinations answers with raw image/jpeg bytes, so the response is
-// wrapped straight into base64; a random seed keeps identical prompts from hitting the cache.
-async function runPollinations(prompt: string, timeoutMs: number): Promise<GeneratedImage> {
-  const seed = Math.floor(Math.random() * 1_000_000_000);
-  const url = `${POLLINATIONS_BASE}/${encodeURIComponent(prompt)}?width=1024&height=1024&model=flux&nologo=true&seed=${seed}`;
-  const response = await fetch(url, {
-    method: 'GET',
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  const raw = Buffer.from(await response.arrayBuffer());
-  if (!response.ok) {
-    throw new ModelError('pollinations', response.status, raw.toString('utf8').slice(0, 200));
+// Rotates through every Cloudflare account in order. A 429 means that account spent its
+// daily neuron quota, so the next account is tried immediately without logging. Other
+// failures are logged and skipped the same way: one bad token cannot break the chain.
+async function runCloudflare(prompt: string): Promise<GeneratedImage> {
+  const accounts = parseAccounts();
+  if (accounts.length === 0) {
+    throw new Error('Cloudflare credentials are not configured');
   }
-  const contentType = (response.headers.get('content-type') || '').toLowerCase();
-  const mime = sniffMime(raw) || (contentType.startsWith('image/') ? contentType.split(';')[0] : '');
+
+  let lastError: unknown = null;
+  for (const account of accounts) {
+    try {
+      return await runModel(
+        FLUX_MODEL,
+        { prompt: prompt.slice(0, MAX_PROMPT_CHARS), steps: 4 },
+        account.accountId,
+        account.apiToken,
+        FLUX_TIMEOUT_MS,
+      );
+    } catch (error) {
+      lastError = error;
+      const quotaExhausted = error instanceof ModelError && error.status === 429;
+      if (!quotaExhausted) {
+        console.warn(`[api/image] Cloudflare account #${account.position} failed (${describeError(error)})`);
+      }
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('every Cloudflare account failed');
+}
+
+// Same FLUX.1 quality through Hugging Face's inference router. Success is raw image bytes;
+// failures are JSON, so the body is parsed only when the status is not OK.
+async function runHuggingFace(prompt: string, token: string): Promise<GeneratedImage> {
+  const response = await fetch(HF_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ inputs: prompt.slice(0, MAX_PROMPT_CHARS) }),
+    signal: AbortSignal.timeout(HF_TIMEOUT_MS),
+  });
+
+  const raw = Buffer.from(await response.arrayBuffer());
+
+  if (!response.ok) {
+    let detail = '';
+    try {
+      const payload = JSON.parse(raw.toString('utf8')) as { error?: unknown; message?: unknown };
+      const value = payload?.error ?? payload?.message;
+      detail = typeof value === 'string' ? value : '';
+    } catch {
+      detail = raw.toString('utf8').slice(0, 200);
+    }
+    throw new ModelError('huggingface', response.status, detail);
+  }
+
+  const mime = sniffMime(raw);
   if (!mime) {
-    throw new ModelError('pollinations', response.status, 'returned no image');
+    throw new ModelError('huggingface', response.status, 'returned no image');
   }
   return { base64: raw.toString('base64'), mime };
 }
@@ -208,45 +279,33 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(400).json({ error: 'يرجى إرسال وصف الصورة المطلوب.' });
   }
 
-  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || '';
-  const apiToken = process.env.CLOUDFLARE_API_TOKEN || '';
-
   const finalPrompt = boostPrompt(prompt);
+  const hfToken = (process.env.HF_TOKEN || '').trim();
 
-  // Two-tier chain that outlives the Cloudflare quota:
-  //   1. FLUX.1 [schnell] at 4 steps — the cheapest high-quality Workers AI option, so the
-  //      10,000 daily free neurons last ~15x longer than lucid-origin.
-  //   2. Pollinations FLUX — free and keyless, used immediately on any failure (quota 429,
-  //      retired model, timeout, missing credentials) so image generation never stops.
+  // Two-tier chain that keeps professional FLUX.1 quality at all times:
+  //   1. flux-1-schnell at 4 steps across every configured Cloudflare account, rotating
+  //      instantly on quota exhaustion (429) so ~150 images/day are available per account.
+  //   2. The same FLUX.1-schnell on Hugging Face, reached only once every account is spent.
   let lastError: unknown = null;
-  const image = await (async (): Promise<GeneratedImage | null> => {
-    if (accountId && apiToken) {
-      try {
-        return await runModel(
-          FLUX_MODEL,
-          { prompt: finalPrompt, steps: 4 },
-          accountId,
-          apiToken,
-          FLUX_TIMEOUT_MS,
-        );
-      } catch (fluxError) {
-        lastError = fluxError;
-        console.warn(`[api/image] ${FLUX_MODEL} failed (${describeError(fluxError)}), falling back to pollinations`);
-      }
-    } else {
-      lastError = new Error('Cloudflare credentials are not configured');
-      console.warn('[api/image] Cloudflare credentials missing, using pollinations directly');
-    }
-
+  const attempt = async (name: string, run: () => Promise<GeneratedImage>): Promise<GeneratedImage | null> => {
     try {
-      return await runPollinations(finalPrompt, POLLINATIONS_TIMEOUT_MS);
-    } catch (pollinationsError) {
-      lastError = pollinationsError;
-      console.error(`[api/image] pollinations failed too (${describeError(pollinationsError)})`);
+      return await run();
+    } catch (error) {
+      lastError = error;
+      console.warn(`[api/image] ${name} failed (${describeError(error)})`);
+      return null;
     }
+  };
 
-    return null;
-  })();
+  let image = await attempt('cloudflare', () => runCloudflare(finalPrompt));
+
+  if (!image) {
+    if (hfToken) {
+      image = await attempt('huggingface', () => runHuggingFace(finalPrompt, hfToken));
+    } else {
+      console.warn('[api/image] HF_TOKEN is not configured; no remaining fallback');
+    }
+  }
 
   if (!image) {
     return res.status(502).json({ error: `تعذّر توليد الصورة: ${describeError(lastError)}` });
