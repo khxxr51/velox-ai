@@ -11,17 +11,7 @@ const BYOK_TIMEOUT_MS = 8_000;
 // The whole Cloudflare phase (BYOK + all shared accounts) shares this budget so the
 // function always answers quickly even on Vercel's 10s free plan.
 const CLOUDFLARE_BUDGET_MS = 7_000;
-// Tier 2: keyless Pollinations Classic image API. Free anonymous calls are capped at
-// 768x768 (larger sizes are silently clamped) and limited to one image per IP every 45s,
-// after which it answers 402 with Retry-After -- which is why AI Horde stays the last tier.
-// A cold generation measures ~12s, so the 9s guess was raised to 15s to actually finish.
-const POLLINATIONS_BASE = 'https://image.pollinations.ai/prompt';
-const POLLINATIONS_TIMEOUT_MS = 15_000;
-const POLLINATIONS_SIZE = 768;
-const POLLINATIONS_PROMPT_MAX = 260;
-const POLLINATIONS_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-// Tier 3: unlimited, keyless fallback network. The public guest key is officially provided
+// Tier 2: unlimited, keyless fallback network. The public guest key is officially provided
 // by AI Horde and needs no signup; anonymous jobs simply get the lowest queue priority.
 const HORDE_BASE = 'https://aihorde.net/api/v2';
 const HORDE_API_KEY = '0000000000';
@@ -279,56 +269,6 @@ async function runCloudflare(prompt: string, deadline: number): Promise<Generate
   throw lastError instanceof Error ? lastError : new Error('every Cloudflare account failed');
 }
 
-// ---------- Pollinations: keyless byte relay ----------
-
-function cleanPollinationsPrompt(prompt: string): string {
-  return prompt
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, POLLINATIONS_PROMPT_MAX);
-}
-
-// Fetches the JPEG/PNG once, server-side, and hands the browser ready base64 bytes. The
-// user's machine never contacts Pollinations, so no CORS or ad-blocker can break the image.
-async function runPollinations(prompt: string): Promise<GeneratedImage> {
-  const clean = cleanPollinationsPrompt(prompt);
-  if (!clean) throw new ModelError('pollinations', 400, 'empty prompt');
-
-  const seed = Math.floor(Math.random() * 999_999);
-  const url =
-    `${POLLINATIONS_BASE}/${encodeURIComponent(clean)}` +
-    `?width=${POLLINATIONS_SIZE}&height=${POLLINATIONS_SIZE}&model=flux&nologo=true&private=true&seed=${seed}`;
-
-  const response = await fetch(url, {
-    signal: AbortSignal.timeout(POLLINATIONS_TIMEOUT_MS),
-    headers: {
-      'User-Agent': POLLINATIONS_UA,
-      Accept: 'image/jpeg,image/png,image/*',
-    },
-  });
-
-  const contentType = (response.headers.get('content-type') || '').toLowerCase();
-  const raw = Buffer.from(await response.arrayBuffer());
-
-  // Some Pollinations edge nodes deliver the finished JPEG together with a 5xx status, so
-  // a valid image body always wins; only non-image bodies are treated as failures.
-  const binaryMime = sniffMime(raw);
-  if (binaryMime) {
-    return { base64: raw.toString('base64'), mime: binaryMime };
-  }
-
-  if (!response.ok) {
-    throw new ModelError('pollinations', response.status, raw.toString('utf8').slice(0, 200));
-  }
-
-  if (contentType.startsWith('image/') && raw.length > 0) {
-    return { base64: raw.toString('base64'), mime: 'image/jpeg' };
-  }
-
-  throw new ModelError('pollinations', response.status, 'returned no image');
-}
-
 // ---------- AI Horde: submit-only, the browser polls ----------
 
 async function hordeFetch(path: string, init: RequestInit = {}): Promise<Response> {
@@ -431,13 +371,12 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(400).json({ error: 'بيانات مفتاح Cloudflare غير صالحة. تحقق من Account ID و API Token.' });
   }
 
-  // Three-tier chain that always answers immediately (an optional BYOK account is tried
+  // Two-engine chain that always answers immediately (an optional BYOK account is tried
   // first):
-  //   1. Shared server accounts, rotated instantly on quota exhaustion (429).
-  //   2. Pollinations "flux": fetched here and relayed as base64 in ~4s, keyless.
-  //   3. AI Horde: the job is queued and its id is returned as { pending, hordeId } in
-  //      well under a second. The browser polls until the image is ready, so the request
-  //      never waits inside Vercel (immune to the 10s free-plan limit).
+  //   1. Shared Cloudflare accounts, rotated instantly on quota exhaustion (429).
+  //   2. AI Horde: the 768x768 SDXL job is queued and its id is returned as
+  //      { pending, hordeId } in well under a second. The browser polls until the image is
+  //      ready, so the request never waits inside Vercel (immune to the 10s free-plan limit).
   let lastError: unknown = null;
   const attempt = async (name: string, run: () => Promise<GeneratedImage>): Promise<GeneratedImage | null> => {
     try {
@@ -463,9 +402,8 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
 
   if (!image) image = await attempt('cloudflare', () => runCloudflare(finalPrompt, cloudflareDeadline));
 
-  if (!image) image = await attempt('pollinations', () => runPollinations(finalPrompt));
-
-  // Only when both keyless tiers failed: queue the SDXL job and let the browser poll it.
+  // Cloudflare is out of quota (or not configured): queue the SDXL job and let the
+  // browser poll it.
   if (!image) {
     try {
       const hordeId = await startHordeJob(finalPrompt);
