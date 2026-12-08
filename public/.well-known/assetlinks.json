@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "app.vercel.velox_ai_five.twa",
+        "sha256_cert_fingerprints": ["BB:1F:60:4A:94:E8:C5:DB:78:19:55:46:D2:FE:DE:F5:FD:54:6F:0F:4A:A7:22:2E:C0:C7:CC:AA:4C:AA:AA:24"]
+      }
+    }]
