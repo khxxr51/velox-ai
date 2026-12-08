@@ -467,7 +467,7 @@ export default function App() {
     if (words.length === 0) return;
     let shown = 0;
     setRevealCounts((p) => ({ ...p, [id]: 0 }));
-    const chunk = Math.max(1, Math.ceil(words.length / 140));
+    const chunk = 4;
     const timer = window.setInterval(() => {
       shown += chunk;
       if (shown >= words.length) {
@@ -480,7 +480,7 @@ export default function App() {
       } else {
         setRevealCounts((p) => ({ ...p, [id]: shown }));
       }
-    }, 24);
+    }, 15);
     typerRef.current[id] = timer;
   };
 

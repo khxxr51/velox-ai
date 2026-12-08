@@ -1,8 +1,24 @@
 import { GoogleGenAI } from '@google/genai';
 
-const MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-3.5-flash-lite'];
+const MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+const ATTEMPT_TIMEOUT_MS = 6000;
 
 type GenerateParams = Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>;
+
+class ModelTimeoutError extends Error {
+  constructor(model: string, ms: number) {
+    super(`timeout after ${ms}ms on ${model}`);
+    this.name = 'ModelTimeoutError';
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, model: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ModelTimeoutError(model, ms)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 
 function errorCode(error: unknown): number | null {
   const err = error as { status?: unknown; code?: unknown; error?: { code?: unknown } } | null;
@@ -12,23 +28,27 @@ function errorCode(error: unknown): number | null {
 }
 
 function shouldTryFallback(error: unknown): boolean {
+  if (error instanceof ModelTimeoutError) return true;
   const code = errorCode(error);
   if (code !== null) return code === 404 || code === 408 || code === 429 || code >= 500;
   const raw = error instanceof Error ? error.message : String(error);
-  return /NOT_FOUND|UNAVAILABLE|OVERLOADED|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED|INTERNAL|fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|socket hang up|network/i.test(
+  return /NOT_FOUND|UNAVAILABLE|OVERLOADED|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED|INTERNAL|fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|socket hang up|network|timeout/i.test(
     raw,
   );
 }
 
 async function generateStable(ai: GoogleGenAI, params: GenerateParams) {
   let lastError: unknown = null;
-  for (const model of MODELS) {
+  for (let index = 0; index < MODELS.length; index++) {
+    const model = MODELS[index];
+    const isLast = index === MODELS.length - 1;
+    const call = ai.models.generateContent({ ...params, model });
     try {
-      return await ai.models.generateContent({ ...params, model });
+      return await (isLast ? call : withTimeout(call, ATTEMPT_TIMEOUT_MS, model));
     } catch (error) {
       lastError = error;
       if (!shouldTryFallback(error)) throw error;
-      console.warn(`[api/chat] ${model} failed (${errorCode(error) ?? 'network'}), trying next fallback model`);
+      console.warn(`[api/chat] ${model} failed (${error instanceof ModelTimeoutError ? 'timeout' : errorCode(error) ?? 'network'}), trying next fallback model`);
     }
   }
   throw lastError;
