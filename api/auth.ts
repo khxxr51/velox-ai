@@ -16,8 +16,56 @@ type ProxyConfig = { url: string; key: string };
 
 type ProxyResult = { status: number; payload: Record<string, unknown> };
 
-const DEFAULT_SUPABASE_URL = 'https://bzuffzoguoknpkfygbuf.supabase.co';
+type UpstreamResult = { ok: boolean; status: number; data: any; text: string };
+
+const FALLBACK_SUPABASE_URL = 'https://bzuffzoguoknpkfygbuf.supabase.co';
+const FALLBACK_SUPABASE_ANON_KEY =
+  'استبدل_هذا_بمفتاح_anon_الطويل_من_ملف_env_أو_src/lib/supabase.ts';
 const UPSTREAM_TIMEOUT_MS = 15_000;
+
+function cleanEnvValue(value: string | undefined): string {
+  return (value || '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
+}
+
+// A project ref is the 20-char id in https://<ref>.supabase.co. Users sometimes paste the
+// dashboard URL (supabase.com/dashboard/project/<ref>) into env vars, and that host answers
+// 200 HTML, which used to surface as "no session". Normalize back to the API host.
+function resolveSupabaseUrl(): string {
+  const raw = cleanEnvValue(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
+  if (!raw) return FALLBACK_SUPABASE_URL;
+
+  const bareRef = raw.match(/^[a-z0-9]{20}$/i);
+  if (bareRef) return `https://${bareRef[0].toLowerCase()}.supabase.co`;
+
+  let parsed: URL | null = null;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    parsed = null;
+  }
+  if (parsed) {
+    if (/^[a-z0-9]{20}\.supabase\.co$/i.test(parsed.hostname)) {
+      return `https://${parsed.hostname.toLowerCase()}`;
+    }
+    const refFromPath = parsed.pathname.match(/\/project\/([a-z0-9]{20})/i);
+    if (refFromPath) return `https://${refFromPath[1].toLowerCase()}.supabase.co`;
+  }
+
+  console.warn('[api/auth] Ignoring unusable SUPABASE_URL:', raw);
+  return FALLBACK_SUPABASE_URL;
+}
+
+function resolveSupabaseKey(): string {
+  const raw = cleanEnvValue(process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY);
+  if (raw && raw.length >= 20 && !/\s/.test(raw) && !raw.startsWith('استبدل')) return raw;
+  return FALLBACK_SUPABASE_ANON_KEY;
+}
+
+const SUPABASE_URL = resolveSupabaseUrl();
+const SUPABASE_ANON_KEY = resolveSupabaseKey();
+const SUPABASE_KEY_IS_PLACEHOLDER = SUPABASE_ANON_KEY.startsWith('استبدل');
+
+const PROXY_CONFIG: ProxyConfig = { url: SUPABASE_URL, key: SUPABASE_ANON_KEY };
 
 function parseBody(raw: unknown): Record<string, unknown> {
   if (typeof raw === 'string') {
@@ -35,7 +83,7 @@ function parseBody(raw: unknown): Record<string, unknown> {
   return {};
 }
 
-async function callSupabase(url: string, init: RequestInit): Promise<{ ok: boolean; status: number; data: any } | null> {
+async function callSupabase(url: string, init: RequestInit): Promise<UpstreamResult | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
   try {
@@ -47,7 +95,7 @@ async function callSupabase(url: string, init: RequestInit): Promise<{ ok: boole
     } catch {
       data = null;
     }
-    return { ok: response.ok, status: response.status, data };
+    return { ok: response.ok, status: response.status, data, text };
   } catch (error) {
     console.error('[api/auth] Supabase request failed:', error instanceof Error ? error.message : error);
     return null;
@@ -56,12 +104,19 @@ async function callSupabase(url: string, init: RequestInit): Promise<{ ok: boole
   }
 }
 
-function upstreamError(data: any, fallback: string): string {
-  if (data && typeof data === 'object') {
-    const message = data.msg || data.error_description || data.message;
+// Raw Supabase body, so the UI shows the exact cause instead of a vague message.
+function describeUpstream(result: UpstreamResult): string {
+  if (result.data !== null && result.data !== undefined) return JSON.stringify(result.data);
+  if (result.text) return result.text.slice(0, 800);
+  return 'null';
+}
+
+function upstreamError(result: UpstreamResult, fallback: string): string {
+  if (result.data && typeof result.data === 'object') {
+    const message = result.data.msg || result.data.error_description || result.data.message || result.data.error;
     if (typeof message === 'string' && message.trim()) return message;
   }
-  return fallback;
+  return `${fallback} — Supabase response: ${describeUpstream(result)}`;
 }
 
 type SessionData = { accessToken: string; refreshToken: string; user: any; expiresAt: number };
@@ -107,63 +162,53 @@ function authHeaders(config: ProxyConfig): Record<string, string> {
   };
 }
 
+function noSessionResult(status: number, result: UpstreamResult): ProxyResult {
+  return { status, payload: { error: `Supabase response: ${describeUpstream(result)}` } };
+}
+
 async function loginWithPassword(config: ProxyConfig, email: string, password: string): Promise<ProxyResult> {
-  const response = await callSupabase(`${config.url}/auth/v1/token?grant_type=password`, {
+  const result = await callSupabase(`${config.url}/auth/v1/token?grant_type=password`, {
     method: 'POST',
     headers: authHeaders(config),
     body: JSON.stringify({ email, password }),
   });
-  if (!response) return { status: 504, payload: { error: 'تعذّر الوصول إلى Supabase من الخادم.' } };
-  if (!response.ok) {
-    return { status: response.status, payload: { error: upstreamError(response.data, 'فشل تسجيل الدخول') } };
+  if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى Supabase من الخادم.' } };
+  if (!result.ok) {
+    return { status: result.status, payload: { error: upstreamError(result, 'فشل تسجيل الدخول') } };
   }
-  const payload = sessionPayload(response.data);
-  if (!payload) return { status: 502, payload: { error: 'استجابة Supabase لا تحتوي على جلسة صالحة.' } };
+  const payload = sessionPayload(result.data);
+  if (!payload) return noSessionResult(502, result);
   return { status: 200, payload };
 }
 
 async function signupWithPassword(config: ProxyConfig, email: string, password: string): Promise<ProxyResult> {
-  const response = await callSupabase(`${config.url}/auth/v1/signup`, {
+  const result = await callSupabase(`${config.url}/auth/v1/signup`, {
     method: 'POST',
     headers: authHeaders(config),
     body: JSON.stringify({ email, password }),
   });
-  if (!response) return { status: 504, payload: { error: 'تعذّر الوصول إلى Supabase من الخادم.' } };
+  if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى Supabase من الخادم.' } };
 
-  if (response.ok) {
-    const payload = sessionPayload(response.data);
-    if (payload) return { status: 200, payload };
+  if (!result.ok) {
+    return { status: result.status, payload: { error: upstreamError(result, 'فشل إنشاء الحساب') } };
   }
 
-  // Signup gave no session (confirm-email flow) or the email is already registered:
-  // log in with the same credentials so the user gets a working session right away.
+  const direct = sessionPayload(result.data);
+  if (direct) return { status: 200, payload: direct };
+
+  // Signup succeeded without tokens (e.g. "Confirm email" is on): log in with the same
+  // credentials so the user still gets a session immediately if the account is active.
   const loginResult = await loginWithPassword(config, email, password);
   if (loginResult.status === 200) return loginResult;
-
-  if (!response.ok) {
-    const message = upstreamError(response.data, 'فشل إنشاء الحساب');
-    return {
-      status: response.status,
-      payload: {
-        error: /already registered|already exists/i.test(message)
-          ? 'هذا البريد مسجّل مسبقاً، اختر تسجيل الدخول.'
-          : message,
-      },
-    };
+  if (loginResult.payload.error && !String(loginResult.payload.error).startsWith('Supabase response:')) {
+    return loginResult;
   }
-
-  return {
-    status: 400,
-    payload: {
-      error:
-        'هذا البريد مسجّل مسبقاً أو ينتظر تأكيد البريد. اختر «تسجيل الدخول» أو عطّل «Confirm email» في إعدادات Supabase.',
-    },
-  };
+  return noSessionResult(502, result);
 }
 
 async function getChats(config: ProxyConfig, accessToken: string, userId: string): Promise<ProxyResult> {
   const url = `${config.url}/rest/v1/user_chats?user_id=eq.${encodeURIComponent(userId)}&select=chats_data`;
-  const response = await callSupabase(url, {
+  const result = await callSupabase(url, {
     method: 'GET',
     headers: {
       apikey: config.key,
@@ -171,11 +216,11 @@ async function getChats(config: ProxyConfig, accessToken: string, userId: string
       Accept: 'application/json',
     },
   });
-  if (!response) return { status: 504, payload: { error: 'تعذّر الوصول إلى Supabase من الخادم.' } };
-  if (!response.ok) {
-    return { status: response.status, payload: { error: upstreamError(response.data, 'فشل جلب المحادثات') } };
+  if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى Supabase من الخادم.' } };
+  if (!result.ok) {
+    return { status: result.status, payload: { error: upstreamError(result, 'فشل جلب المحادثات') } };
   }
-  const rows = Array.isArray(response.data) ? response.data : [];
+  const rows = Array.isArray(result.data) ? result.data : [];
   return { status: 200, payload: { chats: rows[0]?.chats_data ?? null } };
 }
 
@@ -185,7 +230,7 @@ async function saveChats(
   userId: string,
   chats: unknown[],
 ): Promise<ProxyResult> {
-  const response = await callSupabase(`${config.url}/rest/v1/user_chats?on_conflict=user_id`, {
+  const result = await callSupabase(`${config.url}/rest/v1/user_chats?on_conflict=user_id`, {
     method: 'POST',
     headers: {
       apikey: config.key,
@@ -199,22 +244,26 @@ async function saveChats(
       updated_at: new Date().toISOString(),
     }),
   });
-  if (!response) return { status: 504, payload: { error: 'تعذّر الوصول إلى Supabase من الخادم.' } };
-  if (!response.ok) {
-    return { status: response.status, payload: { error: upstreamError(response.data, 'فشل حفظ المحادثات') } };
+  if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى Supabase من الخادم.' } };
+  if (!result.ok) {
+    return { status: result.status, payload: { error: upstreamError(result, 'فشل حفظ المحادثات') } };
   }
   return { status: 200, payload: { ok: true } };
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader?.('Cache-Control', 'no-store');
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || DEFAULT_SUPABASE_URL).trim();
-  const supabaseKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
-  if (!supabaseKey) return res.status(500).json({ error: 'مفتاح Supabase غير مقروء في Vercel' });
+  if (SUPABASE_KEY_IS_PLACEHOLDER) {
+    return res.status(500).json({
+      error:
+        'مفتاح Supabase غير مضبوط: أضف SUPABASE_ANON_KEY أو VITE_SUPABASE_ANON_KEY في متغيرات Vercel ثم أعد النشر.',
+    });
+  }
 
-  const config: ProxyConfig = { url: supabaseUrl.replace(/\/+$/, ''), key: supabaseKey };
+  const config = PROXY_CONFIG;
   const body = parseBody(req.body);
   const action = typeof body.action === 'string' ? body.action : '';
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
@@ -236,19 +285,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (action === 'refresh') {
       const refreshToken = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : '';
       if (!refreshToken) return res.status(401).json({ error: 'انتهت الجلسة. سجّل الدخول من جديد.' });
-      const response = await callSupabase(`${config.url}/auth/v1/token?grant_type=refresh_token`, {
+      const result = await callSupabase(`${config.url}/auth/v1/token?grant_type=refresh_token`, {
         method: 'POST',
         headers: authHeaders(config),
         body: JSON.stringify({ refresh_token: refreshToken }),
       });
-      if (!response) return res.status(504).json({ error: 'تعذّر الوصول إلى Supabase من الخادم.' });
-      if (!response.ok) {
+      if (!result) return res.status(504).json({ error: 'تعذّر الوصول إلى Supabase من الخادم.' });
+      if (!result.ok) {
         return res
-          .status(response.status)
-          .json({ error: upstreamError(response.data, 'انتهت الجلسة. سجّل الدخول من جديد.') });
+          .status(result.status)
+          .json({ error: upstreamError(result, 'انتهت الجلسة. سجّل الدخول من جديد.') });
       }
-      const payload = sessionPayload(response.data);
-      if (!payload) return res.status(401).json({ error: 'انتهت الجلسة. سجّل الدخول من جديد.' });
+      const payload = sessionPayload(result.data);
+      if (!payload) return res.status(502).json(noSessionResult(502, result).payload);
       return res.status(200).json(payload);
     }
 
