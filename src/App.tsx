@@ -1545,7 +1545,7 @@ export default function App() {
 
     setStatusText(editImage ? 'جارٍ تعديل الصورة...' : 'جارٍ توليد الصورة...');
     const editSource = editImage ? await resizeForEdit(editImage) : '';
-    // The image engine lives behind /api/image (Cloudflare Workers AI with an Agnes AI fallback).
+    // The image engine lives behind /api/image (Cloudflare Workers AI).
     // With a clean base64 image (max 768px side) the server switches to image-to-image editing.
     const payload = editSource
       ? { prompt, image: editSource, width: size.width, height: size.height }
