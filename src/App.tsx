@@ -585,7 +585,7 @@ function displayNameFromInput(raw: string): string {
   return (value.includes('@') ? value.split('@')[0] : value).slice(0, 64) || 'مستخدم';
 }
 
-// Supabase messages never reach the UI verbatim: they may contain upstream internals.
+// Fallback for transport failures thrown by fetch, where no Supabase message exists.
 function mapAuthError(message?: string): string {
   const raw = (message || '').toLowerCase();
   if (raw.includes('invalid login credentials')) return 'بيانات الدخول غير صحيحة. تحقق من الاسم وكلمة المرور.';
@@ -1182,10 +1182,14 @@ export default function App() {
           username: displayName,
         });
         if (!ok || !data) {
-          setAuthError(
-            (data && typeof data.error === 'string' && data.error) ||
-              'تعذّر إنشاء الحساب الآن. أعد المحاولة بعد لحظات.',
-          );
+          // Surface the real /api/auth error (it forwards Supabase's own message verbatim).
+          const message =
+            data && typeof data.error === 'string' && data.error
+              ? data.error
+              : data
+                ? JSON.stringify(data)
+                : 'تعذّر الاتصال بالخادم. تحقق من الإنترنت ثم أعد المحاولة.';
+          setAuthError(message);
           return;
         }
         if (!data.session || !data.user) {
@@ -1208,8 +1212,14 @@ export default function App() {
           password,
         });
         if (!ok || !data?.session || !data.user) {
-          const message = (data && typeof data.error === 'string' && data.error) || mapAuthError('');
-          if (status === 401) {
+          const message =
+            data && typeof data.error === 'string' && data.error
+              ? data.error
+              : data
+                ? JSON.stringify(data)
+                : 'تعذّر الاتصال بالخادم. تحقق من الإنترنت ثم أعد المحاولة.';
+          // Supabase rejects bad credentials with 400 (invalid_credentials) or 401.
+          if (status === 400 || status === 401) {
             const count = entry && entry.lockUntil && entry.lockUntil <= now ? 0 : entry?.count || 0;
             const next = count + 1;
             if (next >= MAX_LOGIN_ATTEMPTS) {

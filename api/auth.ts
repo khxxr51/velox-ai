@@ -1,6 +1,7 @@
 // Auth proxy for regions that cannot reach supabase.co directly. The browser only talks to
 // this Vercel function; it forwards Auth/REST calls with the project anon key. Credentials
-// are never logged and upstream error bodies never reach the client.
+// are never logged. Auth failures are passed through verbatim so the UI can show the exact
+// Supabase reason (bad credentials, unconfirmed email, weak password, ...).
 
 import { OFFICIAL_CLIENT, clientIp, guardRateLimit, nodeHeaderGetter, type HeaderGetter } from './_security';
 
@@ -40,13 +41,13 @@ const GENERIC_ERROR = 'تعذّر إكمال العملية الآن. أعد ا�
 const SESSION_EXPIRED = 'انتهت الجلسة. سجّل الدخول من جديد.';
 
 function supabaseConfig(): SupabaseConfig | null {
-  const rawUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
-  const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
-  if (!rawUrl || !anonKey) return null;
+  const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
+  const supabaseKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
+  if (!supabaseUrl || !supabaseKey) return null;
   try {
-    const parsed = new URL(rawUrl);
+    const parsed = new URL(supabaseUrl);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-    return { url: parsed.origin, anonKey };
+    return { url: parsed.origin, anonKey: supabaseKey };
   } catch {
     return null;
   }
@@ -68,12 +69,6 @@ function cleanEmail(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const value = raw.trim().toLowerCase();
   return value.length <= 254 && EMAIL_RE.test(value) ? value : null;
-}
-
-function cleanPassword(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  if (raw.length < 6 || raw.length > 200) return null;
-  return raw;
 }
 
 function cleanAccessToken(raw: unknown): string | null {
@@ -128,14 +123,18 @@ function sessionFromPayload(raw: unknown): ProxySession | null {
   };
 }
 
-function errorInfo(payload: unknown): { code: string; message: string } {
-  if (!payload || typeof payload !== 'object') return { code: '', message: '' };
-  const data = payload as { error_code?: unknown; code?: unknown; msg?: unknown; message?: unknown; error_description?: unknown; error?: unknown };
-  const code =
-    typeof data.error_code === 'string' ? data.error_code : typeof data.code === 'string' ? data.code : '';
-  const parts = [data.msg, data.message, data.error_description, typeof data.error === 'string' ? data.error : '']
-    .filter((part): part is string => typeof part === 'string');
-  return { code, message: parts.join(' ').slice(0, 500) };
+// Verbatim Supabase reason for failed auth calls: msg → error_description → message → raw JSON.
+function upstreamErrorMessage(payload: unknown): string {
+  if (payload && typeof payload === 'object') {
+    const data = payload as { msg?: unknown; error_description?: unknown; message?: unknown };
+    if (typeof data.msg === 'string' && data.msg.trim()) return data.msg.trim().slice(0, 500);
+    if (typeof data.error_description === 'string' && data.error_description.trim()) {
+      return data.error_description.trim().slice(0, 500);
+    }
+    if (typeof data.message === 'string' && data.message.trim()) return data.message.trim().slice(0, 500);
+  }
+  const serialized = JSON.stringify(payload ?? null);
+  return serialized && serialized !== 'null' ? serialized.slice(0, 500) : 'فشل الطلب لدى Supabase دون تفاصيل إضافية.';
 }
 
 async function fetchUpstream(url: string, init: RequestInit): Promise<Response | null> {
@@ -177,9 +176,12 @@ function requireIdentity(
 
 async function handleSignup(body: Record<string, unknown>, config: SupabaseConfig, res: HandlerResponse) {
   const email = cleanEmail(body.email);
-  const password = cleanPassword(body.password);
   if (!email) return res.status(400).json({ error: 'البريد الإلكتروني غير صالح.' });
-  if (!password) return res.status(400).json({ error: 'كلمة المرور يجب أن تكون بين 6 و200 حرف.' });
+  const password = body.password;
+  if (typeof password !== 'string' || password.length < 6) {
+    return res.status(400).json({ error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' });
+  }
+  if (password.length > 200) return res.status(400).json({ error: 'كلمة المرور طويلة جداً.' });
 
   const username =
     typeof body.username === 'string'
@@ -195,24 +197,8 @@ async function handleSignup(body: Record<string, unknown>, config: SupabaseConfi
 
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
-    const info = errorInfo(payload);
-    console.warn('[api/auth] signup rejected:', response.status, info.code);
-    if (response.status === 429) {
-      return res.status(429).json({ error: 'محاولات إنشاء حسابات كثيرة جداً. انتظر دقيقة ثم أعد المحاولة.' });
-    }
-    if (info.code.includes('user_already_exists') || /already registered|already exists/i.test(info.message)) {
-      return res.status(409).json({ error: 'هذا البريد مسجل مسبقاً. سجّل الدخول بدلاً من إنشاء حساب جديد.' });
-    }
-    if (info.code.includes('weak_password')) {
-      return res.status(400).json({ error: 'كلمة المرور ضعيفة. استخدم 6 أحرف على الأقل مع حروف وأرقام.' });
-    }
-    if (info.code.includes('email_address_invalid') || info.code.includes('validation_failed')) {
-      return res.status(400).json({ error: 'البريد الإلكتروني غير صالح.' });
-    }
-    if (info.code.includes('signup_disabled')) {
-      return res.status(403).json({ error: 'إنشاء الحسابات معطّل حالياً على الخادم.' });
-    }
-    return res.status(502).json({ error: 'تعذّر إنشاء الحساب الآن. أعد المحاولة بعد لحظات.' });
+    console.warn('[api/auth] signup rejected with status', response.status);
+    return res.status(response.status).json({ error: upstreamErrorMessage(payload) });
   }
 
   const user = sanitizeUser((payload as { user?: unknown } | null)?.user);
@@ -223,8 +209,12 @@ async function handleSignup(body: Record<string, unknown>, config: SupabaseConfi
 
 async function handleLogin(body: Record<string, unknown>, config: SupabaseConfig, res: HandlerResponse) {
   const email = cleanEmail(body.email);
-  const password = cleanPassword(body.password);
-  if (!email || !password) return res.status(400).json({ error: 'البريد الإلكتروني أو كلمة المرور غير صالحة.' });
+  if (!email) return res.status(400).json({ error: 'البريد الإلكتروني أو كلمة المرور غير صالحة.' });
+  const password = body.password;
+  if (typeof password !== 'string' || password.length < 6) {
+    return res.status(400).json({ error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' });
+  }
+  if (password.length > 200) return res.status(400).json({ error: 'كلمة المرور طويلة جداً.' });
 
   const response = await fetchUpstream(`${config.url}/auth/v1/token?grant_type=password`, {
     method: 'POST',
@@ -236,10 +226,7 @@ async function handleLogin(body: Record<string, unknown>, config: SupabaseConfig
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
     console.warn('[api/auth] login rejected with status', response.status);
-    if (response.status === 429) {
-      return res.status(429).json({ error: 'محاولات دخول كثيرة جداً. انتظر دقيقة ثم أعد المحاولة.' });
-    }
-    return res.status(401).json({ error: 'البريد الإلكتروني أو كلمة المرور غير صحيحة.' });
+    return res.status(response.status).json({ error: upstreamErrorMessage(payload) });
   }
 
   const session = sessionFromPayload(payload);
@@ -376,8 +363,10 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
 
   const config = supabaseConfig();
   if (!config) {
-    console.error('[api/auth] Supabase environment variables are missing');
-    return res.status(503).json({ error: 'الخدمة السحابية غير مهيأة على الخادم حالياً.' });
+    console.error('[api/auth] Supabase environment variables are missing or invalid');
+    return res.status(500).json({
+      error: 'متغيرات Supabase غير مقروءة في الخادم - يرجى عمل Redeploy في Vercel',
+    });
   }
 
   const action = typeof body.action === 'string' ? body.action : '';
