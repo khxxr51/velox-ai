@@ -1,7 +1,13 @@
 -- Global rate limiting shared by every Vercel serverless instance.
 -- Run this once in the Supabase SQL editor (or via `supabase db push`).
--- The APIs call /rest/v1/rpc/check_rate_limit and fall back to their in-memory
--- bucket whenever this function is unreachable or missing.
+--
+-- Security model:
+--   * check_rate_limit() is executable ONLY by service_role. Execute was revoked from
+--     public, anon and authenticated, so a browser holding the anon key can no longer burn
+--     or probe other users' counters.
+--   * The API calls this RPC with SUPABASE_SERVICE_ROLE_KEY. When the key is absent the
+--     APIs fall back to their strict in-memory limit (fail-closed), never to "unlimited".
+--   * Keys are length-checked and rows older than one hour are pruned on every call.
 
 create table if not exists public.rate_limits (
   key          text primary key,
@@ -9,7 +15,12 @@ create table if not exists public.rate_limits (
   count        integer not null default 0
 );
 
+create index if not exists rate_limits_window_start_idx on public.rate_limits (window_start);
+
 alter table public.rate_limits enable row level security;
+alter table public.rate_limits force row level security;
+
+revoke all on table public.rate_limits from anon, authenticated;
 
 -- Atomic fixed-window counter. Returns true while the key is under p_limit
 -- inside the current p_window_seconds window, false once the limit is reached.
@@ -27,9 +38,18 @@ declare
   v_now   timestamptz := clock_timestamp();
   v_count integer;
 begin
-  if p_key is null or p_key = '' or p_limit <= 0 or p_window_seconds <= 0 then
+  -- Reject malformed input (including an over-long key) without touching the table.
+  if p_key is null
+     or length(p_key) = 0
+     or length(p_key) > 200
+     or p_limit <= 0
+     or p_window_seconds <= 0 then
     return true;
   end if;
+
+  -- Keep the table bounded: counters whose window ended over an hour ago are never read
+  -- again, so they are removed on every call.
+  delete from public.rate_limits where window_start < v_now - interval '1 hour';
 
   insert into public.rate_limits as rl (key, window_start, count)
   values (p_key, v_now, 1)
@@ -48,5 +68,7 @@ begin
 end;
 $$;
 
+-- Service-role only: the browser can no longer call the counter directly.
 revoke all on function public.check_rate_limit(text, integer, integer) from public;
-grant execute on function public.check_rate_limit(text, integer, integer) to anon, authenticated;
+revoke all on function public.check_rate_limit(text, integer, integer) from anon, authenticated;
+grant execute on function public.check_rate_limit(text, integer, integer) to service_role;

@@ -64,6 +64,16 @@ function resolveSupabaseKey(): string {
   return FALLBACK_SUPABASE_ANON_KEY;
 }
 
+// Server-only secret. check_rate_limit is restricted to service_role, so this key is the
+// only way to reach the shared counter. When it is absent the strict in-memory bucket below
+// remains the enforced limit instead of silently disabling rate limiting.
+function resolveServiceRoleKey(): string {
+  const raw = cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
+  return raw && raw.length >= 20 && !/\s/.test(raw) ? raw : '';
+}
+
+const SUPABASE_SERVICE_ROLE_KEY = resolveServiceRoleKey();
+
 const SUPABASE_URL = resolveSupabaseUrl();
 const SUPABASE_ANON_KEY = resolveSupabaseKey();
 const SUPABASE_KEY_IS_PLACEHOLDER = SUPABASE_ANON_KEY.startsWith('استبدل');
@@ -106,23 +116,24 @@ function authRateLimited(ip: string): boolean {
   return bucketLimited(authHits, ip, AUTH_RATE_MAX, AUTH_RATE_WINDOW_MS);
 }
 
-// Serverless instances do not share their Map counters, so the real limit is enforced in
-// Supabase via check_rate_limit(p_key, p_limit, p_window_seconds). The in-memory bucket above
-// stays as the immediate fallback whenever the RPC is unreachable or not yet deployed.
+// Serverless instances do not share their Map counters, so the cross-instance limit is
+// enforced in Supabase via check_rate_limit(p_key, p_limit, p_window_seconds), which only
+// service_role may execute. Without the secret server key the strict in-memory bucket above
+// is the enforced limit (fail-closed fallback); an RPC failure never lifts the local ceiling.
 const RATE_RPC_TIMEOUT_MS = 1_500;
 
 async function globalRateLimited(ip: string): Promise<boolean> {
-  if (SUPABASE_KEY_IS_PLACEHOLDER) return false;
+  if (!SUPABASE_SERVICE_ROLE_KEY) return false;
   try {
     const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/check_rate_limit`, {
       method: 'POST',
       headers: {
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        apikey: SUPABASE_SERVICE_ROLE_KEY,
+        Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        p_key: `auth:${ip}`,
+        p_key: `auth:${ip}`.slice(0, 200),
         p_limit: AUTH_RATE_MAX,
         p_window_seconds: AUTH_RATE_WINDOW_MS / 1000,
       }),

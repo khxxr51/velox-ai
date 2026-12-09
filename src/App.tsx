@@ -425,11 +425,9 @@ async function postJson<T>(
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Velox-Client': 'velox-official-app-2026',
+          // The server accepts only a Supabase-verified Bearer token; there is no static
+          // client header that can bypass authentication.
           ...(authAccessToken ? { Authorization: `Bearer ${authAccessToken}` } : {}),
-          ...(import.meta.env.VITE_VELOX_APP_SECRET
-            ? { 'X-Velox-Secret': String(import.meta.env.VITE_VELOX_APP_SECRET) }
-            : {}),
         },
         body: JSON.stringify(body),
         signal: controller.signal,
@@ -813,10 +811,6 @@ async function callAuthProxy<T>(body: Record<string, unknown>, timeoutMs = 25_00
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Velox-Client': 'velox-official-app-2026',
-        ...(import.meta.env.VITE_VELOX_APP_SECRET
-          ? { 'X-Velox-Secret': String(import.meta.env.VITE_VELOX_APP_SECRET) }
-          : {}),
       },
       body: JSON.stringify(body),
       signal: controller.signal,

@@ -5,9 +5,13 @@ import type { GoogleGenAI } from '@google/genai';
 // and extensionless helper imports crash the function at load (FUNCTION_INVOCATION_FAILED).
 type HeaderGetter = (name: string) => string | null;
 
-const OFFICIAL_CLIENT = 'velox-official-app-2026';
 const FALLBACK_SUPABASE_URL = 'https://bzuffzoguoknpkfygbuf.supabase.co';
 const TOKEN_VERIFY_TIMEOUT_MS = 4_000;
+// A verified access token is cached for 60s so a chatty user does not pay a Supabase
+// round-trip on every message. Entries are keyed by the raw token and never persisted.
+const TOKEN_CACHE_TTL_MS = 60_000;
+const TOKEN_CACHE_MAX = 2_000;
+const tokenCache = new Map<string, { userId: string; expiresAt: number }>();
 
 function headerGetter(headers?: Record<string, unknown>): HeaderGetter {
   return (name) => {
@@ -43,43 +47,70 @@ function supabaseApiUrl(): string {
   return FALLBACK_SUPABASE_URL;
 }
 
-// Bearer tokens are accepted only after Supabase confirms the session belongs to a live
-// user. Origin/referer headers are spoofable, so they never authorise a request alone.
-async function hasValidSessionToken(get: HeaderGetter): Promise<boolean> {
-  const token = (get('authorization') || '').match(/^Bearer\s+([A-Za-z0-9._~+/-]+=*)$/i)?.[1];
+function bearerToken(get: HeaderGetter): string | null {
+  return (get('authorization') || '').match(/^Bearer\s+([A-Za-z0-9._~+/-]+=*)$/i)?.[1] ?? null;
+}
+
+// The only accepted credential is a Supabase access token whose owner is confirmed by
+// /auth/v1/user. Static headers (X-Velox-Client / X-Velox-Secret) are never trusted: they
+// are public strings, so checking them was equivalent to no authentication at all.
+async function verifyAccessToken(token: string): Promise<string | null> {
+  const now = Date.now();
+  const cached = tokenCache.get(token);
+  if (cached) {
+    if (cached.expiresAt > now) return cached.userId;
+    tokenCache.delete(token);
+  }
   const anonKey = readEnv('SUPABASE_ANON_KEY', 'VITE_SUPABASE_ANON_KEY');
-  if (!token || !anonKey) return false;
+  if (!anonKey) return null;
   try {
     const response = await fetch(`${supabaseApiUrl()}/auth/v1/user`, {
       method: 'GET',
-      headers: { apikey: anonKey, Authorization: `Bearer ${token}` },
+      headers: { apikey: anonKey, Authorization: `Bearer ${token}`, Accept: 'application/json' },
       signal: AbortSignal.timeout(TOKEN_VERIFY_TIMEOUT_MS),
     });
-    return response.ok;
+    if (!response.ok) return null;
+    const data = (await response.json().catch(() => null)) as { id?: unknown } | null;
+    const userId = typeof data?.id === 'string' && data.id ? data.id : null;
+    if (!userId) return null;
+    if (tokenCache.size >= TOKEN_CACHE_MAX) {
+      for (const [key, entry] of tokenCache) {
+        if (entry.expiresAt <= now) tokenCache.delete(key);
+      }
+      if (tokenCache.size >= TOKEN_CACHE_MAX) {
+        const oldest = tokenCache.keys().next().value;
+        if (typeof oldest === 'string') tokenCache.delete(oldest);
+      }
+    }
+    tokenCache.set(token, { userId, expiresAt: now + TOKEN_CACHE_TTL_MS });
+    return userId;
   } catch {
-    return false;
+    return null;
   }
 }
 
-async function guardClient(get: HeaderGetter): Promise<{ status: number; error: string } | null> {
-  if ((get('x-velox-client') || '').trim() === OFFICIAL_CLIENT) return null;
-  if (await hasValidSessionToken(get)) return null;
-  return { status: 401, error: 'هذا المسار مخصص لتطبيق Velox الرسمي فقط.' };
+// Returns the verified user id or null. Callers answer 401 immediately when it is null.
+async function authenticate(get: HeaderGetter): Promise<string | null> {
+  const token = bearerToken(get);
+  if (!token) return null;
+  return verifyAccessToken(token);
 }
 
 const CHAT_RATE_WINDOW_MS = 60_000;
 const CHAT_RATE_MAX = 25;
 const chatRateBuckets = new Map<string, number[]>();
 
-function chatRateLimited(ip: string): boolean {
+// Counters are keyed by the verified user id, so one account cannot dodge the limit by
+// rotating IPs and one shared NAT cannot starve other users.
+function chatRateLimited(userId: string): boolean {
   const now = Date.now();
-  const recent = (chatRateBuckets.get(ip) || []).filter((stamp) => now - stamp < CHAT_RATE_WINDOW_MS);
+  const recent = (chatRateBuckets.get(userId) || []).filter((stamp) => now - stamp < CHAT_RATE_WINDOW_MS);
   if (recent.length >= CHAT_RATE_MAX) {
-    chatRateBuckets.set(ip, recent);
+    chatRateBuckets.set(userId, recent);
     return true;
   }
   recent.push(now);
-  chatRateBuckets.set(ip, recent);
+  chatRateBuckets.set(userId, recent);
   if (chatRateBuckets.size > 5000) {
     for (const [key, stamps] of chatRateBuckets) {
       if (!stamps.some((stamp) => now - stamp < CHAT_RATE_WINDOW_MS)) chatRateBuckets.delete(key);
@@ -88,23 +119,29 @@ function chatRateLimited(ip: string): boolean {
   return false;
 }
 
-// Serverless instances do not share their Map counters, so the real limit is enforced in
-// Supabase via check_rate_limit(p_key, p_limit, p_window_seconds). The in-memory bucket above
-// stays as the immediate fallback whenever the RPC is unreachable or not yet deployed.
+// Serverless instances do not share their Map counters, so the cross-instance limit is
+// enforced in Supabase via check_rate_limit(p_key, p_limit, p_window_seconds), which is
+// executable only by service_role. Without the secret server key the strict in-memory
+// bucket above remains the enforced limit (fail-closed fallback): the RPC is skipped, never
+// trusted when it errors, and a failed Supabase call can never lift the local ceiling.
 const RATE_RPC_TIMEOUT_MS = 1_500;
 
-async function globalRateLimited(scope: string, ip: string, limit: number, windowSeconds: number): Promise<boolean> {
-  const anonKey = readEnv('SUPABASE_ANON_KEY', 'VITE_SUPABASE_ANON_KEY');
-  if (!anonKey) return false;
+async function globalRateLimited(scope: string, subject: string, limit: number, windowSeconds: number): Promise<boolean> {
+  const serviceKey = readEnv('SUPABASE_SERVICE_ROLE_KEY');
+  if (!serviceKey) return false;
   try {
     const response = await fetch(`${supabaseApiUrl()}/rest/v1/rpc/check_rate_limit`, {
       method: 'POST',
       headers: {
-        apikey: anonKey,
-        Authorization: `Bearer ${anonKey}`,
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ p_key: `${scope}:${ip}`, p_limit: limit, p_window_seconds: windowSeconds }),
+      body: JSON.stringify({
+        p_key: `${scope}:${subject}`.slice(0, 200),
+        p_limit: limit,
+        p_window_seconds: windowSeconds,
+      }),
       signal: AbortSignal.timeout(RATE_RPC_TIMEOUT_MS),
     });
     if (!response.ok) return false;
@@ -113,20 +150,6 @@ async function globalRateLimited(scope: string, ip: string, limit: number, windo
   } catch {
     return false;
   }
-}
-
-// Vercel sets x-real-ip at the edge. When only x-forwarded-for is present, the rightmost
-// entry is the address appended by the closest trusted proxy, while the leftmost part is
-// client-controlled and must never key a rate-limit bucket.
-function clientIp(get: HeaderGetter, fallback?: string): string {
-  const real = (get('x-real-ip') || '').trim();
-  if (real) return real;
-  const chain = (get('x-forwarded-for') || '')
-    .split(',')
-    .map((part) => part.trim())
-    .filter(Boolean);
-  if (chain.length > 0) return chain[chain.length - 1];
-  return fallback || 'unknown';
 }
 
 // Lazy SDK load: a packaging/bundling problem must never crash the whole route — it becomes a
@@ -1116,13 +1139,12 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   }
 
   const getHeader = headerGetter(req.headers);
-  const guard = await guardClient(getHeader);
-  if (guard) {
-    return res.status(guard.status).json({ error: guard.error });
+  const userId = await authenticate(getHeader);
+  if (!userId) {
+    return res.status(401).json({ error: 'يجب تسجيل الدخول للمتابعة. أرسل Access Token صالحاً.' });
   }
 
-  const ip = clientIp(getHeader, req.ip || req.socket?.remoteAddress);
-  if (chatRateLimited(ip) || (await globalRateLimited('chat', ip, CHAT_RATE_MAX, CHAT_RATE_WINDOW_MS / 1000))) {
+  if (chatRateLimited(userId) || (await globalRateLimited('chat', userId, CHAT_RATE_MAX, CHAT_RATE_WINDOW_MS / 1000))) {
     return res.status(429).json({ error: 'الرسائل كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
   }
 
