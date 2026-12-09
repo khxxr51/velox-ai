@@ -1,7 +1,8 @@
-const CACHE_NAME = 'velox-v58';
+const CACHE_NAME = 'velox-v59';
 const PRECACHE = [
   '/',
   '/index.html',
+  '/init.js',
   '/manifest.json',
   '/favicon.ico',
   '/icons/icon-192.png',

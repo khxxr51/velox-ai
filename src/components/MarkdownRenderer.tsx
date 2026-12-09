@@ -171,7 +171,10 @@ function stripMarkdownInline(text: string): string {
 
 function toCsv(headers: string[], rows: string[][]): string {
   const escape = (value: string) => {
-    const plain = stripMarkdownInline(value);
+    let plain = stripMarkdownInline(value);
+    // A cell starting with =, +, -, @ or a control char is executed as a formula by
+    // Excel/Sheets, so it is prefixed with an apostrophe (CSV formula injection).
+    if (/^[=+\-@\t\r]/.test(plain)) plain = `'${plain}`;
     return /[",\r\n]/.test(plain) ? `"${plain.replace(/"/g, '""')}"` : plain;
   };
   const lines = [headers, ...rows].map((row) => row.map(escape).join(","));

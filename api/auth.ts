@@ -74,23 +74,36 @@ const PROXY_CONFIG: ProxyConfig = { url: SUPABASE_URL, key: SUPABASE_ANON_KEY };
 // instances enforce their own window, which still stops a single script from guessing.
 const AUTH_RATE_WINDOW_MS = 60_000;
 const AUTH_RATE_MAX = 10;
+const REFRESH_RATE_MAX = 20;
+const SYNC_RATE_MAX = 120;
 const authHits = new Map<string, number[]>();
+const refreshHits = new Map<string, number[]>();
+const syncHits = new Map<string, number[]>();
 
-function authRateLimited(ip: string): boolean {
+function bucketLimited(
+  buckets: Map<string, number[]>,
+  key: string,
+  max: number,
+  windowMs: number,
+): boolean {
   const now = Date.now();
-  const recent = (authHits.get(ip) || []).filter((stamp) => now - stamp < AUTH_RATE_WINDOW_MS);
-  if (recent.length >= AUTH_RATE_MAX) {
-    authHits.set(ip, recent);
+  const recent = (buckets.get(key) || []).filter((stamp) => now - stamp < windowMs);
+  if (recent.length >= max) {
+    buckets.set(key, recent);
     return true;
   }
   recent.push(now);
-  authHits.set(ip, recent);
-  if (authHits.size > 5000) {
-    for (const [key, stamps] of authHits) {
-      if (!stamps.some((stamp) => now - stamp < AUTH_RATE_WINDOW_MS)) authHits.delete(key);
+  buckets.set(key, recent);
+  if (buckets.size > 5000) {
+    for (const [bucketKey, stamps] of buckets) {
+      if (!stamps.some((stamp) => now - stamp < windowMs)) buckets.delete(bucketKey);
     }
   }
   return false;
+}
+
+function authRateLimited(ip: string): boolean {
+  return bucketLimited(authHits, ip, AUTH_RATE_MAX, AUTH_RATE_WINDOW_MS);
 }
 
 // Serverless instances do not share their Map counters, so the real limit is enforced in
@@ -295,6 +308,19 @@ async function signupWithPassword(config: ProxyConfig, email: string, password: 
   return { status: 502, payload: { error: 'تم إنشاء الحساب. سجّل الدخول الآن للمتابعة.' } };
 }
 
+async function verifyTokenUserId(config: ProxyConfig, accessToken: string): Promise<string | null> {
+  const result = await callSupabase(`${config.url}/auth/v1/user`, {
+    method: 'GET',
+    headers: {
+      apikey: config.key,
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+    },
+  });
+  if (!result?.ok || !result.data || typeof result.data.id !== 'string') return null;
+  return result.data.id || null;
+}
+
 async function getChats(config: ProxyConfig, accessToken: string, userId: string): Promise<ProxyResult> {
   const url = `${config.url}/rest/v1/user_chats?user_id=eq.${encodeURIComponent(userId)}&select=chats_data`;
   const result = await callSupabase(url, {
@@ -390,6 +416,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (!refreshToken || !isBoundedToken(refreshToken)) {
         return res.status(401).json({ error: 'انتهت الجلسة. سجّل الدخول من جديد.' });
       }
+      if (bucketLimited(refreshHits, ip, REFRESH_RATE_MAX, AUTH_RATE_WINDOW_MS)) {
+        return res.status(429).json({ error: 'محاولات كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
+      }
       const result = await callSupabase(`${config.url}/auth/v1/token?grant_type=refresh_token`, {
         method: 'POST',
         headers: authHeaders(config),
@@ -412,7 +441,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     if (action === 'get_chats' || action === 'save_chats') {
-      if (!isBoundedToken(accessToken) || !isBoundedToken(userId, 128) || hasControlChars(userId)) {
+      if (!isBoundedToken(accessToken) || !/^[A-Za-z0-9_-]{1,128}$/.test(userId)) {
+        return res.status(401).json({ error: 'انتهت الجلسة. سجّل الدخول من جديد.' });
+      }
+      if (bucketLimited(syncHits, ip, SYNC_RATE_MAX, AUTH_RATE_WINDOW_MS)) {
+        return res.status(429).json({ error: 'عمليات المزامنة كثيرة جداً الآن. انتظر قليلاً ثم أعد المحاولة.' });
+      }
+      // The row is keyed by user_id, so the token holder must be that same user. This is a
+      // second line of defence behind RLS and blocks any attempt to read or overwrite another
+      // account's chats by passing a foreign id.
+      const tokenUserId = await verifyTokenUserId(config, accessToken);
+      if (!tokenUserId || tokenUserId !== userId) {
         return res.status(401).json({ error: 'انتهت الجلسة. سجّل الدخول من جديد.' });
       }
       if (action === 'get_chats') {

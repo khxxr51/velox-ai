@@ -1,3 +1,4 @@
+import { lookup } from 'node:dns/promises';
 import type { GoogleGenAI } from '@google/genai';
 
 // No relative imports on purpose: Vercel runs this file as native ESM (package.json type=module),
@@ -548,12 +549,78 @@ function extractFirstUrl(text: string): string | null {
   }
 }
 
+// Only canonical dotted-decimal IPv4 is accepted. Aliases such as 2130706433, 0177.0.0.1 or
+// 0x7f.0.0.1 resolve to the same loopback address, so anything non-canonical is treated as
+// private instead of being normalised.
+function canonicalIpv4(host: string): string | null {
+  const parts = host.split('.');
+  if (parts.length !== 4) return null;
+  const octets = parts.map((part) => (/^(0|[1-9]\d{0,2})$/.test(part) ? Number(part) : NaN));
+  if (octets.some((octet) => !Number.isInteger(octet) || octet > 255)) return null;
+  return octets.join('.');
+}
+
+function isPrivateIpv4(host: string): boolean {
+  const parts = host.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part))) return true;
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+// IPv6 literals are allowed only inside global unicast 2000::/3; loopback, IPv4-mapped
+// (::ffff:…), unique-local, link-local, multicast and NAT64 ranges are all refused.
+function isPrivateIpv6(host: string): boolean {
+  const value = host.toLowerCase();
+  if (value === '::' || value === '::1') return true;
+  if (value.startsWith('::ffff:')) return true;
+  if (/^f[cd]/.test(value)) return true;
+  if (/^fe[89ab]/.test(value)) return true;
+  if (/^ff/.test(value)) return true;
+  if (value.startsWith('64:ff9b:')) return true;
+  return !/^[23]/.test(value);
+}
+
+function isPrivateAddress(address: string): boolean {
+  const value = address.trim().replace(/^\[|\]$/g, '');
+  if (value.includes(':')) return isPrivateIpv6(value);
+  const canonical = canonicalIpv4(value);
+  if (!canonical) return true;
+  return isPrivateIpv4(canonical);
+}
+
 function isPrivateHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (!host || host === 'localhost' || host.endsWith('.localhost')) return true;
-  if (/^(0\.|10\.|127\.|169\.254\.|192\.168\.)/.test(host)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
-  return host === '::1' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd');
+  if (host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.home.arpa')) return true;
+  if (host.includes(':')) return isPrivateIpv6(host);
+  if (/^[\d.]+$/.test(host)) return isPrivateIpv4(canonicalIpv4(host) ?? '');
+  return false;
+}
+
+// The hostname string alone is not enough: a public name can resolve to a private address
+// (DNS rebinding) and unresolvable names are refused outright.
+async function resolvesToPrivateAddress(hostname: string): Promise<boolean> {
+  if (hostname.includes(':') || /^[\d.]+$/.test(hostname)) return isPrivateHost(hostname);
+  try {
+    const records = await lookup(hostname, { all: true, verbatim: true });
+    if (!records.length) return true;
+    return records.some((record) => isPrivateAddress(record.address));
+  } catch {
+    return true;
+  }
+}
+
+function isAllowedArticleUrl(candidate: URL): boolean {
+  if (candidate.protocol !== 'http:' && candidate.protocol !== 'https:') return false;
+  if (candidate.username || candidate.password) return false;
+  if (candidate.port && candidate.port !== '80' && candidate.port !== '443') return false;
+  return !isPrivateHost(candidate.hostname);
 }
 
 interface ArticleContent {
@@ -562,23 +629,43 @@ interface ArticleContent {
   text: string;
 }
 
+const ARTICLE_MAX_REDIRECTS = 3;
+
 async function fetchArticle(url: string): Promise<ArticleContent | null> {
   // Direct URL reader: fetches the page the user pasted, strips scripts/styles/tags and keeps
   // the first 6000 readable characters so Gemini can summarize or answer questions about it.
-  // Private/local hosts are refused and the whole read is capped at 4 seconds.
+  // Redirects are followed manually so every hop is re-validated: a public URL can otherwise
+  // redirect straight into localhost or the cloud metadata service (SSRF). The whole read is
+  // capped at 4 seconds.
   try {
-    const parsed = new URL(url);
-    if (isPrivateHost(parsed.hostname)) return null;
-    const response = await fetch(url, {
-      signal: AbortSignal.timeout(ARTICLE_TIMEOUT_MS),
-      redirect: 'follow',
-      headers: {
-        'User-Agent': BROWSER_UA,
-        Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'ar,en;q=0.8',
-      },
-    });
-    if (!response.ok) return null;
+    const deadline = Date.now() + ARTICLE_TIMEOUT_MS;
+    let current = new URL(url);
+    let response: Response | null = null;
+
+    for (let hop = 0; hop <= ARTICLE_MAX_REDIRECTS; hop++) {
+      if (!isAllowedArticleUrl(current)) return null;
+      if (await resolvesToPrivateAddress(current.hostname)) return null;
+      const remaining = deadline - Date.now();
+      if (remaining < 300) return null;
+      response = await fetch(current, {
+        signal: AbortSignal.timeout(remaining),
+        redirect: 'manual',
+        headers: {
+          'User-Agent': BROWSER_UA,
+          Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'ar,en;q=0.8',
+        },
+      });
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        if (!location) return null;
+        current = new URL(location, current);
+        continue;
+      }
+      break;
+    }
+
+    if (!response || !response.ok) return null;
     const type = (response.headers.get('content-type') || '').toLowerCase();
     if (type && !/text\/|application\/(xhtml\+xml|xml|json)/.test(type)) return null;
     const raw = (await response.text()).slice(0, ARTICLE_MAX_BYTES);
@@ -596,8 +683,8 @@ async function fetchArticle(url: string): Promise<ArticleContent | null> {
       .trim();
     if (cleaned.length < 80) return null;
     return {
-      url,
-      title: title || parsed.hostname,
+      url: current.toString(),
+      title: title || current.hostname,
       text: cleaned.slice(0, ARTICLE_MAX_CHARS),
     };
   } catch {
