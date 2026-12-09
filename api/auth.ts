@@ -64,14 +64,38 @@ function upstreamError(data: any, fallback: string): string {
   return fallback;
 }
 
-function buildSession(data: any): Record<string, unknown> | null {
-  if (!data || typeof data.access_token !== 'string' || !data.access_token) return null;
-  const ttl = Number(data.expires_in) > 0 ? Number(data.expires_in) : 3600;
+type SessionData = { accessToken: string; refreshToken: string; user: any; expiresAt: number };
+
+// Supabase returns tokens either at the top level or nested under `session`; accept both.
+function extractSession(data: any): SessionData | null {
+  const accessToken = data?.access_token || data?.session?.access_token;
+  const refreshToken = data?.refresh_token || data?.session?.refresh_token;
+  const user = data?.user || data?.session?.user;
+  if (typeof accessToken !== 'string' || !accessToken || !user) return null;
+  const expiresIn = Number(data?.expires_in ?? data?.session?.expires_in);
+  const ttl = Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 3600;
   return {
-    access_token: data.access_token,
-    refresh_token: typeof data.refresh_token === 'string' ? data.refresh_token : '',
-    expires_at: Math.floor(Date.now() / 1000) + Math.max(60, ttl - 30),
-    user: data.user ?? null,
+    accessToken,
+    refreshToken: typeof refreshToken === 'string' ? refreshToken : '',
+    user,
+    expiresAt: Math.floor(Date.now() / 1000) + Math.max(60, ttl - 30),
+  };
+}
+
+// One shape for every success response: flat tokens + user and (optionally) a nested session.
+function sessionPayload(data: any): Record<string, unknown> | null {
+  const session = extractSession(data);
+  if (!session) return null;
+  return {
+    access_token: session.accessToken,
+    refresh_token: session.refreshToken,
+    user: session.user,
+    expires_at: session.expiresAt,
+    session: {
+      access_token: session.accessToken,
+      refresh_token: session.refreshToken,
+      user: session.user,
+    },
   };
 }
 
@@ -93,9 +117,9 @@ async function loginWithPassword(config: ProxyConfig, email: string, password: s
   if (!response.ok) {
     return { status: response.status, payload: { error: upstreamError(response.data, 'فشل تسجيل الدخول') } };
   }
-  const session = buildSession(response.data);
-  if (!session) return { status: 502, payload: { error: 'لم تُرجع Supabase جلسة صالحة.' } };
-  return { status: 200, payload: { session, user: response.data.user ?? null } };
+  const payload = sessionPayload(response.data);
+  if (!payload) return { status: 502, payload: { error: 'استجابة Supabase لا تحتوي على جلسة صالحة.' } };
+  return { status: 200, payload };
 }
 
 async function signupWithPassword(config: ProxyConfig, email: string, password: string): Promise<ProxyResult> {
@@ -105,13 +129,36 @@ async function signupWithPassword(config: ProxyConfig, email: string, password: 
     body: JSON.stringify({ email, password }),
   });
   if (!response) return { status: 504, payload: { error: 'تعذّر الوصول إلى Supabase من الخادم.' } };
-  if (!response.ok) {
-    return { status: response.status, payload: { error: upstreamError(response.data, 'فشل إنشاء الحساب') } };
+
+  if (response.ok) {
+    const payload = sessionPayload(response.data);
+    if (payload) return { status: 200, payload };
   }
-  const session = buildSession(response.data);
-  if (session) return { status: 200, payload: { session, user: response.data.user ?? null } };
-  // No session means Supabase wants email confirmation; try password login for an instant one.
-  return loginWithPassword(config, email, password);
+
+  // Signup gave no session (confirm-email flow) or the email is already registered:
+  // log in with the same credentials so the user gets a working session right away.
+  const loginResult = await loginWithPassword(config, email, password);
+  if (loginResult.status === 200) return loginResult;
+
+  if (!response.ok) {
+    const message = upstreamError(response.data, 'فشل إنشاء الحساب');
+    return {
+      status: response.status,
+      payload: {
+        error: /already registered|already exists/i.test(message)
+          ? 'هذا البريد مسجّل مسبقاً، اختر تسجيل الدخول.'
+          : message,
+      },
+    };
+  }
+
+  return {
+    status: 400,
+    payload: {
+      error:
+        'هذا البريد مسجّل مسبقاً أو ينتظر تأكيد البريد. اختر «تسجيل الدخول» أو عطّل «Confirm email» في إعدادات Supabase.',
+    },
+  };
 }
 
 async function getChats(config: ProxyConfig, accessToken: string, userId: string): Promise<ProxyResult> {
@@ -200,9 +247,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           .status(response.status)
           .json({ error: upstreamError(response.data, 'انتهت الجلسة. سجّل الدخول من جديد.') });
       }
-      const session = buildSession(response.data);
-      if (!session) return res.status(401).json({ error: 'انتهت الجلسة. سجّل الدخول من جديد.' });
-      return res.status(200).json({ session, user: response.data.user ?? null });
+      const payload = sessionPayload(response.data);
+      if (!payload) return res.status(401).json({ error: 'انتهت الجلسة. سجّل الدخول من جديد.' });
+      return res.status(200).json(payload);
     }
 
     if (action === 'get_chats' || action === 'save_chats') {

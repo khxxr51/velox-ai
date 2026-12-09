@@ -765,6 +765,38 @@ async function callAuthProxy<T>(body: Record<string, unknown>, timeoutMs = 25_00
   }
 }
 
+type AuthSessionPayload = {
+  access_token?: string;
+  refresh_token?: string;
+  expires_at?: number;
+  user?: AuthUserInfo;
+  session?: { access_token?: string; refresh_token?: string; user?: AuthUserInfo } | null;
+  error?: string;
+};
+
+// /api/auth always returns the tokens flat and nested under `session`; accept either shape.
+function sessionFromProxy(data: AuthSessionPayload | null): { session: StoredSession; user: AuthUserInfo } | null {
+  if (!data) return null;
+  const accessToken = data.access_token || data.session?.access_token;
+  const user = data.user || data.session?.user;
+  if (!accessToken || !user) return null;
+  const refreshToken = data.refresh_token || data.session?.refresh_token || '';
+  const expiresAt =
+    typeof data.expires_at === 'number' && data.expires_at > Date.now() / 1000
+      ? data.expires_at
+      : Math.floor(Date.now() / 1000) + 3500;
+  return {
+    session: { access_token: accessToken, refresh_token: refreshToken, expires_at: expiresAt, user },
+    user,
+  };
+}
+
+function proxyErrorMessage(data: AuthSessionPayload | null, status: number): string {
+  if (data && typeof data.error === 'string' && data.error) return data.error;
+  if (data) return JSON.stringify(data);
+  return `فشل الطلب (HTTP ${status}). أعد المحاولة.`;
+}
+
 function VeloxLogo({ size = 28 }: { size?: number }) {
   const gradientId = `velox-grad-${React.useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   return (
@@ -968,17 +1000,17 @@ export default function App() {
     const stored = readStoredSession();
     if (!stored) return false;
     try {
-      const { ok, status, data } = await callAuthProxy<{
-        session?: StoredSession;
-        user?: AuthUserInfo;
-        error?: string;
-      }>({ action: 'refresh', refreshToken: stored.refresh_token });
-      if (!ok || !data?.session) {
+      const { status, data } = await callAuthProxy<AuthSessionPayload>({
+        action: 'refresh',
+        refreshToken: stored.refresh_token,
+      });
+      const ready = sessionFromProxy(data);
+      if (!ready) {
         // 401 means Supabase rejected the refresh token itself; a network failure keeps it.
         if (status === 401) writeStoredSession(null);
         return false;
       }
-      writeStoredSession({ ...data.session, user: data.user ?? stored.user });
+      writeStoredSession(ready.session);
       return true;
     } catch {
       return false;
@@ -1166,53 +1198,30 @@ export default function App() {
     setAuthBusy(true);
     try {
       if (authMode === 'register') {
-        const { ok, status, data } = await callAuthProxy<{
-          session?: StoredSession | null;
-          user?: AuthUserInfo;
-          error?: string;
-        }>({
+        const { status, data } = await callAuthProxy<AuthSessionPayload>({
           action: 'signup',
           email,
           password,
           username: displayName,
         });
-        if (!ok || !data) {
-          // Surface the real /api/auth error (it forwards Supabase's own message verbatim).
-          const message =
-            data && typeof data.error === 'string' && data.error
-              ? data.error
-              : data
-                ? JSON.stringify(data)
-                : `فشل الطلب (HTTP ${status}). أعد المحاولة.`;
-          setAuthError(message);
+        const ready = sessionFromProxy(data);
+        if (!ready) {
+          setAuthError(proxyErrorMessage(data, status));
           return;
         }
-        if (!data.session || !data.user) {
-          setAuthError('تم إنشاء الحساب لكن يلزم تأكيد البريد. عطّل «Confirm email» في إعدادات Supabase Auth ليعمل الدخول الفوري.');
-          setAuthMode('login');
-          return;
-        }
-        writeStoredSession({ ...data.session, user: data.user });
+        writeStoredSession(ready.session);
         delete currentGuard[key];
         writeLoginGuard(currentGuard);
-        adoptCloudUser(data.user, true);
+        adoptCloudUser(ready.user, true);
       } else {
-        const { ok, status, data } = await callAuthProxy<{
-          session?: StoredSession;
-          user?: AuthUserInfo;
-          error?: string;
-        }>({
+        const { status, data } = await callAuthProxy<AuthSessionPayload>({
           action: 'login',
           email,
           password,
         });
-        if (!ok || !data?.session || !data.user) {
-          const message =
-            data && typeof data.error === 'string' && data.error
-              ? data.error
-              : data
-                ? JSON.stringify(data)
-                : `فشل الطلب (HTTP ${status}). أعد المحاولة.`;
+        const ready = sessionFromProxy(data);
+        if (!ready) {
+          const message = proxyErrorMessage(data, status);
           // Supabase rejects bad credentials with 400 (invalid_credentials) or 401.
           if (status === 400 || status === 401) {
             const count = entry && entry.lockUntil && entry.lockUntil <= now ? 0 : entry?.count || 0;
@@ -1231,10 +1240,10 @@ export default function App() {
           }
           return;
         }
-        writeStoredSession({ ...data.session, user: data.user });
+        writeStoredSession(ready.session);
         delete currentGuard[key];
         writeLoginGuard(currentGuard);
-        adoptCloudUser(data.user, true);
+        adoptCloudUser(ready.user, true);
       }
       setNameInput('');
       setPassInput('');
