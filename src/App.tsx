@@ -585,19 +585,6 @@ function displayNameFromInput(raw: string): string {
   return (value.includes('@') ? value.split('@')[0] : value).slice(0, 64) || 'مستخدم';
 }
 
-// Fallback for transport failures thrown by fetch, where no Supabase message exists.
-function mapAuthError(message?: string): string {
-  const raw = (message || '').toLowerCase();
-  if (raw.includes('invalid login credentials')) return 'بيانات الدخول غير صحيحة. تحقق من الاسم وكلمة المرور.';
-  if (raw.includes('already registered') || raw.includes('already been registered')) return 'هذا الاسم مستخدم مسبقاً. سجّل الدخول أو اختر اسماً آخر.';
-  if (raw.includes('email not confirmed')) return 'الحساب يحتاج تأكيد البريد. عطّل «Confirm email» في إعدادات Supabase Auth أو استخدم بريداً حقيقياً.';
-  if (raw.includes('password should be at least')) return 'كلمة المرور قصيرة جداً. استخدم 6 أحرف على الأقل.';
-  if (raw.includes('rate limit') || raw.includes('too many requests') || raw.includes('over_request_rate_limit')) return 'محاولات كثيرة جداً على الخادم. انتظر دقيقة ثم أعد المحاولة.';
-  if (raw.includes('signups not allowed') || raw.includes('signup is disabled')) return 'إنشاء الحسابات معطّل حالياً على الخادم.';
-  if (raw.includes('failed to fetch') || raw.includes('networkerror')) return 'تعذّر الاتصال بخادم الحسابات. تحقق من الإنترنت ثم أعد المحاولة.';
-  return 'تعذّر إكمال عملية الحساب الآن. أعد المحاولة بعد لحظات.';
-}
-
 function normalizeCloudSessions(raw: unknown): ChatSession[] | null {
   const candidate = Array.isArray(raw)
     ? raw
@@ -763,7 +750,15 @@ async function callAuthProxy<T>(body: Record<string, unknown>, timeoutMs = 25_00
       body: JSON.stringify(body),
       signal: controller.signal,
     });
-    const data = (await res.json().catch(() => null)) as T | null;
+    const rawText = await res.text().catch(() => '');
+    let data: T | null = null;
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText) as T;
+      } catch {
+        data = null;
+      }
+    }
     return { ok: res.ok, status: res.status, data };
   } finally {
     window.clearTimeout(timer);
@@ -1171,7 +1166,7 @@ export default function App() {
     setAuthBusy(true);
     try {
       if (authMode === 'register') {
-        const { ok, data } = await callAuthProxy<{
+        const { ok, status, data } = await callAuthProxy<{
           session?: StoredSession | null;
           user?: AuthUserInfo;
           error?: string;
@@ -1188,7 +1183,7 @@ export default function App() {
               ? data.error
               : data
                 ? JSON.stringify(data)
-                : 'تعذّر الاتصال بالخادم. تحقق من الإنترنت ثم أعد المحاولة.';
+                : `فشل الطلب (HTTP ${status}). أعد المحاولة.`;
           setAuthError(message);
           return;
         }
@@ -1217,7 +1212,7 @@ export default function App() {
               ? data.error
               : data
                 ? JSON.stringify(data)
-                : 'تعذّر الاتصال بالخادم. تحقق من الإنترنت ثم أعد المحاولة.';
+                : `فشل الطلب (HTTP ${status}). أعد المحاولة.`;
           // Supabase rejects bad credentials with 400 (invalid_credentials) or 401.
           if (status === 400 || status === 401) {
             const count = entry && entry.lockUntil && entry.lockUntil <= now ? 0 : entry?.count || 0;
@@ -1244,7 +1239,11 @@ export default function App() {
       setNameInput('');
       setPassInput('');
     } catch (error) {
-      setAuthError(mapAuthError(error instanceof Error ? error.message : ''));
+      setAuthError(
+        navigator.onLine
+          ? `فشل الاتصال بالخادم: ${error instanceof Error ? error.message : String(error)}`
+          : 'تعذّر الاتصال بالخادم. تحقق من الإنترنت ثم أعد المحاولة.',
+      );
     } finally {
       setAuthBusy(false);
     }
