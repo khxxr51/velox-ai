@@ -152,9 +152,95 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// ---------- Arabic prompt translation ----------
+
+const GEMINI_TRANSLATE_MODEL = 'gemini-2.5-flash-lite';
+const GEMINI_TRANSLATE_TIMEOUT_MS = 5_000;
+const ARABIC_RANGE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+
+function hasArabic(value: string): boolean {
+  return ARABIC_RANGE.test(value);
+}
+
+function stripArabic(value: string): string {
+  return value
+    .replace(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,]+|[\s,]+$/g, '')
+    .trim();
+}
+
+// Text-to-image providers expect English prompts. Arabic descriptions are translated through
+// Gemini flash-lite within a hard 5s budget; any failure falls back to stripping the Arabic
+// words so the remaining English description still reaches the provider.
+async function translateToEnglish(prompt: string): Promise<string> {
+  const key = splitList(process.env.GEMINI_API_KEY)[0] || splitList(process.env.VITE_GEMINI_API_KEY)[0];
+  if (!key) return '';
+  try {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_TRANSLATE_MODEL}:generateContent?key=${encodeURIComponent(key)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `Translate this image description into one clean, professional English image-generation prompt. Keep every visual detail, remove duplicates, and output ONLY the English prompt with no quotes and no explanations:\n${prompt}`,
+                },
+              ],
+            },
+          ],
+          systemInstruction: {
+            parts: [
+              {
+                text: 'You convert image requests into English Stable Diffusion prompts. Output only the English prompt. Never output Arabic words, quotes, explanations or code fences.',
+              },
+            ],
+          },
+          generationConfig: { temperature: 0.2, maxOutputTokens: 256 },
+        }),
+        signal: AbortSignal.timeout(GEMINI_TRANSLATE_TIMEOUT_MS),
+      },
+    );
+    if (!response.ok) return '';
+    const data = (await response.json().catch(() => null)) as
+      | { candidates?: Array<{ content?: { parts?: Array<{ text?: unknown }> } }> }
+      | null;
+    const raw = (data?.candidates?.[0]?.content?.parts ?? [])
+      .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+      .join(' ')
+      .replace(/```[a-z]*|```/gi, ' ')
+      .replace(/^["'“”‘’]+|["'“”‘’]+$/g, '')
+      .trim();
+    const english = stripArabic(raw).replace(/\s+/g, ' ').trim().slice(0, 600);
+    return english;
+  } catch {
+    return '';
+  }
+}
+
+async function ensureEnglishPrompt(prompt: string): Promise<string> {
+  if (!hasArabic(prompt)) return prompt;
+  const translated = await translateToEnglish(prompt);
+  if (translated) return translated;
+  const english = stripArabic(prompt);
+  // Never fail the drawing for a missing translation: keep whatever English remains, or a
+  // neutral quality prompt when the description was Arabic-only.
+  return english || 'high quality detailed visual, 8k resolution, sharp focus, masterpiece';
+}
+
 function isDimensionError(error: ImageError): boolean {
   if (error.status === 400 || error.status === 413 || error.status === 422) return true;
   return /dimension|size|resolution|width|height/i.test(error.message);
+}
+
+// A single Cloudflare account can run out of free neurons/quota; the caller silently rotates
+// to the next comma-separated account instead of surfacing this to the user.
+function isAccountExhausted(error: ImageError): boolean {
+  return error.status === 402 || error.status === 429 || /quota|neurons|balance|credit|exhaust/i.test(error.message);
 }
 
 // flux-1-schnell only accepts multiples of 64 between 256 and 1280; anything invalid falls
@@ -164,6 +250,14 @@ function clampDimension(value: unknown, fallback: number, min: number, max: numb
   const requested = Number.isFinite(raw) && raw > 0 ? raw : fallback;
   const clamped = Math.min(max, Math.max(min, requested));
   return Math.min(max, Math.max(min, Math.round(clamped / 64) * 64));
+}
+
+// Snap every request to one of the three verified Cloudflare sizes so generation never fails
+// on an unsupported width/height: 1:1 -> 1024x1024, 9:16 -> 768x1024, 16:9 -> 1024x768.
+function presetDimensions(width: number, height: number): { width: number; height: number } {
+  if (height > width) return { width: 768, height: 1024 };
+  if (width > height) return { width: 1024, height: 768 };
+  return { width: 1024, height: 1024 };
 }
 
 function mimeFromContentType(contentType: string, fallback: string): string {
@@ -392,6 +486,9 @@ async function generateWithCloudflare(
     } catch (error) {
       if (error instanceof ImageError) {
         lastError = error;
+        if (isAccountExhausted(error)) {
+          console.warn(`[api/image] Cloudflare account exhausted, trying next: ${error.message.slice(0, 120)}`);
+        }
         continue;
       }
       lastError = new ImageError(502, error instanceof Error ? error.message : String(error));
@@ -415,6 +512,9 @@ async function generateWithCloudflareEdit(
     } catch (error) {
       if (error instanceof ImageError) {
         lastError = error;
+        if (isAccountExhausted(error)) {
+          console.warn(`[api/image] Cloudflare edit account exhausted, trying next: ${error.message.slice(0, 120)}`);
+        }
         continue;
       }
       lastError = new ImageError(502, error instanceof Error ? error.message : String(error));
@@ -450,12 +550,15 @@ export default async function handler(request: Request): Promise<Response> {
   if (typeof body?.prompt === 'string' && body.prompt.length > MAX_RAW_PROMPT_CHARS) {
     return json({ error: 'وصف الصورة طويل جداً. اختصره ثم أعد المحاولة.' }, 400);
   }
-  const prompt = cleanPrompt(body?.prompt);
+  let prompt = cleanPrompt(body?.prompt);
   if (!prompt) {
     return json({ error: 'يرجى إرسال وصف الصورة المطلوب.' }, 400);
   }
-  const width = clampDimension(body?.width, DEFAULT_DIMENSION, TEXT_MIN_DIMENSION, TEXT_MAX_DIMENSION);
-  const height = clampDimension(body?.height, DEFAULT_DIMENSION, TEXT_MIN_DIMENSION, TEXT_MAX_DIMENSION);
+  // Arabic descriptions are translated to English here, before any provider sees the prompt.
+  prompt = await ensureEnglishPrompt(prompt);
+  const requestedWidth = clampDimension(body?.width, DEFAULT_DIMENSION, TEXT_MIN_DIMENSION, TEXT_MAX_DIMENSION);
+  const requestedHeight = clampDimension(body?.height, DEFAULT_DIMENSION, TEXT_MIN_DIMENSION, TEXT_MAX_DIMENSION);
+  const { width, height } = presetDimensions(requestedWidth, requestedHeight);
 
   const sourceField = typeof body?.image === 'string' ? body.image : typeof body?.init_image === 'string' ? body.init_image : '';
   if (sourceField.length > MAX_EDIT_IMAGE_CHARS) {

@@ -377,7 +377,8 @@ function safeStorageGet(key: string): string | null {
 }
 
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
-const DEFAULT_REQUEST_TIMEOUT_MS = 45_000;
+// Normal chat uses a 15s budget; image requests override it with 45s at the call site.
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
 // Kept in sync by the auth proxy flows below so every /api call can attach the live
 // access token without threading the session through every component.
@@ -1440,8 +1441,12 @@ export default function App() {
   };
 
   // ---------- Chat + image pipeline ----------
-  const postChat = async (body: unknown) => {
-    const { ok, status, data } = await postJson<{ text?: string; intent?: string; error?: string }>('/api/chat', body);
+  const postChat = async (body: unknown, opts?: { timeoutMs?: number; retries?: number }) => {
+    const { ok, status, data } = await postJson<{ text?: string; intent?: string; error?: string }>(
+      '/api/chat',
+      body,
+      opts,
+    );
     if (!ok) {
       throw new Error((data && typeof data.error === 'string' && data.error) || friendlyStatusMessage(status));
     }
@@ -1480,7 +1485,7 @@ export default function App() {
     const tags = Array.from(new Set([...styleParts, ...qualityTags])).join(', ');
     const fallback = `${text.replace(/[,\s]+$/, '')}, ${tags}`;
     try {
-      const data = await postChat({ mode: 'enhance', text });
+      const data = await postChat({ mode: 'enhance', text }, { timeoutMs: 15_000, retries: 0 });
       const enhanced = typeof data?.text === 'string' ? data.text.trim() : '';
       setInput(enhanced || fallback);
     } catch {
@@ -1523,7 +1528,18 @@ export default function App() {
   const generateImageMessage = async (userText: string, editImage?: string): Promise<Message> => {
     const size = IMAGE_SIZES.find((s) => s.id === imageSize) ?? IMAGE_SIZES[0];
     const style = !editImage && imageMode ? IMAGE_STYLES.find((s) => s.id === imageStyle) : undefined;
-    const base = style ? `${userText} — style: ${style.prompt}` : userText;
+    let base = userText;
+    if (style) {
+      // Append only style parts the prompt doesn't already contain, so an enhanced prompt
+      // (which already carries quality tags) never repeats the same style twice.
+      const lower = base.toLowerCase();
+      const missing = style.prompt
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .filter((part) => !lower.includes(part.toLowerCase()));
+      if (missing.length > 0) base = `${base}, ${missing.join(', ')}`;
+    }
     let prompt = base;
     if (hasArabic(base)) prompt = await translatePrompt(base);
 
@@ -1565,8 +1581,11 @@ export default function App() {
       throw new Error(notice);
     }
 
-    setStatusText('جارٍ ضغط الصورة وحفظها...');
-    const stored = await compressImage(imgSrc, 0.85);
+    // Show the image immediately: small data URLs are stored as-is, only remote URLs and
+    // oversized payloads go through the canvas re-encode before being kept.
+    const needsRecompress = /^https?:/i.test(imgSrc) || imgSrc.length > 900_000;
+    if (needsRecompress) setStatusText('جارٍ ضغط الصورة وحفظها...');
+    const stored = needsRecompress ? await compressImage(imgSrc, 0.85) : imgSrc;
 
     return {
       id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,

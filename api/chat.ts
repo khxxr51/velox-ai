@@ -72,6 +72,9 @@ function loadGenAIClass(): Promise<GenAIClass> {
 // Unverified model ids (e.g. gemini-3.x aliases) are intentionally absent so a bad id can never
 // turn into a 404 or timeout that reaches the user.
 const MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+// Prompt enhancement is latency-sensitive: flash-lite answers fastest, with 2.5-flash as the
+// single fallback so a dead model never blocks the "magic prompt" button.
+const ENHANCE_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
 const ATTEMPT_TIMEOUT_MS = 18_000;
 const RETRY_DELAY_MS = 1000;
 const TOTAL_BUDGET_MS = 45_000;
@@ -161,6 +164,7 @@ async function generateStable(
   params: GenerateParams,
   attemptTimeoutMs = ATTEMPT_TIMEOUT_MS,
   budgetMs = TOTAL_BUDGET_MS,
+  models: string[] = MODELS,
 ) {
   const deadline = Date.now() + budgetMs;
   let lastError: unknown = null;
@@ -168,7 +172,7 @@ async function generateStable(
   // Two passes: after the whole chain fails, wait 1s and run it again before any error is
   // returned, so transient 429/503 spikes never reach the user.
   for (let pass = 0; pass < 2; pass++) {
-    for (const model of MODELS) {
+    for (const model of models) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
       try {
@@ -983,13 +987,19 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     try {
       const GoogleGenAI = await loadGenAIClass();
       const ai = new GoogleGenAI({ apiKey: enhanceKey });
-      const result = await generateStable(ai, {
-        contents: `Rewrite the following idea as ONE professional English image-generation prompt. Enrich it with vivid visual details: subject, environment, composition, camera and lens, color palette, mood, and cinematic lighting. End the prompt with the quality tags: 8k, sharp focus, masterpiece. Output ONLY the English prompt with no quotes, no Arabic, no explanations.\n\nIdea: ${source}`,
-        config: {
-          systemInstruction:
-            'You are an expert prompt engineer. Convert the user idea into a single rich, detailed English image-generation prompt with cinematic lighting and quality tags "8k, sharp focus, masterpiece". Output ONLY the English prompt. Never output Arabic, explanations, quotes or code fences.',
+      const result = await generateStable(
+        ai,
+        {
+          contents: `Rewrite the following idea as ONE professional English image-generation prompt. Enrich it with vivid visual details: subject, environment, composition, camera and lens, color palette, mood, and cinematic lighting. Remove any duplicated style words and translate every Arabic word to English. End the prompt with the quality tags: 8k, sharp focus, masterpiece. Output ONLY the English prompt with no quotes, no Arabic, no explanations.\n\nIdea: ${source}`,
+          config: {
+            systemInstruction:
+              'You are an expert prompt engineer. Convert the user idea into a single rich, detailed English image-generation prompt with cinematic lighting and quality tags "8k, sharp focus, masterpiece". Never repeat the same style phrase twice, and never output Arabic, explanations, quotes or code fences.',
+          },
         },
-      });
+        12_000,
+        12_000,
+        ENHANCE_MODELS,
+      );
       const raw = extractText(result);
       let text = raw
         .replace(/```[a-z]*|```/gi, ' ')
