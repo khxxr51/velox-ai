@@ -93,6 +93,36 @@ function authRateLimited(ip: string): boolean {
   return false;
 }
 
+// Serverless instances do not share their Map counters, so the real limit is enforced in
+// Supabase via check_rate_limit(p_key, p_limit, p_window_seconds). The in-memory bucket above
+// stays as the immediate fallback whenever the RPC is unreachable or not yet deployed.
+const RATE_RPC_TIMEOUT_MS = 1_500;
+
+async function globalRateLimited(ip: string): Promise<boolean> {
+  if (SUPABASE_KEY_IS_PLACEHOLDER) return false;
+  try {
+    const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/check_rate_limit`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        p_key: `auth:${ip}`,
+        p_limit: AUTH_RATE_MAX,
+        p_window_seconds: AUTH_RATE_WINDOW_MS / 1000,
+      }),
+      signal: AbortSignal.timeout(RATE_RPC_TIMEOUT_MS),
+    });
+    if (!response.ok) return false;
+    const allowed = await response.json();
+    return allowed === false;
+  } catch {
+    return false;
+  }
+}
+
 // Vercel sets x-real-ip at the edge. The rightmost x-forwarded-for entry is appended by the
 // closest trusted proxy; the leftmost value is client-supplied and must not key rate limits.
 function clientIp(headers: Record<string, unknown> | undefined, fallback?: string): string {
@@ -341,7 +371,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   try {
     if (action === 'signup' || action === 'login') {
-      if (authRateLimited(ip)) {
+      if (authRateLimited(ip) || (await globalRateLimited(ip))) {
         return res.status(429).json({ error: 'محاولات الحساب كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
       }
       if (!isValidEmail(email)) return res.status(400).json({ error: 'البريد الإلكتروني غير صالح.' });

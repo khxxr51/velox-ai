@@ -129,6 +129,33 @@ function imageRateLimited(get: HeaderGetter, fallbackIp: string): boolean {
   return false;
 }
 
+// Serverless instances do not share their Map counters, so the real limit is enforced in
+// Supabase via check_rate_limit(p_key, p_limit, p_window_seconds). The in-memory bucket above
+// stays as the immediate fallback whenever the RPC is unreachable or not yet deployed.
+const RATE_RPC_TIMEOUT_MS = 1_500;
+
+async function globalRateLimited(scope: string, ip: string, limit: number, windowSeconds: number): Promise<boolean> {
+  const anonKey = readEnv('SUPABASE_ANON_KEY', 'VITE_SUPABASE_ANON_KEY');
+  if (!anonKey) return false;
+  try {
+    const response = await fetch(`${supabaseApiUrl()}/rest/v1/rpc/check_rate_limit`, {
+      method: 'POST',
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${anonKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ p_key: `${scope}:${ip}`, p_limit: limit, p_window_seconds: windowSeconds }),
+      signal: AbortSignal.timeout(RATE_RPC_TIMEOUT_MS),
+    });
+    if (!response.ok) return false;
+    const allowed = await response.json();
+    return allowed === false;
+  } catch {
+    return false;
+  }
+}
+
 // ---------- environment ----------
 
 function readList(primary: string | undefined, secondary: string | undefined): string[] {
@@ -483,7 +510,11 @@ export default async function handler(req: any, res: any) {
     if (guard) {
       return res.status(guard.status).json({ error: guard.error });
     }
-    if (imageRateLimited(get, req?.ip || req?.socket?.remoteAddress || 'unknown')) {
+    const ip = clientIp(get, req?.ip || req?.socket?.remoteAddress || 'unknown');
+    if (
+      imageRateLimited(get, ip) ||
+      (await globalRateLimited('image', ip, IMAGE_RATE_MAX, IMAGE_RATE_WINDOW_MS / 1000))
+    ) {
       return res.status(429).json({ error: 'طلبات الصور كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
     }
 

@@ -2,7 +2,6 @@ import type { GoogleGenAI } from '@google/genai';
 
 // No relative imports on purpose: Vercel runs this file as native ESM (package.json type=module),
 // and extensionless helper imports crash the function at load (FUNCTION_INVOCATION_FAILED).
-// The guard and rate limit below mirror api/_security.ts.
 type HeaderGetter = (name: string) => string | null;
 
 const OFFICIAL_CLIENT = 'velox-official-app-2026';
@@ -86,6 +85,33 @@ function chatRateLimited(ip: string): boolean {
     }
   }
   return false;
+}
+
+// Serverless instances do not share their Map counters, so the real limit is enforced in
+// Supabase via check_rate_limit(p_key, p_limit, p_window_seconds). The in-memory bucket above
+// stays as the immediate fallback whenever the RPC is unreachable or not yet deployed.
+const RATE_RPC_TIMEOUT_MS = 1_500;
+
+async function globalRateLimited(scope: string, ip: string, limit: number, windowSeconds: number): Promise<boolean> {
+  const anonKey = readEnv('SUPABASE_ANON_KEY', 'VITE_SUPABASE_ANON_KEY');
+  if (!anonKey) return false;
+  try {
+    const response = await fetch(`${supabaseApiUrl()}/rest/v1/rpc/check_rate_limit`, {
+      method: 'POST',
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${anonKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ p_key: `${scope}:${ip}`, p_limit: limit, p_window_seconds: windowSeconds }),
+      signal: AbortSignal.timeout(RATE_RPC_TIMEOUT_MS),
+    });
+    if (!response.ok) return false;
+    const allowed = await response.json();
+    return allowed === false;
+  } catch {
+    return false;
+  }
 }
 
 // Vercel sets x-real-ip at the edge. When only x-forwarded-for is present, the rightmost
@@ -1009,7 +1035,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   }
 
   const ip = clientIp(getHeader, req.ip || req.socket?.remoteAddress);
-  if (chatRateLimited(ip)) {
+  if (chatRateLimited(ip) || (await globalRateLimited('chat', ip, CHAT_RATE_MAX, CHAT_RATE_WINDOW_MS / 1000))) {
     return res.status(429).json({ error: 'الرسائل كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
   }
 
