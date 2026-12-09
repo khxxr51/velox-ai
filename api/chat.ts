@@ -68,13 +68,11 @@ function loadGenAIClass(): Promise<GenAIClass> {
 }
 
 // Free-tier quotas are per model, so rotate across independent models on 429/503. Both entries
-// are live Gemini Flash models: 2.5-flash is the primary and 2.5-flash-lite is the fast fallback.
-// Unverified model ids (e.g. gemini-3.x aliases) are intentionally absent so a bad id can never
-// turn into a 404 or timeout that reaches the user.
-const MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+// are live Gemini Flash models: 3.5-flash-lite is the primary and 2.5-flash is the fallback.
+const MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash'];
 // Prompt enhancement is latency-sensitive: flash-lite answers fastest, with 2.5-flash as the
 // single fallback so a dead model never blocks the "magic prompt" button.
-const ENHANCE_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+const ENHANCE_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash'];
 const ATTEMPT_TIMEOUT_MS = 18_000;
 const RETRY_DELAY_MS = 1000;
 const TOTAL_BUDGET_MS = 45_000;

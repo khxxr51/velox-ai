@@ -23,7 +23,7 @@ const MAX_PROMPT_CHARS = 1000;
 const MAX_RAW_PROMPT_CHARS = 4000;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
-const GEMINI_MODEL = 'gemini-2.5-flash-lite';
+const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash'];
 const GEMINI_TIMEOUT_MS = 5_000;
 const ARABIC_RANGE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 
@@ -124,36 +124,40 @@ function stripArabic(value: string): string {
 async function translateToEnglish(prompt: string): Promise<string> {
   const key = readList(process.env.GEMINI_API_KEY, process.env.VITE_GEMINI_API_KEY)[0];
   if (!key) return '';
-  try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(key)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: `Translate into one English image-generation prompt, keep every visual detail, output only the prompt:\n${prompt}` }] }],
-          systemInstruction: {
-            parts: [{ text: 'You convert image requests into English image prompts. Output only the English prompt, never Arabic, quotes or explanations.' }],
-          },
-          generationConfig: { temperature: 0.2, maxOutputTokens: 256 },
-        }),
-        signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
-      },
-    );
-    if (!response.ok) return '';
-    const data = (await response.json().catch(() => null)) as
-      | { candidates?: Array<{ content?: { parts?: Array<{ text?: unknown }> } }> }
-      | null;
-    const raw = (data?.candidates?.[0]?.content?.parts ?? [])
-      .map((part) => (typeof part?.text === 'string' ? part.text : ''))
-      .join(' ')
-      .replace(/```[a-z]*|```/gi, ' ')
-      .replace(/^["'“”‘’]+|["'“”‘’]+$/g, '')
-      .trim();
-    return stripArabic(raw).slice(0, 900);
-  } catch {
-    return '';
+  for (const model of GEMINI_MODELS) {
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: `Translate into one English image-generation prompt, keep every visual detail, output only the prompt:\n${prompt}` }] }],
+            systemInstruction: {
+              parts: [{ text: 'You convert image requests into English image prompts. Output only the English prompt, never Arabic, quotes or explanations.' }],
+            },
+            generationConfig: { temperature: 0.2, maxOutputTokens: 256 },
+          }),
+          signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
+        },
+      );
+      if (!response.ok) continue;
+      const data = (await response.json().catch(() => null)) as
+        | { candidates?: Array<{ content?: { parts?: Array<{ text?: unknown }> } }> }
+        | null;
+      const raw = (data?.candidates?.[0]?.content?.parts ?? [])
+        .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+        .join(' ')
+        .replace(/```[a-z]*|```/gi, ' ')
+        .replace(/^["'“”‘’]+|["'“”‘’]+$/g, '')
+        .trim();
+      const translated = stripArabic(raw).slice(0, 900);
+      if (translated) return translated;
+    } catch {
+      // Fall through to the next model.
+    }
   }
+  return '';
 }
 
 async function ensureEnglishPrompt(prompt: string): Promise<string> {
