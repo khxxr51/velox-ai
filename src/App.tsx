@@ -47,14 +47,14 @@ import type { LucideIcon } from 'lucide-react';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
 import { LiveVoiceModal } from './LiveVoiceModal';
 import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
-import { isSupabaseConfigured, supabase } from './lib/supabase';
-import type { User as SupabaseUser } from '@supabase/supabase-js';
 
 interface Message { id: string; role: 'user' | 'assistant'; content: string; image?: string; imagePrompt?: string; fileName?: string; docChars?: number; timestamp: number; }
 interface ChatSession { id: string; title: string; messages: Message[]; updatedAt: number; pinned?: boolean; }
 type ThemeMode = 'dark' | 'midnight' | 'light';
 interface UserSettings { customInstructions: string; assistantTone: string; theme: ThemeMode; pinCode: string; }
 interface UserAccount { id: string; name: string; settings: UserSettings; sessions: ChatSession[]; }
+interface AuthUserInfo { id: string; email?: string | null; user_metadata?: { username?: string } }
+interface StoredSession { access_token: string; refresh_token: string; expires_at: number; user: AuthUserInfo }
 interface Attachment {
   dataUrl: string;
   base64: string;
@@ -70,6 +70,7 @@ interface LoginGuardEntry { count: number; lockUntil: number; }
 // profile (settings + chats) under a new key, so old credential rows are never reused.
 const STORAGE_KEY = 'velox_ai_profiles_v3';
 const ACTIVE_USER_KEY = 'velox_ai_active_user_v2';
+const AUTH_SESSION_KEY = 'velox_ai_auth_session_v1';
 const LOGIN_GUARD_KEY = 'velox_ai_login_guard_v1';
 const THEME_KEY = 'velox_ai_theme';
 const HASH_PREFIX = 'sha256';
@@ -378,9 +379,9 @@ function safeStorageGet(key: string): string | null {
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
 const DEFAULT_REQUEST_TIMEOUT_MS = 45_000;
 
-// Kept in sync by the auth listeners below so every /api call can attach the live
-// Supabase access token without threading the session through every component.
-let supabaseAccessToken: string | null = null;
+// Kept in sync by the auth proxy flows below so every /api call can attach the live
+// access token without threading the session through every component.
+let authAccessToken: string | null = null;
 
 function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -417,7 +418,7 @@ async function postJson<T>(
         headers: {
           'Content-Type': 'application/json',
           'X-Velox-Client': 'velox-official-app-2026',
-          ...(supabaseAccessToken ? { Authorization: `Bearer ${supabaseAccessToken}` } : {}),
+          ...(authAccessToken ? { Authorization: `Bearer ${authAccessToken}` } : {}),
           ...(import.meta.env.VITE_VELOX_APP_SECRET
             ? { 'X-Velox-Secret': String(import.meta.env.VITE_VELOX_APP_SECRET) }
             : {}),
@@ -713,6 +714,62 @@ function writeLoginGuard(guard: Record<string, LoginGuardEntry>) {
   try { localStorage.setItem(LOGIN_GUARD_KEY, JSON.stringify(guard)); } catch {}
 }
 
+function readStoredSession(): StoredSession | null {
+  try {
+    const raw = localStorage.getItem(AUTH_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredSession>;
+    if (
+      !parsed ||
+      typeof parsed.access_token !== 'string' ||
+      typeof parsed.refresh_token !== 'string' ||
+      typeof parsed.expires_at !== 'number' ||
+      !parsed.user ||
+      typeof parsed.user.id !== 'string'
+    ) {
+      return null;
+    }
+    return parsed as StoredSession;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSession(session: StoredSession | null) {
+  try {
+    if (session) localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session));
+    else localStorage.removeItem(AUTH_SESSION_KEY);
+  } catch {}
+  authAccessToken = session?.access_token ?? null;
+}
+
+type AuthProxyResult<T> = { ok: boolean; status: number; data: T | null };
+
+// All account and chat-sync traffic goes through /api/auth so users in blocked regions never
+// need a direct browser connection to supabase.co.
+async function callAuthProxy<T>(body: Record<string, unknown>, timeoutMs = 25_000): Promise<AuthProxyResult<T>> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch('/api/auth', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Velox-Client': 'velox-official-app-2026',
+        ...(import.meta.env.VITE_VELOX_APP_SECRET
+          ? { 'X-Velox-Secret': String(import.meta.env.VITE_VELOX_APP_SECRET) }
+          : {}),
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const data = (await res.json().catch(() => null)) as T | null;
+    return { ok: res.ok, status: res.status, data };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 function VeloxLogo({ size = 28 }: { size?: number }) {
   const gradientId = `velox-grad-${React.useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   return (
@@ -772,7 +829,6 @@ export default function App() {
   const [passInput, setPassInput] = useState('');
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
-  const [authReady, setAuthReady] = useState(!isSupabaseConfigured);
   const [cloudEpoch, setCloudEpoch] = useState(0);
   const [tick, setTick] = useState(Date.now());
 
@@ -911,22 +967,42 @@ export default function App() {
     setAccounts((prev) => prev.map((acc) => (acc.id === currentUser.id ? updater(acc) : acc)));
   };
 
-  // ---------- Supabase Auth + cloud chat sync ----------
+  // ---------- Auth proxy session + cloud chat sync ----------
+
+  const refreshAuthSession = async (): Promise<boolean> => {
+    const stored = readStoredSession();
+    if (!stored) return false;
+    try {
+      const { ok, status, data } = await callAuthProxy<{
+        session?: StoredSession;
+        user?: AuthUserInfo;
+        error?: string;
+      }>({ action: 'refresh', refreshToken: stored.refresh_token });
+      if (!ok || !data?.session) {
+        // 401 means Supabase rejected the refresh token itself; a network failure keeps it.
+        if (status === 401) writeStoredSession(null);
+        return false;
+      }
+      writeStoredSession({ ...data.session, user: data.user ?? stored.user });
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   const loadCloudChats = async (userId: string) => {
-    if (!supabase || cloudLoadedRef.current.has(userId)) return;
+    if (cloudLoadedRef.current.has(userId)) return;
     cloudLoadedRef.current.add(userId);
     try {
-      const { data, error } = await supabase
-        .from('user_chats')
-        .select('chats_data')
-        .eq('user_id', userId)
-        .single();
-      // PGRST116 means "no row yet" for a brand-new account, which is not an error here.
-      if (error && error.code !== 'PGRST116') {
-        console.warn('[supabase] chats fetch failed:', error.message);
-      } else if (!error) {
-        const cloudSessions = normalizeCloudSessions((data as { chats_data?: unknown } | null)?.chats_data);
+      const { ok, data } = await callAuthProxy<{ chats?: unknown; error?: string }>({
+        action: 'get_chats',
+        userId,
+        accessToken: authAccessToken,
+      });
+      if (!ok) {
+        console.warn('[auth-proxy] chats fetch failed:', typeof data?.error === 'string' ? data.error : 'unknown');
+      } else {
+        const cloudSessions = normalizeCloudSessions(data?.chats);
         if (cloudSessions && cloudSessions.length > 0) {
           setAccounts((prev) =>
             prev.map((account) =>
@@ -938,7 +1014,7 @@ export default function App() {
         }
       }
     } catch (error) {
-      console.warn('[supabase] chats fetch failed', error);
+      console.warn('[auth-proxy] chats fetch failed', error);
     } finally {
       cloudReadyRef.current.add(userId);
       setCloudEpoch((n) => n + 1);
@@ -946,7 +1022,7 @@ export default function App() {
   };
 
   const pushChatsToCloud = async (user: UserAccount) => {
-    if (!supabase || !supabaseAccessToken) return;
+    if (!authAccessToken) return;
     let sessions = user.sessions;
     let payload = JSON.stringify(sessions);
     if (payload.length > CLOUD_CHAT_ROW_LIMIT) {
@@ -958,17 +1034,22 @@ export default function App() {
       payload = JSON.stringify(sessions);
     }
     if (payload.length > CLOUD_CHAT_ROW_LIMIT * 4) {
-      console.warn('[supabase] chats payload too large to sync');
+      console.warn('[auth-proxy] chats payload too large to sync');
       return;
     }
-    const { error } = await supabase.from('user_chats').upsert(
-      { user_id: user.id, chats_data: sessions, updated_at: new Date().toISOString() },
-      { onConflict: 'user_id' },
+    const { ok, data } = await callAuthProxy<{ error?: string }>(
+      {
+        action: 'save_chats',
+        userId: user.id,
+        accessToken: authAccessToken,
+        chats: sessions,
+      },
+      30_000,
     );
-    if (error) console.warn('[supabase] chats save failed:', error.message);
+    if (!ok) console.warn('[auth-proxy] chats save failed:', typeof data?.error === 'string' ? data.error : 'unknown');
   };
 
-  const adoptCloudUser = (user: SupabaseUser, unlock: boolean) => {
+  const adoptCloudUser = (user: AuthUserInfo, unlock: boolean) => {
     const metaName = typeof user.user_metadata?.username === 'string' ? user.user_metadata.username : '';
     const displayName =
       sanitizeText(metaName || (user.email || '').split('@')[0] || 'مستخدم').trim().slice(0, 64) || 'مستخدم';
@@ -983,8 +1064,7 @@ export default function App() {
   };
 
   const handleSignOut = () => {
-    supabaseAccessToken = null;
-    if (supabase) void supabase.auth.signOut().catch(() => {});
+    writeStoredSession(null);
     cloudLoadedRef.current.clear();
     cloudReadyRef.current.clear();
     setActiveUserId(null);
@@ -996,48 +1076,45 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (!supabase) {
-      setAuthReady(true);
-      return;
-    }
     let cancelled = false;
-    const readyTimer = window.setTimeout(() => { if (!cancelled) setAuthReady(true); }, 3000);
     void (async () => {
-      try {
-        const { data } = await supabase.auth.getSession();
-        if (cancelled) return;
-        supabaseAccessToken = data.session?.access_token ?? null;
-        if (data.session?.user) adoptCloudUser(data.session.user, false);
-      } catch (error) {
-        console.warn('[supabase] session restore failed', error);
-      } finally {
-        if (!cancelled) setAuthReady(true);
-        window.clearTimeout(readyTimer);
-      }
+      const stored = readStoredSession();
+      if (!stored) return;
+      authAccessToken = stored.access_token;
+      // Refresh a few minutes before expiry; a network failure still lets the app open offline.
+      if (stored.expires_at - Date.now() / 1000 < 300) await refreshAuthSession();
+      if (cancelled) return;
+      const restored = readStoredSession() ?? stored;
+      adoptCloudUser(restored.user, false);
     })();
-    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
-      supabaseAccessToken = session?.access_token ?? null;
-      if (session?.user) {
-        adoptCloudUser(session.user, false);
-      } else if (event === 'SIGNED_OUT') {
-        cloudLoadedRef.current.clear();
-        cloudReadyRef.current.clear();
-        setActiveUserId(null);
-        setIsUnlocked(false);
-      }
-    });
     return () => {
       cancelled = true;
-      window.clearTimeout(readyTimer);
-      listener.subscription.unsubscribe();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Access tokens last about an hour; refresh early so API calls never hit a 401.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const stored = readStoredSession();
+      if (!stored) return;
+      if (stored.expires_at - Date.now() / 1000 >= 300) return;
+      void refreshAuthSession().then((ok) => {
+        if (ok) setCloudEpoch((n) => n + 1);
+        else if (!readStoredSession()) {
+          setActiveUserId(null);
+          setIsUnlocked(false);
+        }
+      });
+    }, 60_000);
+    return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Debounced upsert on every add/edit. It waits for the initial fetch so a fresh device
   // can never overwrite the server row with an empty session list.
   useEffect(() => {
-    if (!supabase || !currentUser) return;
+    if (!currentUser) return;
     if (!cloudReadyRef.current.has(currentUser.id)) return;
     if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
     const snapshot = currentUser;
@@ -1055,26 +1132,24 @@ export default function App() {
 
   useEffect(() => {
     const onOnline = () => {
-      if (!supabase) return;
-      void supabase.auth
-        .getSession()
-        .then(({ data }) => {
-          supabaseAccessToken = data.session?.access_token ?? null;
-          setCloudEpoch((n) => n + 1);
-        })
-        .catch(() => {});
+      const stored = readStoredSession();
+      if (!stored) return;
+      if (stored.expires_at - Date.now() / 1000 < 300) {
+        void refreshAuthSession().then((ok) => {
+          if (ok) setCloudEpoch((n) => n + 1);
+        });
+      } else {
+        setCloudEpoch((n) => n + 1);
+      }
     };
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
-    if (!supabase) {
-      setAuthError('الخدمة السحابية غير مهيأة على هذا النشر. أضف VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY.');
-      return;
-    }
     if (authBusy) return;
     const cleanName = sanitizeText(nameInput).trim();
     const password = passInput;
@@ -1096,13 +1171,21 @@ export default function App() {
     setAuthBusy(true);
     try {
       if (authMode === 'register') {
-        const { data, error } = await supabase.auth.signUp({
+        const { ok, data } = await callAuthProxy<{
+          session?: StoredSession | null;
+          user?: AuthUserInfo;
+          error?: string;
+        }>({
+          action: 'signup',
           email,
           password,
-          options: { data: { username: displayName } },
+          username: displayName,
         });
-        if (error) {
-          setAuthError(mapAuthError(error.message));
+        if (!ok || !data) {
+          setAuthError(
+            (data && typeof data.error === 'string' && data.error) ||
+              'تعذّر إنشاء الحساب الآن. أعد المحاولة بعد لحظات.',
+          );
           return;
         }
         if (!data.session || !data.user) {
@@ -1110,29 +1193,42 @@ export default function App() {
           setAuthMode('login');
           return;
         }
+        writeStoredSession({ ...data.session, user: data.user });
         delete currentGuard[key];
         writeLoginGuard(currentGuard);
-        supabaseAccessToken = data.session.access_token;
         adoptCloudUser(data.user, true);
       } else {
-        const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-        if (error || !data.session || !data.user) {
-          const count = entry && entry.lockUntil && entry.lockUntil <= now ? 0 : entry?.count || 0;
-          const next = count + 1;
-          if (next >= MAX_LOGIN_ATTEMPTS) {
-            currentGuard[key] = { count: 0, lockUntil: now + LOCK_MS };
-            setAuthError('تم قفل الدخول لمدة 60 ثانية بعد 5 محاولات خاطئة.');
+        const { ok, status, data } = await callAuthProxy<{
+          session?: StoredSession;
+          user?: AuthUserInfo;
+          error?: string;
+        }>({
+          action: 'login',
+          email,
+          password,
+        });
+        if (!ok || !data?.session || !data.user) {
+          const message = (data && typeof data.error === 'string' && data.error) || mapAuthError('');
+          if (status === 401) {
+            const count = entry && entry.lockUntil && entry.lockUntil <= now ? 0 : entry?.count || 0;
+            const next = count + 1;
+            if (next >= MAX_LOGIN_ATTEMPTS) {
+              currentGuard[key] = { count: 0, lockUntil: now + LOCK_MS };
+              setAuthError('تم قفل الدخول لمدة 60 ثانية بعد 5 محاولات خاطئة.');
+            } else {
+              currentGuard[key] = { count: next, lockUntil: 0 };
+              setAuthError(`${message} المحاولات المتبقية: ${MAX_LOGIN_ATTEMPTS - next}`);
+            }
+            writeLoginGuard(currentGuard);
+            setTick(now);
           } else {
-            currentGuard[key] = { count: next, lockUntil: 0 };
-            setAuthError(`${mapAuthError(error?.message)} المحاولات المتبقية: ${MAX_LOGIN_ATTEMPTS - next}`);
+            setAuthError(message);
           }
-          writeLoginGuard(currentGuard);
-          setTick(now);
           return;
         }
+        writeStoredSession({ ...data.session, user: data.user });
         delete currentGuard[key];
         writeLoginGuard(currentGuard);
-        supabaseAccessToken = data.session.access_token;
         adoptCloudUser(data.user, true);
       }
       setNameInput('');
@@ -1832,14 +1928,6 @@ export default function App() {
   };
 
   if (!currentUser) {
-    if (isSupabaseConfigured && !authReady) {
-      return (
-        <div dir="rtl" className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[var(--bg-main)] p-4 text-[var(--text-main)]">
-          <VeloxLogo size={48} />
-          <p className="text-xs text-[var(--text-muted)]">جارٍ استعادة الجلسة الآمنة...</p>
-        </div>
-      );
-    }
     return (
       <div dir="rtl" className="flex min-h-screen items-center justify-center bg-[var(--bg-main)] p-4 text-[var(--text-main)]">
         <div className="w-full max-w-sm space-y-5">
@@ -1864,11 +1952,6 @@ export default function App() {
               className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-4 py-2.5 text-sm text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
             />
             {authError && <p className="text-xs text-red-500 dark:text-red-400">{authError}</p>}
-            {!isSupabaseConfigured && (
-              <p className="text-xs text-amber-600 dark:text-amber-400">
-                الخدمة السحابية غير مهيأة — أضف VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY في متغيرات البيئة.
-              </p>
-            )}
             {loginLockRemaining > 0 && (
               <p className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
                 <Lock className="h-3.5 w-3.5" /> الدخول مقفل — انتظر {loginLockRemaining} ثانية.
@@ -1876,7 +1959,7 @@ export default function App() {
             )}
             <button
               type="submit"
-              disabled={loginLockRemaining > 0 || authBusy || !isSupabaseConfigured}
+              disabled={loginLockRemaining > 0 || authBusy}
               className="w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {authBusy ? 'جارٍ التحقق...' : authMode === 'login' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}

@@ -10,6 +10,7 @@ export type HeaderGetter = (name: string) => string | null;
 const RATE_LIMITS = {
   chat: { max: 25, windowMs: 60_000 },
   image: { max: 6, windowMs: 60_000 },
+  auth: { max: 30, windowMs: 60_000 },
 } as const;
 
 type LimitKind = keyof typeof RATE_LIMITS;
@@ -19,6 +20,7 @@ type LimitKind = keyof typeof RATE_LIMITS;
 const buckets: Record<LimitKind, Map<string, number[]>> = {
   chat: new Map(),
   image: new Map(),
+  auth: new Map(),
 };
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -96,7 +98,9 @@ export function guardRateLimit(kind: LimitKind, ip: string): GuardFailure | null
       error:
         kind === 'image'
           ? 'طلبات الصور كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.'
-          : 'الرسائل كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.',
+          : kind === 'auth'
+            ? 'طلبات الحساب كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.'
+            : 'الرسائل كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.',
     };
   }
   recent.push(now);
