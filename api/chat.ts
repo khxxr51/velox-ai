@@ -144,7 +144,8 @@ async function generateStable(
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024;
 const MAX_MESSAGES = 20;
-const MAX_MESSAGE_CHARS = 20000;
+// Large enough for the client's 25,000-char document extraction plus the user question.
+const MAX_MESSAGE_CHARS = 40000;
 const MAX_ATTACHMENT_CHARS = 21 * 1024 * 1024;
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 20;

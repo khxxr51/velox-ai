@@ -48,12 +48,20 @@ import { MarkdownRenderer } from './components/MarkdownRenderer';
 import { LiveVoiceModal } from './LiveVoiceModal';
 import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
 
-interface Message { id: string; role: 'user' | 'assistant'; content: string; image?: string; imagePrompt?: string; fileName?: string; timestamp: number; }
+interface Message { id: string; role: 'user' | 'assistant'; content: string; image?: string; imagePrompt?: string; fileName?: string; docChars?: number; timestamp: number; }
 interface ChatSession { id: string; title: string; messages: Message[]; updatedAt: number; pinned?: boolean; }
 type ThemeMode = 'dark' | 'midnight' | 'light';
 interface UserSettings { customInstructions: string; assistantTone: string; theme: ThemeMode; pinCode: string; }
 interface UserAccount { id: string; name: string; password: string; settings: UserSettings; sessions: ChatSession[]; }
-interface Attachment { dataUrl: string; base64: string; mimeType: string; name: string; isPdf: boolean; }
+interface Attachment {
+  dataUrl: string;
+  base64: string;
+  mimeType: string;
+  name: string;
+  isPdf: boolean;
+  docText?: string;
+  docChars?: number;
+}
 interface LoginGuardEntry { count: number; lockUntil: number; }
 
 const STORAGE_KEY = 'velox_ai_accounts_v2';
@@ -519,6 +527,73 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+// ---------- Document extraction (runs entirely in the browser) ----------
+const MAX_DOC_BYTES = 20 * 1024 * 1024;
+const MAX_DOC_CHARS = 25_000;
+const MAX_PDF_PAGES = 20;
+const DOC_EXTENSIONS = new Set([
+  'pdf', 'docx', 'txt', 'md', 'markdown', 'csv', 'json', 'js', 'jsx', 'ts', 'tsx', 'py',
+  'html', 'htm', 'css', 'xml', 'yml', 'yaml', 'sql', 'sh', 'bat', 'java', 'c', 'cpp',
+  'h', 'hpp', 'go', 'rs', 'php', 'rb', 'kt', 'swift', 'dart', 'toml', 'ini', 'log',
+]);
+
+function fileExtension(name: string): string {
+  const dot = name.lastIndexOf('.');
+  return dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
+}
+
+function isDocumentFile(file: File): boolean {
+  return DOC_EXTENSIONS.has(fileExtension(file.name));
+}
+
+async function extractPdfText(file: File): Promise<string> {
+  // Loaded on demand so pdf.js (~1MB) stays out of the initial bundle.
+  const pdfjs = await import('pdfjs-dist');
+  const worker = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+  pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
+
+  const loadingTask = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
+  const doc = await loadingTask.promise;
+  try {
+    const pageCount = Math.min(doc.numPages, MAX_PDF_PAGES);
+    let text = '';
+    for (let pageNumber = 1; pageNumber <= pageCount && text.length < MAX_DOC_CHARS; pageNumber++) {
+      const page = await doc.getPage(pageNumber);
+      try {
+        const content = await page.getTextContent();
+        const pageText = content.items
+          .map((item) => ('str' in item ? item.str : ''))
+          .filter(Boolean)
+          .join(' ');
+        if (pageText) text += `${pageText}\n`;
+      } finally {
+        page.cleanup();
+      }
+    }
+    return text.slice(0, MAX_DOC_CHARS).trim();
+  } finally {
+    await loadingTask.destroy().catch(() => {});
+  }
+}
+
+type MammothLike = { extractRawText: (input: { arrayBuffer: ArrayBuffer }) => Promise<{ value: string }> };
+
+async function extractDocxText(file: File): Promise<string> {
+  const mod = (await import('mammoth')) as unknown as MammothLike & { default?: MammothLike };
+  const mammoth = mod.default ?? mod;
+  if (typeof mammoth.extractRawText !== 'function') throw new Error('mammoth unavailable');
+  const result = await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
+  return String(result?.value || '').slice(0, MAX_DOC_CHARS).trim();
+}
+
+async function extractDocumentText(file: File): Promise<string> {
+  const ext = fileExtension(file.name);
+  if (ext === 'pdf') return extractPdfText(file);
+  if (ext === 'docx') return extractDocxText(file);
+  const text = await file.text();
+  return text.slice(0, MAX_DOC_CHARS).trim();
+}
+
 function readLoginGuard(): Record<string, LoginGuardEntry> {
   try { return JSON.parse(localStorage.getItem(LOGIN_GUARD_KEY) || '{}'); } catch { return {}; }
 }
@@ -592,6 +667,7 @@ export default function App() {
   const [tempMessages, setTempMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [attachment, setAttachment] = useState<Attachment | null>(null);
+  const [attachmentBusy, setAttachmentBusy] = useState(false);
   const [search, setSearch] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [statusText, setStatusText] = useState('');
@@ -837,17 +913,17 @@ export default function App() {
   };
 
   const applyAttachmentFromFile = async (file: File) => {
-    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
     const isImage = file.type.startsWith('image/');
-    if (!isPdf && !isImage) {
-      alert('يمكنك إرفاق صور أو ملفات PDF فقط.');
-      return;
-    }
-    if (file.size > 15 * 1024 * 1024) {
-      alert('حجم الملف كبير. الحد الأقصى 15 ميجابايت.');
+    const isDocument = !isImage && isDocumentFile(file);
+    if (!isImage && !isDocument) {
+      alert('يمكنك إرفاق صورة أو مستند (PDF, DOCX, TXT, CSV, MD, JSON أو ملفات الكود).');
       return;
     }
     if (isImage) {
+      if (file.size > 15 * 1024 * 1024) {
+        alert('حجم الصورة كبير. الحد الأقصى 15 ميجابايت.');
+        return;
+      }
       try {
         const compressed = await compressImageFile(file);
         setAttachment({ ...compressed, isPdf: false });
@@ -857,13 +933,30 @@ export default function App() {
       }
       return;
     }
+    if (file.size > MAX_DOC_BYTES) {
+      alert('حجم المستند كبير. الحد الأقصى 20 ميجابايت.');
+      return;
+    }
+    setAttachmentBusy(true);
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      const base64 = dataUrl.split(',')[1] || '';
-      if (!base64) throw new Error('empty attachment');
-      setAttachment({ dataUrl, base64, mimeType: 'application/pdf', name: file.name || 'document.pdf', isPdf: true });
+      const text = await extractDocumentText(file);
+      if (!text) {
+        alert('لم أجد نصاً قابلاً للقراءة في هذا الملف. إن كان PDF ممسوحاً ضوئياً فجرّب نسخة نصية أو صورة منه.');
+        return;
+      }
+      setAttachment({
+        dataUrl: '',
+        base64: '',
+        mimeType: file.type || 'application/octet-stream',
+        name: file.name,
+        isPdf: false,
+        docText: text,
+        docChars: text.length,
+      });
     } catch {
-      alert('تعذّر قراءة ملف PDF. تأكد أنه غير تالف ثم أعد المحاولة.');
+      alert('تعذّر قراءة المستند. تأكد أن الملف غير تالف وبصيغة مدعومة ثم أعد المحاولة.');
+    } finally {
+      setAttachmentBusy(false);
     }
   };
 
@@ -1063,9 +1156,20 @@ export default function App() {
   };
 
   const requestChat = async (history: Message[], att: Attachment | null): Promise<string> => {
+    const messages = history.slice(-6).map((m) => ({ role: m.role, content: m.content }));
+    const docText = att?.docText;
+    if (docText && messages.length > 0) {
+      const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+      if (lastUser) {
+        lastUser.content = `${lastUser.content}\n\n[محتوى المستند المرفق «${att!.name}» — ${att!.docChars || docText.length} حرف]\n${docText}`;
+      }
+    }
     const data = await postChat({
-      messages: history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
-      attachment: att ? { mimeType: att.mimeType, data: att.base64, name: att.name } : undefined,
+      messages,
+      attachment:
+        att && !att.docText && att.base64
+          ? { mimeType: att.mimeType, data: att.base64, name: att.name }
+          : undefined,
       webSearch,
       settings: currentUser
         ? { tone: currentUser.settings.assistantTone, customInstructions: currentUser.settings.customInstructions, persona: activePersona.instruction }
@@ -1097,11 +1201,14 @@ export default function App() {
     setIsLoading(true);
     setStatusText(webSearch && isLiveInfoQuery(question) ? 'يبحث في الإنترنت...' : 'يفكر...');
     try {
-      const imageAttachment = att && !att.isPdf ? att : null;
+      const imageAttachment = att && !att.isPdf && !att.docText ? att : null;
       // An attached image plus an edit verb (or image mode) becomes image-to-image editing;
-      // otherwise the attachment goes to the vision chat.
+      // images without an edit verb and all documents go to the chat.
       const editRequest = Boolean(imageAttachment) && (imageMode || hasImageEditIntent(question));
-      const intent = imageAttachment && !editRequest ? 'CHAT' : detectIntent(question, forceImage || editRequest);
+      const intent =
+        (att && !imageAttachment) || (imageAttachment && !editRequest)
+          ? 'CHAT'
+          : detectIntent(question, forceImage || editRequest);
       if (intent === 'IMAGE') {
         setStatusText(editRequest ? 'جارٍ تعديل الصورة... قد يستغرق الأمر لحظات' : 'جارٍ إنشاء الصورة... قد يستغرق الأمر لحظات');
         const botMsg = await generateImageMessage(question, editRequest && imageAttachment ? imageAttachment.base64 : undefined);
@@ -1142,8 +1249,9 @@ export default function App() {
       id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       role: 'user',
       content: question,
-      image: att && !att.isPdf ? att.dataUrl : undefined,
-      fileName: att?.isPdf ? att.name : undefined,
+      image: att && !att.isPdf && !att.docText ? att.dataUrl : undefined,
+      fileName: att && (att.docText || att.isPdf) ? att.name : undefined,
+      docChars: att?.docChars,
       timestamp: Date.now(),
     };
     const history = [...displayedMessages, userMsg];
@@ -1171,7 +1279,7 @@ export default function App() {
   };
 
   const handleSend = async () => {
-    if (isLoading || !currentUser || sendLockRef.current) return;
+    if (isLoading || attachmentBusy || !currentUser || sendLockRef.current) return;
     const trimmed = input.trim();
     if (!trimmed && !attachment) return;
     sendLockRef.current = true;
@@ -1727,7 +1835,7 @@ export default function App() {
                 <VeloxLogo size={52} />
                 <h2 className="font-display text-2xl font-semibold text-[var(--text-strong)]">كيف يمكنني مساعدتك؟</h2>
                 <p className="max-w-md text-sm leading-relaxed text-[var(--text-muted)]">
-                  مرحباً {currentUser.name} — اكتب رسالتك أو اسأل سؤالاً، ارفع صورة أو ملف PDF للتحليل،
+                  مرحباً {currentUser.name} — اكتب رسالتك أو اسأل سؤالاً، ارفع صورة أو مستنداً (PDF أو Word أو نصياً) للتحليل،
                   أو اطلب صورة بكلماتك العادية وسيتم رسمها تلقائياً.
                 </p>
               </div>
@@ -1742,8 +1850,12 @@ export default function App() {
                           <img src={m.image} alt={m.fileName || 'مرفق'} className="mt-2 max-h-60 max-w-full rounded-xl border border-[var(--border-color)] object-contain" />
                         )}
                         {m.fileName && (
-                          <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[var(--chip-bg)] px-2.5 py-1 text-xs text-[var(--text-main)]">
-                            <FileText className="h-3.5 w-3.5" /> {m.fileName}
+                          <div className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-lg bg-[var(--chip-bg)] px-2.5 py-1 text-xs text-[var(--text-main)]">
+                            <FileText className="h-3.5 w-3.5 shrink-0" />
+                            <span className="truncate" dir="auto">{m.fileName}</span>
+                            {typeof m.docChars === 'number' && m.docChars > 0 && (
+                              <span className="shrink-0 text-[10px] text-[var(--text-muted)]">(‏{m.docChars} حرفاً)</span>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1850,6 +1962,11 @@ export default function App() {
                 })}
               </div>
             )}
+            {attachmentBusy && (
+              <div className="mb-2 inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-3 py-2 text-[11px] text-[var(--text-muted)]">
+                <FileText className="h-3.5 w-3.5 animate-pulse" /> جارٍ قراءة المستند واستخراج النص...
+              </div>
+            )}
             {imageMode && (
               <div className="mb-2 flex items-center gap-1.5 overflow-x-auto scroll-smooth rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elev-2)] px-2.5 py-1.5 shadow-lg shadow-black/10 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 <span className="inline-flex shrink-0 items-center gap-1 px-1 text-[11px] text-[var(--text-muted)]">
@@ -1891,7 +2008,17 @@ export default function App() {
             )}
             {attachment && (
               <div className="mb-2 flex items-center gap-2">
-                {attachment.isPdf ? (
+                {attachment.docText ? (
+                  <div className="inline-flex max-w-full items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2">
+                    <span className="text-base leading-none">📄</span>
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-[var(--text-main)]" dir="auto">{attachment.name}</p>
+                      <p className="text-[10px] text-[var(--text-muted)]">
+                        تم استخراج {attachment.docChars || attachment.docText.length} حرفاً
+                      </p>
+                    </div>
+                  </div>
+                ) : attachment.isPdf ? (
                   <div className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-3 py-2 text-xs text-[var(--text-main)]">
                     <FileText className="h-3.5 w-3.5" /> {attachment.name}
                   </div>
@@ -1931,12 +2058,18 @@ export default function App() {
               <div className="flex items-end gap-1">
                 <button
                   onClick={() => fileInputRef.current?.click()}
-                  title="إرفاق صورة أو ملف PDF"
+                  title="إرفاق صورة أو مستند (PDF, DOCX, TXT, CSV...)"
                   className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]"
                 >
                   <Paperclip className="h-4 w-4" />
                 </button>
-                <input ref={fileInputRef} type="file" accept="image/*,application/pdf" onChange={handleFileSelect} className="hidden" />
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept={`image/*,${Array.from(DOC_EXTENSIONS).map((ext) => `.${ext}`).join(',')}`}
+                  onChange={handleFileSelect}
+                  className="hidden"
+                />
                 <button
                   onClick={() => setPromptLibOpen(true)}
                   title="مكتبة القوالب والبرومبتات"
@@ -2005,7 +2138,7 @@ export default function App() {
                 ) : (
                   <button
                     onClick={handleSend}
-                    disabled={isLoading || (!input.trim() && !attachment)}
+                    disabled={isLoading || attachmentBusy || (!input.trim() && !attachment)}
                     title="إرسال"
                     className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--inverse-bg)] text-[var(--inverse-text)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
                   >
