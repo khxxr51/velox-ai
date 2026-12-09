@@ -88,9 +88,18 @@ function chatRateLimited(ip: string): boolean {
   return false;
 }
 
+// Vercel sets x-real-ip at the edge. When only x-forwarded-for is present, the rightmost
+// entry is the address appended by the closest trusted proxy, while the leftmost part is
+// client-controlled and must never key a rate-limit bucket.
 function clientIp(get: HeaderGetter, fallback?: string): string {
-  const forwarded = (get('x-forwarded-for') || '').split(',')[0].trim();
-  return forwarded || (get('x-real-ip') || '').trim() || fallback || 'unknown';
+  const real = (get('x-real-ip') || '').trim();
+  if (real) return real;
+  const chain = (get('x-forwarded-for') || '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (chain.length > 0) return chain[chain.length - 1];
+  return fallback || 'unknown';
 }
 
 // Lazy SDK load: a packaging/bundling problem must never crash the whole route — it becomes a
@@ -310,6 +319,49 @@ function normalizeMessages(raw: unknown): ChatMessage[] | null {
   return messages;
 }
 
+// The declared MIME type is client-supplied, so the base64 payload is also checked against
+// its real file signature before anything is forwarded to the model.
+type AttachmentKind = 'jpeg' | 'png' | 'gif' | 'webp' | 'heic' | 'pdf';
+
+function asciiAt(bytes: Uint8Array, start: number, length: number): string {
+  let out = '';
+  for (let index = start; index < start + length && index < bytes.length; index++) {
+    out += String.fromCharCode(bytes[index]);
+  }
+  return out;
+}
+
+function sniffAttachment(bytes: Uint8Array): AttachmentKind | null {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpeg';
+  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'png';
+  if (bytes.length >= 4 && asciiAt(bytes, 0, 3) === 'GIF') return 'gif';
+  if (bytes.length >= 12 && asciiAt(bytes, 0, 4) === 'RIFF' && asciiAt(bytes, 8, 4) === 'WEBP') return 'webp';
+  if (bytes.length >= 12 && asciiAt(bytes, 4, 4) === 'ftyp') {
+    const brand = asciiAt(bytes, 8, 4).toLowerCase();
+    if (brand.startsWith('hei') || brand === 'mif1' || brand === 'msf1' || brand === 'hevc') return 'heic';
+  }
+  if (asciiAt(bytes, 0, 5) === '%PDF-') return 'pdf';
+  return null;
+}
+
+function mimeMatchesKind(mimeType: string, kind: AttachmentKind): boolean {
+  const mime = mimeType.toLowerCase();
+  if (kind === 'pdf') return mime === 'application/pdf';
+  if (kind === 'jpeg') return mime === 'image/jpeg' || mime === 'image/jpg';
+  if (kind === 'heic') return mime === 'image/heic' || mime === 'image/heif';
+  return mime === `image/${kind}`;
+}
+
+// Decoding only the first base64 block is enough for every signature above and keeps a
+// 21 MB attachment from being decoded twice just for validation.
+function binaryPrefix(data: string): Uint8Array {
+  try {
+    return new Uint8Array(Buffer.from(data.slice(0, 24), 'base64'));
+  } catch {
+    return new Uint8Array(0);
+  }
+}
+
 function normalizeAttachment(raw: unknown): ChatAttachment | null | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== 'object') return null;
@@ -317,29 +369,31 @@ function normalizeAttachment(raw: unknown): ChatAttachment | null | undefined {
   if (typeof mimeType !== 'string' || typeof data !== 'string') return null;
   if (!/^(image\/(png|jpe?g|gif|webp|heic|heif)|application\/pdf)$/i.test(mimeType)) return null;
   if (!/^[a-zA-Z0-9+/=]+$/.test(data) || data.length > MAX_ATTACHMENT_CHARS) return null;
+  const kind = sniffAttachment(binaryPrefix(data));
+  if (!kind || !mimeMatchesKind(mimeType, kind)) return null;
   const name = typeof (raw as { name?: unknown }).name === 'string' ? cleanText(String((raw as { name?: unknown }).name)).slice(0, 120) : undefined;
   return { mimeType, data, name };
 }
 
+// Upstream reasons (model names, quota internals, provider configuration) are logged
+// server-side only; the client receives a stable, friendly Arabic message.
 function mapError(error: unknown): { status: number; message: string } {
   const raw = error instanceof Error ? error.message : String(error);
   const code = errorCode(error);
-  console.error('[api/chat] upstream error:', raw);
-  const detail = raw.replace(/\s+/g, ' ').trim().slice(0, 180);
-  const withReason = (message: string) => (detail ? `${message} (السبب: ${detail})` : message);
+  console.error('[api/chat] upstream error:', raw.slice(0, 400));
   if (code === 401 || code === 403 || /API_KEY_INVALID|PERMISSION_DENIED|\b(401|403)\b/.test(raw)) {
-    return { status: 403, message: withReason('تعذّر التحقق من مفتاح الخادم. راجع إعدادات المفتاح.') };
+    return { status: 403, message: 'تعذّر التحقق من مفتاح الخادم. راجع إعدادات المفتاح.' };
   }
   if (code === 429 || /RESOURCE_EXHAUSTED|\b429\b/.test(raw)) {
-    return { status: 429, message: withReason('تعذّر إكمال الطلب الآن. أعد المحاولة بعد لحظات.') };
+    return { status: 429, message: 'تعذّر إكمال الطلب الآن. أعد المحاولة بعد لحظات.' };
   }
   if (code === 404 || /NOT_FOUND|\b404\b/.test(raw)) {
-    return { status: 502, message: withReason('النموذج المطلوب غير متاح حالياً. أعد المحاولة بعد لحظات.') };
+    return { status: 502, message: 'النموذج المطلوب غير متاح حالياً. أعد المحاولة بعد لحظات.' };
   }
   if ((code !== null && code >= 500) || /UNAVAILABLE|OVERLOADED|INTERNAL|\b50[0-9]\b/.test(raw)) {
-    return { status: 502, message: withReason('تعذّر الاتصال بخدمة الذكاء الاصطناعي الآن. أعد المحاولة بعد لحظات.') };
+    return { status: 502, message: 'تعذّر الاتصال بخدمة الذكاء الاصطناعي الآن. أعد المحاولة بعد لحظات.' };
   }
-  return { status: 500, message: withReason('فشل الاتصال بخادم الذكاء الاصطناعي. أعد المحاولة بعد لحظات.') };
+  return { status: 500, message: 'فشل الاتصال بخادم الذكاء الاصطناعي. أعد المحاولة بعد لحظات.' };
 }
 
 const WEEKDAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
@@ -954,7 +1008,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(guard.status).json({ error: guard.error });
   }
 
-  const ip = req.ip || req.socket?.remoteAddress || clientIp(getHeader);
+  const ip = clientIp(getHeader, req.ip || req.socket?.remoteAddress);
   if (chatRateLimited(ip)) {
     return res.status(429).json({ error: 'الرسائل كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
   }

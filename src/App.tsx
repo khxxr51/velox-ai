@@ -411,6 +411,10 @@ async function postJson<T>(
 ): Promise<JsonResponse<T>> {
   const timeoutMs = opts?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const retries = opts?.retries ?? 2;
+  // Fail immediately when the device is offline instead of burning the retry budget.
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('لا يوجد اتصال بالإنترنت الآن. تحقّق من الشبكة ثم أعد المحاولة.');
+  }
   let lastError: unknown = null;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -670,6 +674,13 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+// Only a plain raster data URL may be embedded into the generated print document. Imported
+// backups or tampered storage could otherwise inject markup through the image attribute.
+const SAFE_IMAGE_DATA_URL = /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
+function safeImageDataUrl(value: string | undefined): string {
+  return value && SAFE_IMAGE_DATA_URL.test(value) ? value : '';
+}
+
 // ---------- Document extraction (runs entirely in the browser) ----------
 const MAX_DOC_BYTES = 20 * 1024 * 1024;
 const MAX_DOC_CHARS = 25_000;
@@ -853,7 +864,6 @@ function sessionFromProxy(data: AuthSessionPayload | null): { session: StoredSes
 
 function proxyErrorMessage(data: AuthSessionPayload | null, status: number): string {
   if (data && typeof data.error === 'string' && data.error) return data.error;
-  if (data) return JSON.stringify(data);
   return `فشل الطلب (HTTP ${status}). أعد المحاولة.`;
 }
 
@@ -1496,10 +1506,12 @@ export default function App() {
   };
 
   const applyAttachmentFromFile = async (file: File) => {
-    const isImage = file.type.startsWith('image/');
+    // SVG is excluded on purpose: raster-only previews guarantee the canvas re-encode below
+    // is the single sanitisation point for every attached image.
+    const isImage = file.type.startsWith('image/') && !/svg/i.test(file.type);
     const isDocument = !isImage && isDocumentFile(file);
     if (!isImage && !isDocument) {
-      alert('يمكنك إرفاق صورة أو مستند (PDF, DOCX, TXT, CSV, MD, JSON أو ملفات الكود).');
+      alert('يمكنك إرفاق صورة (PNG، JPEG، WebP، GIF) أو مستند (PDF, DOCX, TXT, CSV, MD, JSON أو ملفات الكود).');
       return;
     }
     if (isImage) {
@@ -1551,7 +1563,9 @@ export default function App() {
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const item = Array.from(e.clipboardData.items).find((it) => it.kind === 'file' && it.type.startsWith('image/'));
+    const item = Array.from(e.clipboardData.items).find(
+      (it) => it.kind === 'file' && it.type.startsWith('image/') && !/svg/i.test(it.type),
+    );
     const pasted = item?.getAsFile();
     if (!pasted) return;
     e.preventDefault();
@@ -2093,8 +2107,9 @@ export default function App() {
     const blocks = messages.map((m) => {
       const who = m.role === 'user' ? 'أنت' : 'Velox AI';
       const when = new Date(m.timestamp).toLocaleString('ar', { dateStyle: 'medium', timeStyle: 'short' });
-      const image = m.image && /^data:image\//i.test(m.image)
-        ? `<img src="${m.image}" alt="" />${m.imagePrompt ? `<p class="prompt" dir="ltr">${escapeHtml(m.imagePrompt)}</p>` : ''}`
+      const safeImage = safeImageDataUrl(m.image);
+      const image = safeImage
+        ? `<img src="${safeImage}" alt="" />${m.imagePrompt ? `<p class="prompt" dir="ltr">${escapeHtml(m.imagePrompt)}</p>` : ''}`
         : '';
       const file = m.fileName ? `<p class="file">ملف: ${escapeHtml(m.fileName)}</p>` : '';
       return `<section class="msg ${m.role}">

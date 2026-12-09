@@ -23,7 +23,7 @@ type UpstreamResult = { ok: boolean; status: number; data: any; text: string };
 
 const FALLBACK_SUPABASE_URL = 'https://bzuffzoguoknpkfygbuf.supabase.co';
 const FALLBACK_SUPABASE_ANON_KEY =
-  'استبدل_هذا_بمفتاح_anon_الطويل_من_ملف_env_أو_src/lib/supabase.ts';
+  'استبدل_هذا_بمفتاح_anon_الطويل_من_متغيرات_البيئة';
 const UPSTREAM_TIMEOUT_MS = 15_000;
 
 function cleanEnvValue(value: string | undefined): string {
@@ -93,6 +93,8 @@ function authRateLimited(ip: string): boolean {
   return false;
 }
 
+// Vercel sets x-real-ip at the edge. The rightmost x-forwarded-for entry is appended by the
+// closest trusted proxy; the leftmost value is client-supplied and must not key rate limits.
 function clientIp(headers: Record<string, unknown> | undefined, fallback?: string): string {
   const read = (name: string): string => {
     const value = headers?.[name];
@@ -100,8 +102,14 @@ function clientIp(headers: Record<string, unknown> | undefined, fallback?: strin
     if (Array.isArray(value) && typeof value[0] === 'string') return value[0];
     return '';
   };
-  const forwarded = read('x-forwarded-for').split(',')[0].trim();
-  return forwarded || read('x-real-ip').trim() || fallback || 'unknown';
+  const real = read('x-real-ip').trim();
+  if (real) return real;
+  const chain = read('x-forwarded-for')
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (chain.length > 0) return chain[chain.length - 1];
+  return fallback || 'unknown';
 }
 
 const EMAIL_PATTERN = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,63}$/;
@@ -329,7 +337,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const password = typeof body.password === 'string' ? body.password : '';
   const accessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
   const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
-  const ip = req.ip || req.socket?.remoteAddress || clientIp(req.headers);
+  const ip = clientIp(req.headers, req.ip || req.socket?.remoteAddress);
 
   try {
     if (action === 'signup' || action === 'login') {

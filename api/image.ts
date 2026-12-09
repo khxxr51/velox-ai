@@ -99,9 +99,20 @@ const imageHits = new Map<string, number[]>();
 const IMAGE_RATE_MAX = 6;
 const IMAGE_RATE_WINDOW_MS = 60_000;
 
+// Vercel sets x-real-ip at the edge; the rightmost x-forwarded-for entry is proxy-appended
+// and trustworthy, while the leftmost part is spoofable by the client.
+function clientIp(get: HeaderGetter, fallbackIp: string): string {
+  const real = (get('x-real-ip') || '').trim();
+  if (real) return real;
+  const chain = (get('x-forwarded-for') || '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return chain.length > 0 ? chain[chain.length - 1] : fallbackIp || 'unknown';
+}
+
 function imageRateLimited(get: HeaderGetter, fallbackIp: string): boolean {
-  const forwarded = (get('x-forwarded-for') || '').split(',')[0].trim();
-  const ip = forwarded || (get('x-real-ip') || '').trim() || fallbackIp;
+  const ip = clientIp(get, fallbackIp);
   const now = Date.now();
   const recent = (imageHits.get(ip) || []).filter((stamp) => now - stamp < IMAGE_RATE_WINDOW_MS);
   if (recent.length >= IMAGE_RATE_MAX) {
@@ -218,6 +229,8 @@ async function ensureEnglishPrompt(prompt: string): Promise<string> {
 
 // ---------- dimensions / uploaded image ----------
 
+type RasterMime = 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif';
+
 // Multiples of 64 inside 512..1024, exactly what both Cloudflare models accept.
 function snapDimension(value: unknown, fallback: number): number {
   const parsed = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
@@ -226,12 +239,31 @@ function snapDimension(value: unknown, fallback: number): number {
   return Math.min(MAX_SIZE, Math.max(MIN_SIZE, Math.round(clamped / SIZE_STEP) * SIZE_STEP));
 }
 
-function decodeImage(value: string): Buffer | null {
+// The client declares no MIME for edit payloads, so the real format is read from the file
+// signature; anything that is not a supported raster image is rejected before it reaches
+// Cloudflare (no SVG/HTML/executable payloads can be smuggled through base64).
+function sniffRaster(bytes: Buffer): RasterMime | null {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+  if (bytes.length >= 6 && bytes.toString('ascii', 0, 3) === 'GIF') return 'image/gif';
+  if (
+    bytes.length >= 12 &&
+    bytes.toString('ascii', 0, 4) === 'RIFF' &&
+    bytes.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function decodeImage(value: string): { bytes: Buffer; mime: RasterMime } | null {
   const payload = (value.includes(',') ? value.slice(value.indexOf(',') + 1) : value).replace(/\s+/g, '');
-  if (!payload) return null;
+  if (!payload || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) return null;
   try {
     const bytes = Buffer.from(payload, 'base64');
-    return bytes.length > 0 ? bytes : null;
+    if (bytes.length < 32) return null;
+    const mime = sniffRaster(bytes);
+    return mime ? { bytes, mime } : null;
   } catch {
     return null;
   }
@@ -335,6 +367,17 @@ function toUpstreamError(error: unknown): UpstreamError {
   return new UpstreamError(502, 'فشل التوليد من Cloudflare');
 }
 
+// Provider error bodies may contain endpoint names, account ids or schema details. Only our
+// own Arabic messages are surfaced; everything else is logged server-side and replaced with
+// a stable Arabic notice.
+function publicImageError(error: UpstreamError): string {
+  if (error.status === 504) return 'انتهت مهلة توليد الصورة. أعد المحاولة.';
+  if (error.status === 429) return 'خدمة توليد الصور مشغولة الآن. أعد المحاولة بعد لحظات.';
+  const message = error.message.trim();
+  if (message && !/[A-Za-z]{3,}/.test(message)) return message;
+  return 'تعذّر توليد الصورة الآن. أعد المحاولة بعد لحظات.';
+}
+
 // A 400/422 mentioning the size fields means this rollout of flux-1-schnell no longer
 // accepts width/height, so the same account is retried with prompt + steps only.
 function rejectedDimensions(failure: UpstreamError): boolean {
@@ -380,6 +423,7 @@ async function editWithAccount(
   account: CloudflareAccount,
   prompt: string,
   image: Buffer,
+  mime: RasterMime,
   width: number,
   height: number,
   deadline: number,
@@ -388,10 +432,11 @@ async function editWithAccount(
   if (timeLeft < 1_500) throw new UpstreamError(504, 'انتهت مهلة تعديل الصورة');
 
   // flux-2-klein-4b takes multipart/form-data only; fetch adds the boundary automatically
-  // when Content-Type is left unset.
+  // when Content-Type is left unset. The real detected MIME/ext override any client claim.
+  const extension = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : mime === 'image/gif' ? 'gif' : 'jpg';
   const form = new FormData();
   form.append('prompt', prompt);
-  form.append('input_image_0', new Blob([Uint8Array.from(image)], { type: 'image/jpeg' }), 'input.jpg');
+  form.append('input_image_0', new Blob([Uint8Array.from(image)], { type: mime }), `input.${extension}`);
   form.append('width', String(width));
   form.append('height', String(height));
 
@@ -477,9 +522,9 @@ export default async function handler(req: any, res: any) {
     }
     const sourceImage = rawImage ? decodeImage(rawImage) : null;
     if (rawImage && !sourceImage) {
-      return res.status(400).json({ error: 'الصورة المرفقة غير صالحة. أعد رفعها بصيغة PNG أو JPEG.' });
+      return res.status(400).json({ error: 'الصورة المرفقة غير صالحة. أعد رفعها بصيغة PNG أو JPEG أو WebP أو GIF.' });
     }
-    if (sourceImage && sourceImage.length > MAX_IMAGE_BYTES) {
+    if (sourceImage && sourceImage.bytes.length > MAX_IMAGE_BYTES) {
       return res.status(413).json({ error: 'حجم الصورة المرفقة كبير جداً على التعديل. جرّب صورة أصغر.' });
     }
 
@@ -492,7 +537,7 @@ export default async function handler(req: any, res: any) {
       const image = await rotateAccounts(
         accounts,
         deadline,
-        (account) => editWithAccount(account, editPrompt, sourceImage, width, height, deadline),
+        (account) => editWithAccount(account, editPrompt, sourceImage.bytes, sourceImage.mime, width, height, deadline),
         'edit',
       );
       // One copy only: repeating the data URL under image/imageUrl/url tripled the
@@ -509,7 +554,9 @@ export default async function handler(req: any, res: any) {
       'generate',
     );
     return res.status(200).json({ success: true, image });
-  } catch (err: any) {
-    return res.status(500).json({ error: String(err?.message || err) });
+  } catch (err: unknown) {
+    const failure = toUpstreamError(err);
+    console.error('[api/image] request failed:', failure.status, failure.message.slice(0, 200));
+    return res.status(failure.status === 504 ? 504 : 502).json({ error: publicImageError(failure) });
   }
 }

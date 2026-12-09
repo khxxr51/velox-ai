@@ -12,6 +12,8 @@ const config: CapacitorConfig = {
   },
   android: {
     allowMixedContent: false,
+    // Never expose the release WebView to remote DevTools inspection.
+    webContentsDebuggingEnabled: false,
   },
 };
 
