@@ -69,6 +69,8 @@ const ACTIVE_USER_KEY = 'velox_ai_active_user_v2';
 const LOGIN_GUARD_KEY = 'velox_ai_login_guard_v1';
 const THEME_KEY = 'velox_ai_theme';
 const HASH_PREFIX = 'sha256';
+const PBKDF2_PREFIX = 'pbkdf2-sha512';
+const PBKDF2_ITERATIONS = 100_000;
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCK_MS = 30_000;
 
@@ -395,7 +397,13 @@ async function postJson<T>(
     try {
       const res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Velox-Client': 'velox-official-app-2026',
+          ...(import.meta.env.VITE_VELOX_APP_SECRET
+            ? { 'X-Velox-Secret': String(import.meta.env.VITE_VELOX_APP_SECRET) }
+            : {}),
+        },
         body: JSON.stringify(body),
         signal: controller.signal,
       });
@@ -488,27 +496,54 @@ function randomSalt(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Legacy accounts stored sha256(salt:secret); kept only to verify and then upgrade them.
 async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  return bytesToHex(new Uint8Array(digest));
+}
+
+async function pbkdf2Hex(secret: string, salt: string, iterations: number): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: new TextEncoder().encode(salt), iterations, hash: 'SHA-512' },
+    key,
+    512,
+  );
+  return bytesToHex(new Uint8Array(bits));
 }
 
 async function hashSecret(secret: string, salt?: string): Promise<string> {
   const useSalt = salt || randomSalt();
-  return `${HASH_PREFIX}:${useSalt}:${await sha256Hex(`${useSalt}:${secret}`)}`;
+  return `${PBKDF2_PREFIX}:${PBKDF2_ITERATIONS}:${useSalt}:${await pbkdf2Hex(secret, useSalt, PBKDF2_ITERATIONS)}`;
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
 async function verifySecret(secret: string, stored: string): Promise<boolean> {
   if (!stored) return false;
   const parts = stored.split(':');
+  if (parts[0] === PBKDF2_PREFIX && parts.length === 4) {
+    const iterations = Number(parts[1]);
+    if (!Number.isInteger(iterations) || iterations < 10_000 || iterations > 1_000_000) return false;
+    return timingSafeEqual(await pbkdf2Hex(secret, parts[2], iterations), parts[3]);
+  }
   if (parts.length === 3 && parts[0] === HASH_PREFIX) {
-    return (await sha256Hex(`${parts[1]}:${secret}`)) === parts[2];
+    return timingSafeEqual(await sha256Hex(`${parts[1]}:${secret}`), parts[2]);
   }
   return secret === stored;
 }
 
-function isHashed(value: string): boolean {
-  return /^sha256:[a-f0-9]{32}:[a-f0-9]{64}$/i.test(value);
+function isModernHash(value: string): boolean {
+  return /^pbkdf2-sha512:\d{4,7}:[a-f0-9]{32}:[a-f0-9]{128}$/i.test(value);
 }
 
 function sanitizeText(value: string): string {
@@ -841,9 +876,9 @@ export default function App() {
       delete currentGuard[key];
       writeLoginGuard(currentGuard);
       let updatedPassword = found.password;
-      if (!isHashed(updatedPassword)) updatedPassword = await hashSecret(passInput);
+      if (!isModernHash(updatedPassword)) updatedPassword = await hashSecret(passInput);
       let updatedPin = found.settings.pinCode;
-      if (updatedPin && !isHashed(updatedPin)) updatedPin = await hashSecret(updatedPin);
+      if (updatedPin && !isModernHash(updatedPin)) updatedPin = await hashSecret(updatedPin);
       setAccounts((prev) => prev.map((a) => (a.id === found.id ? { ...a, password: updatedPassword, settings: { ...a.settings, pinCode: updatedPin } } : a)));
       setActiveUserId(found.id);
       setIsUnlocked(true);
@@ -868,7 +903,7 @@ export default function App() {
       setTick(Date.now());
       return;
     }
-    if (!isHashed(currentUser.settings.pinCode)) {
+    if (!isModernHash(currentUser.settings.pinCode)) {
       const hashed = await hashSecret(pinInput);
       updateCurrentUser((u) => ({ ...u, settings: { ...u.settings, pinCode: hashed } }));
     }
@@ -1586,7 +1621,7 @@ export default function App() {
           <button onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }} className="w-full text-center text-xs text-emerald-600 hover:text-emerald-500 dark:text-emerald-400 dark:hover:text-emerald-300">
             {authMode === 'login' ? 'إنشاء حساب جديد' : 'العودة لتسجيل الدخول'}
           </button>
-          <p className="text-center text-[10px] text-[var(--text-dim)]">كلمات المرور ورموز PIN محفوظة بصيغة SHA-256 مشفّرة.</p>
+          <p className="text-center text-[10px] text-[var(--text-dim)]">كلمات المرور ورموز PIN محفوظة بصيغة PBKDF2-SHA-512 مشفّرة.</p>
         </div>
       </div>
     );
@@ -2258,7 +2293,7 @@ export default function App() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs text-[var(--text-muted)]">رمز قفل PIN (مشفّر SHA-256):</label>
+              <label className="mb-1 block text-xs text-[var(--text-muted)]">رمز قفل PIN (مشفّر PBKDF2-SHA-512):</label>
               <input
                 type="password"
                 maxLength={6}

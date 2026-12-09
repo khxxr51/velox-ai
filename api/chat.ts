@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
+import { clientIp, guardClient, guardRateLimit, nodeHeaderGetter } from './_security';
 
 // Free-tier quotas are per model, so rotate across independent models on 429/503. Verified against
 // https://aistudio.google.com/docs/models on 2026-12-08: gemini-2.0-flash and gemini-2.0-flash-lite
@@ -147,8 +148,10 @@ const MAX_MESSAGES = 20;
 // Large enough for the client's 25,000-char document extraction plus the user question.
 const MAX_MESSAGE_CHARS = 40000;
 const MAX_ATTACHMENT_CHARS = 21 * 1024 * 1024;
-const RATE_WINDOW_MS = 60_000;
-const RATE_MAX_REQUESTS = 20;
+const MAX_TEXT_INPUT_CHARS = 8000;
+const MAX_CUSTOM_INSTRUCTIONS_CHARS = 8000;
+const MAX_PERSONA_CHARS = 4000;
+const MAX_TONE_CHARS = 200;
 
 interface ChatMessage {
   role: 'user' | 'assistant';
@@ -175,25 +178,6 @@ type HandlerResponse = {
   setHeader?: (name: string, value: string) => unknown;
 };
 
-const hits = new Map<string, number[]>();
-
-function isRateLimited(ip: string): boolean {
-  const now = Date.now();
-  const recent = (hits.get(ip) || []).filter((t) => now - t < RATE_WINDOW_MS);
-  if (recent.length >= RATE_MAX_REQUESTS) {
-    hits.set(ip, recent);
-    return true;
-  }
-  recent.push(now);
-  hits.set(ip, recent);
-  if (hits.size > 5000) {
-    for (const [key, stamps] of hits) {
-      if (!stamps.some((t) => now - t < RATE_WINDOW_MS)) hits.delete(key);
-    }
-  }
-  return false;
-}
-
 function cleanText(value: string): string {
   return value
     .replace(/\u0000/g, '')
@@ -208,8 +192,8 @@ function normalizeMessages(raw: unknown): ChatMessage[] | null {
     if (!item || typeof item !== 'object') return null;
     const { role, content } = item as { role?: unknown; content?: unknown };
     if ((role !== 'user' && role !== 'assistant') || typeof content !== 'string') return null;
-    const text = cleanText(content).slice(0, MAX_MESSAGE_CHARS);
-    if (!text) return null;
+    const text = cleanText(content);
+    if (!text || text.length > MAX_MESSAGE_CHARS) return null;
     messages.push({ role, content: text });
   }
   return messages;
@@ -851,17 +835,40 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(405).json({ error: 'طريقة الطلب غير مدعومة.' });
   }
 
+  const getHeader = nodeHeaderGetter(req.headers);
+  const blocked = guardClient(getHeader);
+  if (blocked) {
+    return res.status(blocked.status).json({ error: blocked.error });
+  }
+
+  const ip = req.ip || req.socket?.remoteAddress || clientIp(getHeader);
+  const limited = guardRateLimit('chat', ip);
+  if (limited) {
+    return res.status(limited.status).json({ error: limited.error });
+  }
+
   const contentLength = Number(req.headers?.['content-length'] || 0);
   if (contentLength > MAX_BODY_BYTES) {
     return res.status(413).json({ error: 'حجم البيانات كبير جداً. الحد الأقصى 25 ميجابايت.' });
   }
 
-  const ip = req.ip || req.socket?.remoteAddress || 'unknown';
-  if (isRateLimited(ip)) {
-    return res.status(429).json({ error: 'طلبات كثيرة جداً. انتظر دقيقة ثم أعد المحاولة.' });
-  }
-
   const body = typeof req.body === 'object' && req.body !== null ? req.body : {};
+
+  if (typeof body.text === 'string' && body.text.length > MAX_TEXT_INPUT_CHARS) {
+    return res.status(400).json({ error: 'النص المرسل طويل جداً. اختصره ثم أعد المحاولة.' });
+  }
+  if (typeof body.settings?.tone === 'string' && body.settings.tone.length > MAX_TONE_CHARS) {
+    return res.status(400).json({ error: 'إعداد نبرة المساعد غير صالح.' });
+  }
+  if (
+    typeof body.settings?.customInstructions === 'string' &&
+    body.settings.customInstructions.length > MAX_CUSTOM_INSTRUCTIONS_CHARS
+  ) {
+    return res.status(400).json({ error: 'التعليمات المخصصة أطول من الحد المسموح.' });
+  }
+  if (typeof body.settings?.persona === 'string' && body.settings.persona.length > MAX_PERSONA_CHARS) {
+    return res.status(400).json({ error: 'الشخصية المخصصة أطول من الحد المسموح.' });
+  }
 
   if (body.mode === 'translate') {
     const source = typeof body.text === 'string' ? cleanText(body.text).slice(0, 4000) : '';
@@ -972,7 +979,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
 
   const messages = normalizeMessages(body.messages);
   if (!messages) {
-    return res.status(400).json({ error: 'بيانات الرسائل غير صالحة (الحد الأقصى 20 رسالة و20,000 حرف لكل رسالة).' });
+    return res.status(400).json({ error: 'بيانات الرسائل غير صالحة (الحد الأقصى 20 رسالة و40,000 حرف لكل رسالة).' });
   }
 
   const attachment = normalizeAttachment(body.attachment);

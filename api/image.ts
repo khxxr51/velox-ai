@@ -3,6 +3,8 @@
 // Edge exposes the Web Fetch API only, so everything here uses Request/Response, Uint8Array
 // and btoa — no Node Buffer.
 
+import { clientIp, guardClient, guardRateLimit, webHeaderGetter } from './_security';
+
 export const config = { runtime: 'edge' };
 
 const AGNES_ENDPOINT = 'https://apihub.agnes-ai.com/v1/images/generations';
@@ -20,6 +22,8 @@ const CLOUDFLARE_TIMEOUT_MS = 6_000;
 const CLOUDFLARE_EDIT_MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
 const CLOUDFLARE_EDIT_TIMEOUT_MS = 20_000;
 const MAX_EDIT_IMAGE_BYTES = 2 * 1024 * 1024;
+const MAX_EDIT_IMAGE_CHARS = Math.ceil((MAX_EDIT_IMAGE_BYTES * 4) / 3) + 16;
+const MAX_RAW_PROMPT_CHARS = 4000;
 
 const IMAGE_URL_FETCH_TIMEOUT_MS = 2_000;
 const MAX_PROMPT_CHARS = 450;
@@ -412,9 +416,23 @@ export default async function handler(request: Request): Promise<Response> {
     });
   }
 
+  const getHeader = webHeaderGetter(request.headers);
+  const blocked = guardClient(getHeader);
+  if (blocked) {
+    return json({ error: blocked.error }, blocked.status);
+  }
+  const limited = guardRateLimit('image', clientIp(getHeader, 'anonymous'));
+  if (limited) {
+    return json({ error: limited.error }, limited.status);
+  }
+
   const body = (await request.json().catch(() => null)) as
     | { prompt?: unknown; image?: unknown; init_image?: unknown; width?: unknown; height?: unknown }
     | null;
+
+  if (typeof body?.prompt === 'string' && body.prompt.length > MAX_RAW_PROMPT_CHARS) {
+    return json({ error: 'وصف الصورة طويل جداً. اختصره ثم أعد المحاولة.' }, 400);
+  }
   const prompt = cleanPrompt(body?.prompt);
   if (!prompt) {
     return json({ error: 'يرجى إرسال وصف الصورة المطلوب.' }, 400);
@@ -423,6 +441,9 @@ export default async function handler(request: Request): Promise<Response> {
   const height = clampDimension(body?.height, DEFAULT_DIMENSION, TEXT_MIN_DIMENSION, TEXT_MAX_DIMENSION);
 
   const sourceField = typeof body?.image === 'string' ? body.image : typeof body?.init_image === 'string' ? body.init_image : '';
+  if (sourceField.length > MAX_EDIT_IMAGE_CHARS) {
+    return json({ error: 'حجم الصورة المرفقة كبير جداً على التعديل. جرّب صورة أصغر.' }, 413);
+  }
   const sourceImage = sourceField ? base64ToBytes(sourceField) : null;
   if (sourceField && !sourceImage) {
     return json({ error: 'الصورة المرفقة غير صالحة. أعد رفعها بصيغة PNG أو JPEG.' }, 400);
