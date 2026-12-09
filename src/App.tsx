@@ -899,6 +899,33 @@ export default function App() {
     }
   };
 
+  // flux-2-klein-4b requires inputs no larger than 512x512, so shrink edit sources to fit.
+  const resizeForEdit = async (base64: string): Promise<string> => {
+    try {
+      const source = base64.startsWith('data:') ? base64 : `data:image/jpeg;base64,${base64}`;
+      const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('تعذّر قراءة الصورة.'));
+        el.src = source;
+      });
+      const scale = Math.min(1, 512 / Math.max(image.naturalWidth, image.naturalHeight));
+      const width = Math.max(1, Math.round(image.naturalWidth * scale));
+      const height = Math.max(1, Math.round(image.naturalHeight * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return base64;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(image, 0, 0, width, height);
+      return canvas.toDataURL('image/jpeg', 0.85).split(',')[1] || base64;
+    } catch {
+      return base64;
+    }
+  };
+
   const generateImageMessage = async (userText: string, editImage?: string): Promise<Message> => {
     const style = !editImage && imageMode ? IMAGE_STYLES.find((s) => s.id === imageStyle) : undefined;
     const base = style ? `${userText} — style: ${style.prompt}` : userText;
@@ -906,12 +933,13 @@ export default function App() {
     if (hasArabic(base)) prompt = await translatePrompt(base);
 
     setStatusText(editImage ? 'جارٍ تعديل الصورة...' : 'جارٍ توليد الصورة...');
+    const editSource = editImage ? await resizeForEdit(editImage) : '';
     // The image engine lives behind /api/image (Cloudflare Workers AI with an Agnes AI fallback).
-    // With a clean base64 image the server switches to image-to-image editing.
+    // With a clean base64 image (max 512px side) the server switches to image-to-image editing.
     const res = await fetch('/api/image', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(editImage ? { prompt, image: editImage } : { prompt }),
+      body: JSON.stringify(editSource ? { prompt, image: editSource } : { prompt }),
     });
     const data = (await res.json().catch(() => null)) as { image?: unknown; imageUrl?: unknown; error?: unknown } | null;
     if (!res.ok) {

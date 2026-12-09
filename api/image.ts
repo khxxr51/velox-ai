@@ -15,12 +15,11 @@ const CLOUDFLARE_MODEL = '@cf/black-forest-labs/flux-1-schnell';
 const CLOUDFLARE_STEPS = 4;
 const CLOUDFLARE_TIMEOUT_MS = 6_000;
 
-// Image-to-image editing with the free Stable Diffusion 1.5 model. Editing is slower than
-// flux-1-schnell (20 steps vs 4), so it gets a larger slice of the 25s edge budget.
-const CLOUDFLARE_EDIT_MODEL = '@cf/runwayml/stable-diffusion-v1-5-img2img';
-const CLOUDFLARE_EDIT_STEPS = 20;
-const CLOUDFLARE_EDIT_STRENGTH = 0.65;
-const CLOUDFLARE_EDIT_GUIDANCE = 7.5;
+// Image-to-image editing with the free FLUX.2 [klein] model. It accepts multipart/form-data
+// with the source image capped at 512x512, so the client downsizes before sending.
+const CLOUDFLARE_EDIT_MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
+const CLOUDFLARE_EDIT_WIDTH = 768;
+const CLOUDFLARE_EDIT_HEIGHT = 768;
 const CLOUDFLARE_EDIT_TIMEOUT_MS = 20_000;
 const MAX_EDIT_IMAGE_BYTES = 2 * 1024 * 1024;
 
@@ -312,19 +311,20 @@ async function requestCloudflare(account: CloudflareAccount, prompt: string): Pr
 }
 
 async function requestCloudflareEdit(account: CloudflareAccount, prompt: string, image: Uint8Array): Promise<string> {
+  // flux-2-klein-4b only accepts multipart/form-data; leave Content-Type unset so fetch
+  // adds the multipart boundary automatically.
+  const form = new FormData();
+  form.append('prompt', prompt);
+  form.append('input_image_0', new Blob([image], { type: 'image/jpeg' }), 'input.jpg');
+  form.append('width', String(CLOUDFLARE_EDIT_WIDTH));
+  form.append('height', String(CLOUDFLARE_EDIT_HEIGHT));
+
   const response = await fetch(cloudflareEndpoint(account.accountId, CLOUDFLARE_EDIT_MODEL), {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${account.token}`,
-      'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
-      prompt,
-      image: Array.from(image),
-      strength: CLOUDFLARE_EDIT_STRENGTH,
-      num_steps: CLOUDFLARE_EDIT_STEPS,
-      guidance: CLOUDFLARE_EDIT_GUIDANCE,
-    }),
+    body: form,
     signal: AbortSignal.timeout(CLOUDFLARE_EDIT_TIMEOUT_MS),
   });
   return cloudflareImageFromResponse(response);
