@@ -1,4 +1,4 @@
-const CACHE_NAME = 'velox-v29';
+const CACHE_NAME = 'velox-v30';
 const PRECACHE = [
   '/',
   '/index.html',

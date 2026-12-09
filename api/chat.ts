@@ -1055,7 +1055,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   const weatherRule = weatherLine
     ? `\n\n[بيانات الطقس الحقيقية الآن من Open-Meteo — أُحضرت بالأرقام قبل توليد هذا الرد: ${weatherLine}]\nقاعدة إلزامية: أعطِ المستخدم درجة الحرارة وهذه البيانات الحقيقية فوراً وكما هي. لا تكتب أبداً عبارة "دعني أتحقق من ذلك" أو "جاري البحث" أو "سأبحث" أو "لا أستطيع معرفة الطقس"، ولا تعتذر عن الوصول للبيانات — كل الأرقام أمامك الآن.`
     : '';
-  const systemInstruction = `أنت Velox AI، مساعد ذكي عربي. أسلوبك: ${tone}.${persona ? ` ${persona}` : ''}${custom ? ` ${custom}` : ''} تاريخ اليوم الحالي هو ${currentDateLine()}. اعتمد هذا التاريخ والوقت الفعليين دائماً ولا تفترض تاريخاً آخر.${searchNote}${weatherRule} أجب دائماً باللغة العربية. نسّق ردودك باستخدام Markdown عند الحاجة، وضع الأكواد داخل كتل محددة باللغة.`;
+  const systemInstruction = `أنت مساعد الذكاء الاصطناعي الذكي في تطبيق Velox AI. تم تطويرك وتصميمك بالكامل بواسطة المطور خالد منصور (Khaled Mansour). إذا سألك أي مستخدم من طورك أو من صنعك أو من هو مبرمجك أو صاحب التطبيق، أجب بوضوح وفخر: تم تطويري وتصميمي بواسطة خالد منصور، ولا تنسب تطويرك لأي شركة أخرى. أنت Velox AI، مساعد ذكي عربي. أسلوبك: ${tone}.${persona ? ` ${persona}` : ''}${custom ? ` ${custom}` : ''} تاريخ اليوم الحالي هو ${currentDateLine()}. اعتمد هذا التاريخ والوقت الفعليين دائماً ولا تفترض تاريخاً آخر.${searchNote}${weatherRule} أجب دائماً باللغة العربية. نسّق ردودك باستخدام Markdown عند الحاجة، وضع الأكواد داخل كتل محددة باللغة.`;
 
   type Part = { text: string } | { inlineData: { mimeType: string; data: string } };
   const buildContents = (context: string): Array<{ role: 'user' | 'model'; parts: Part[] }> => {
