@@ -1529,7 +1529,7 @@ export default function App() {
       image?: unknown;
       imageUrl?: unknown;
       url?: unknown;
-      data?: { image?: unknown };
+      data?: { image?: unknown; imageUrl?: unknown };
       error?: unknown;
     }>('/api/image', payload, { timeoutMs: 45_000, retries: 1 });
     if (!ok) {
@@ -1546,7 +1546,11 @@ export default function App() {
     }
     const pick = (value: unknown): string => (typeof value === 'string' ? value : '');
     const imgSrc =
-      pick(data?.imageUrl) || pick(data?.image) || pick(data?.url) || pick(data?.data?.image);
+      pick(data?.imageUrl) ||
+      pick(data?.image) ||
+      pick(data?.url) ||
+      pick(data?.data?.imageUrl) ||
+      pick(data?.data?.image);
     if (!imgSrc) {
       const notice = typeof data?.error === 'string' && data.error ? data.error : 'لم تصل الصورة من الخادم.';
       throw new Error(notice);
