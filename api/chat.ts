@@ -67,13 +67,12 @@ function loadGenAIClass(): Promise<GenAIClass> {
   return genaiClassPromise;
 }
 
-// Free-tier quotas are per model, so rotate across independent models on 429/503. Verified against
-// https://aistudio.google.com/docs/models on 2026-12-08: gemini-2.0-flash and gemini-2.0-flash-lite
-// are permanently shut down (every call 404s), and gemini-2.5-flash is deprecated but its API alias
-// still routes to gemini-3.5-flash-lite. The chain keeps the requested order and ends with the stable
-// models that actually serve traffic, so one dead model can never be the reason a reply fails.
-const MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
-const ATTEMPT_TIMEOUT_MS = 8000;
+// Free-tier quotas are per model, so rotate across independent models on 429/503. Both entries
+// are live Gemini Flash models: 2.5-flash is the primary and 2.5-flash-lite is the fast fallback.
+// Unverified model ids (e.g. gemini-3.x aliases) are intentionally absent so a bad id can never
+// turn into a 404 or timeout that reaches the user.
+const MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+const ATTEMPT_TIMEOUT_MS = 18_000;
 const RETRY_DELAY_MS = 1000;
 const TOTAL_BUDGET_MS = 45_000;
 const FREE_SEARCH_TIMEOUT_MS = 3000;

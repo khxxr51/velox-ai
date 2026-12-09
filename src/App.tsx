@@ -1469,15 +1469,24 @@ export default function App() {
     if (!text || enhancing || enhanceLockRef.current) return;
     enhanceLockRef.current = true;
     setEnhancing(true);
+    // Silent fallback: if the enhance request is slow or fails, append the selected style
+    // plus quality tags locally so the user can send the prompt right away.
+    const style = IMAGE_STYLES.find((s) => s.id === imageStyle);
+    const qualityTags = ['8k resolution', 'cinematic lighting', 'ultra detailed', 'masterpiece'];
+    const styleParts = (style?.prompt ?? '')
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const tags = Array.from(new Set([...styleParts, ...qualityTags])).join(', ');
+    const fallback = `${text.replace(/[,\s]+$/, '')}, ${tags}`;
     try {
       const data = await postChat({ mode: 'enhance', text });
       const enhanced = typeof data?.text === 'string' ? data.text.trim() : '';
-      if (!enhanced) throw new Error('لم يتم استلام برومبت محسّن.');
-      setInput(enhanced);
-      requestAnimationFrame(() => textareaRef.current?.focus());
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'تعذّر تحسين البرومبت.');
+      setInput(enhanced || fallback);
+    } catch {
+      setInput(fallback);
     } finally {
+      requestAnimationFrame(() => textareaRef.current?.focus());
       enhanceLockRef.current = false;
       setEnhancing(false);
     }
