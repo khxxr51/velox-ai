@@ -35,6 +35,7 @@ import {
   Search,
   SendHorizontal,
   Settings,
+  ShieldCheck,
   Sparkles,
   Square,
   Sun,
@@ -896,6 +897,7 @@ export default function App() {
   const [enhancing, setEnhancing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [speakingId, setSpeakingId] = useState<string | null>(null);
@@ -2746,6 +2748,16 @@ export default function App() {
                 )}
               </div>
             </div>
+            <button
+              onClick={() => setPrivacyOpen(true)}
+              className="flex w-full items-center gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-3 py-2.5 text-right text-xs text-[var(--text-main)] transition-colors hover:bg-[var(--hover-tint)]"
+            >
+              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-500" />
+              <span className="flex-1">
+                <span className="block font-semibold">سياسة الخصوصية والأمان</span>
+                <span className="block text-[10px] text-[var(--text-muted)]">كيف نحمي محادثاتك وبياناتك</span>
+              </span>
+            </button>
             <div className="flex gap-2 border-t border-[var(--border-color)] pt-2">
               <button
                 onClick={() => {
@@ -2765,6 +2777,56 @@ export default function App() {
                 <Trash2 className="h-3.5 w-3.5" /> حذف السجل
               </button>
               <button onClick={() => setSettingsOpen(false)} className="mr-auto rounded-lg bg-emerald-600 px-4 py-1.5 text-xs text-white hover:bg-emerald-500">تم</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {privacyOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4">
+          <div className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-5 text-sm text-[var(--text-main)]">
+            <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2">
+              <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--text-strong)]">
+                <ShieldCheck className="h-4 w-4 text-emerald-500" /> سياسة الخصوصية والأمان
+              </h2>
+              <button onClick={() => setPrivacyOpen(false)} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+              خصوصيتك وأمان بياناتك هما أولويتنا القصوى في Velox AI. توضح هذه السياسة كيف نتعامل مع محادثاتك ومعلوماتك.
+            </p>
+            <div className="space-y-2.5 text-xs leading-relaxed">
+              <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] p-3">
+                <p className="mb-1 inline-flex items-center gap-1.5 font-semibold text-[var(--text-strong)]">
+                  <Lock className="h-3.5 w-3.5 text-emerald-500" /> تشفير كامل أثناء النقل (HTTPS)
+                </p>
+                <p className="text-[var(--text-muted)]">
+                  تُنقل جميع محادثاتك ورسائلك عبر اتصال مشفّر بـ HTTPS (TLS)، ولا يسمح التطبيق بأي اتصال HTTP غير مشفّر، ما يحمي بياناتك من التنصّت أو الاعتراض.
+                </p>
+              </div>
+              <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] p-3">
+                <p className="mb-1 inline-flex items-center gap-1.5 font-semibold text-[var(--text-strong)]">
+                  <User className="h-3.5 w-3.5 text-emerald-500" /> مصادقة سحابية معزولة لكل مستخدم
+                </p>
+                <p className="text-[var(--text-muted)]">
+                  يتم تسجيل الدخول عبر مصادقة سحابية آمنة، وبيانات كل حساب معزولة تماماً عن بقية المستخدمين، ولا يمكن لأي مستخدم آخر الوصول إلى محادثاتك أو إعداداتك.
+                </p>
+              </div>
+              <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] p-3">
+                <p className="mb-1 inline-flex items-center gap-1.5 font-semibold text-[var(--text-strong)]">
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> لا مشاركة مع أي طرف ثالث
+                </p>
+                <p className="text-[var(--text-muted)]">
+                  لا نبيع بياناتك ولا نشارك محادثاتك أو معلوماتك مع أي طرف ثالث لأغراض تسويقية أو تجارية على الإطلاق. تُستخدم بياناتك فقط لتقديم خدمة المساعد الذكي لك.
+                </p>
+              </div>
+            </div>
+            <p className="text-[10px] leading-relaxed text-[var(--text-muted)]">
+              تُحفظ محادثاتك محلياً على جهازك، ويمكنك حذف سجلها بالكامل في أي وقت من هذا القسم. باستخدامك التطبيق فإنك توافق على هذه السياسة.
+            </p>
+            <div className="flex justify-end border-t border-[var(--border-color)] pt-2">
+              <button onClick={() => setPrivacyOpen(false)} className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs text-white hover:bg-emerald-500">فهمت</button>
             </div>
           </div>
         </div>

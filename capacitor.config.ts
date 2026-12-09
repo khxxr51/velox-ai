@@ -6,9 +6,12 @@ const config: CapacitorConfig = {
   webDir: 'dist',
   server: {
     // Live deployment: the WebView loads the hosted app, so cloud updates
-    // reach users without rebuilding the APK.
+    // reach users without rebuilding the APK. HTTPS only — never enable
+    // cleartext or mixed content.
     url: 'https://velox-ai-five.vercel.app',
-    cleartext: true,
+  },
+  android: {
+    allowMixedContent: false,
   },
 };
 
