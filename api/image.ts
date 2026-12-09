@@ -426,7 +426,9 @@ export default async function handler(req: any, res: any) {
         (account) => editWithAccount(account, editPrompt, sourceImage, width, height, deadline),
         'edit',
       );
-      return res.status(200).json({ success: true, image, imageUrl: image, url: image });
+      // One copy only: repeating the data URL under image/imageUrl/url tripled the
+      // payload and made slow connections abort mid-download (shown as `{}`).
+      return res.status(200).json({ success: true, image });
     }
 
     const width = snapDimension(body.width, GEN_DEFAULT_SIZE);
@@ -437,7 +439,7 @@ export default async function handler(req: any, res: any) {
       (account) => generateFromAccount(account, prompt, width, height, deadline),
       'generate',
     );
-    return res.status(200).json({ success: true, image, imageUrl: image, url: image });
+    return res.status(200).json({ success: true, image });
   } catch (err: any) {
     return res.status(500).json({ error: String(err?.message || err) });
   }
