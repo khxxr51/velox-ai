@@ -15,6 +15,15 @@ const CLOUDFLARE_MODEL = '@cf/black-forest-labs/flux-1-schnell';
 const CLOUDFLARE_STEPS = 4;
 const CLOUDFLARE_TIMEOUT_MS = 6_000;
 
+// Image-to-image editing with the free Stable Diffusion 1.5 model. Editing is slower than
+// flux-1-schnell (20 steps vs 4), so it gets a larger slice of the 25s edge budget.
+const CLOUDFLARE_EDIT_MODEL = '@cf/runwayml/stable-diffusion-v1-5-img2img';
+const CLOUDFLARE_EDIT_STEPS = 20;
+const CLOUDFLARE_EDIT_STRENGTH = 0.65;
+const CLOUDFLARE_EDIT_GUIDANCE = 7.5;
+const CLOUDFLARE_EDIT_TIMEOUT_MS = 20_000;
+const MAX_EDIT_IMAGE_BYTES = 2 * 1024 * 1024;
+
 const IMAGE_URL_FETCH_TIMEOUT_MS = 2_000;
 const MAX_PROMPT_CHARS = 450;
 
@@ -61,6 +70,21 @@ function bytesToBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
   return btoa(binary);
+}
+
+// Accepts either a raw base64 string or a full data URL and returns the decoded bytes.
+function base64ToBytes(value: string): Uint8Array | null {
+  const comma = value.indexOf(',');
+  const payload = (comma >= 0 ? value.slice(comma + 1) : value).replace(/\s+/g, '');
+  if (!payload || payload.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) return null;
+  try {
+    const binary = atob(payload);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  } catch {
+    return null;
+  }
 }
 
 function splitList(value: string | undefined): string[] {
@@ -241,21 +265,13 @@ function cloudflareMessage(data: CloudflareResponse | null): string {
     .join(' | ');
 }
 
-function cloudflareEndpoint(accountId: string): string {
-  return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${CLOUDFLARE_MODEL}`;
+function cloudflareEndpoint(accountId: string, model: string = CLOUDFLARE_MODEL): string {
+  return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${model}`;
 }
 
-async function requestCloudflare(account: CloudflareAccount, prompt: string): Promise<string> {
-  const response = await fetch(cloudflareEndpoint(account.accountId), {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${account.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ prompt, steps: CLOUDFLARE_STEPS }),
-    signal: AbortSignal.timeout(CLOUDFLARE_TIMEOUT_MS),
-  });
-
+// Cloudflare returns either JSON ({ result: { image } } or a base64 string) or the raw image
+// bytes depending on the model; normalise both to a data URL.
+async function cloudflareImageFromResponse(response: Response): Promise<string> {
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
 
   if (contentType.includes('application/json')) {
@@ -282,11 +298,60 @@ async function requestCloudflare(account: CloudflareAccount, prompt: string): Pr
   return `data:${mime};base64,${bytesToBase64(buffer)}`;
 }
 
+async function requestCloudflare(account: CloudflareAccount, prompt: string): Promise<string> {
+  const response = await fetch(cloudflareEndpoint(account.accountId), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${account.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ prompt, steps: CLOUDFLARE_STEPS }),
+    signal: AbortSignal.timeout(CLOUDFLARE_TIMEOUT_MS),
+  });
+  return cloudflareImageFromResponse(response);
+}
+
+async function requestCloudflareEdit(account: CloudflareAccount, prompt: string, image: Uint8Array): Promise<string> {
+  const response = await fetch(cloudflareEndpoint(account.accountId, CLOUDFLARE_EDIT_MODEL), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${account.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      prompt,
+      image: Array.from(image),
+      strength: CLOUDFLARE_EDIT_STRENGTH,
+      num_steps: CLOUDFLARE_EDIT_STEPS,
+      guidance: CLOUDFLARE_EDIT_GUIDANCE,
+    }),
+    signal: AbortSignal.timeout(CLOUDFLARE_EDIT_TIMEOUT_MS),
+  });
+  return cloudflareImageFromResponse(response);
+}
+
 async function generateWithCloudflare(prompt: string, accounts: CloudflareAccount[]): Promise<string> {
   let lastError: ImageError | null = null;
   for (const account of accounts) {
     try {
       return await requestCloudflare(account, prompt);
+    } catch (error) {
+      if (error instanceof ImageError) {
+        lastError = error;
+        continue;
+      }
+      lastError = new ImageError(502, error instanceof Error ? error.message : String(error));
+    }
+  }
+  throw lastError ?? new ImageError(502, 'تعذّر الاتصال بمحرك الصور.');
+}
+
+// Image editing rotates through the same comma-separated Cloudflare accounts as text-to-image.
+async function generateWithCloudflareEdit(prompt: string, image: Uint8Array, accounts: CloudflareAccount[]): Promise<string> {
+  let lastError: ImageError | null = null;
+  for (const account of accounts) {
+    try {
+      return await requestCloudflareEdit(account, prompt, image);
     } catch (error) {
       if (error instanceof ImageError) {
         lastError = error;
@@ -308,14 +373,43 @@ export default async function handler(request: Request): Promise<Response> {
     });
   }
 
-  const body = (await request.json().catch(() => null)) as { prompt?: unknown } | null;
+  const body = (await request.json().catch(() => null)) as
+    | { prompt?: unknown; image?: unknown; init_image?: unknown }
+    | null;
   const prompt = cleanPrompt(body?.prompt);
   if (!prompt) {
     return json({ error: 'يرجى إرسال وصف الصورة المطلوب.' }, 400);
   }
 
-  const keys = agnesKeys();
+  const sourceField = typeof body?.image === 'string' ? body.image : typeof body?.init_image === 'string' ? body.init_image : '';
+  const sourceImage = sourceField ? base64ToBytes(sourceField) : null;
+  if (sourceField && !sourceImage) {
+    return json({ error: 'الصورة المرفقة غير صالحة. أعد رفعها بصيغة PNG أو JPEG.' }, 400);
+  }
+  if (sourceImage && sourceImage.length > MAX_EDIT_IMAGE_BYTES) {
+    return json({ error: 'حجم الصورة المرفقة كبير جداً على التعديل. جرّب صورة أصغر.' }, 413);
+  }
+
   const accounts = cloudflareAccounts();
+
+  // An uploaded image turns the request into image-to-image editing on Cloudflare
+  // (Agnes only supports text-to-image). Without one, keep the usual text-to-image pipeline.
+  if (sourceImage) {
+    if (accounts.length === 0) {
+      return json({ error: 'تعديل الصور يتطلب مفاتيح Cloudflare في Vercel' }, 500);
+    }
+    try {
+      const image = await generateWithCloudflareEdit(prompt, sourceImage, accounts);
+      return json({ image }, 200);
+    } catch (error) {
+      const failure = error instanceof ImageError ? error : new ImageError(502, String(error));
+      console.error('[api/image] Cloudflare edit failed:', failure.message);
+      const status = failure.status >= 400 && failure.status <= 599 ? failure.status : 502;
+      return json({ error: failure.message || 'تعذّر تعديل الصورة حالياً.' }, status);
+    }
+  }
+
+  const keys = agnesKeys();
   if (keys.length === 0 && accounts.length === 0) {
     return json({ error: 'مفاتيح Agnes و Cloudflare غير مضافة في Vercel' }, 500);
   }

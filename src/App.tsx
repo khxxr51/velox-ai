@@ -81,6 +81,9 @@ const EN_IMAGE_STRONG = [
   'sketch', 'portrait', 'realistic',
 ];
 const EN_IMAGE_WEAK = ['generate'];
+// Edit verbs: with an image attached they turn the request into image-to-image editing.
+const AR_IMAGE_EDIT = ['عدل', 'تعديل', 'اضف', 'اضافه', 'حط', 'ضع', 'شيل', 'ازل', 'احذف', 'امسح', 'غير', 'بدل', 'استبدل', 'اجعل', 'حول'];
+const EN_IMAGE_EDIT = ['edit', 'add', 'remove', 'delete', 'erase', 'change', 'replace', 'modify', 'convert', 'turn', 'insert', 'make'];
 
 interface ImageStyle { id: string; label: string; prompt: string; }
 const IMAGE_STYLES: ImageStyle[] = [
@@ -217,6 +220,8 @@ const AR_STRONG_RE = arabicKeywordRegex(AR_IMAGE_STRONG);
 const AR_WEAK_RE = arabicKeywordRegex(AR_IMAGE_WEAK);
 const EN_STRONG_RE = new RegExp(`\\b(?:${EN_IMAGE_STRONG.join('|')})\\b`, 'i');
 const EN_WEAK_RE = new RegExp(`\\b(?:${EN_IMAGE_WEAK.join('|')})\\b`, 'i');
+const AR_EDIT_RE = arabicKeywordRegex(AR_IMAGE_EDIT);
+const EN_EDIT_RE = new RegExp(`\\b(?:${EN_IMAGE_EDIT.join('|')})\\b`, 'i');
 
 function normalizeArabic(value: string): string {
   return value
@@ -237,6 +242,11 @@ function hasStrongImageKeyword(text: string): boolean {
 function hasWeakImageKeyword(text: string): boolean {
   const normalized = normalizeArabic(text);
   return AR_WEAK_RE.test(normalized) || EN_WEAK_RE.test(normalized);
+}
+
+function hasImageEditIntent(text: string): boolean {
+  const normalized = normalizeArabic(text);
+  return AR_EDIT_RE.test(normalized) || EN_EDIT_RE.test(normalized);
 }
 
 function hasArabic(text: string): boolean {
@@ -889,18 +899,19 @@ export default function App() {
     }
   };
 
-  const generateImageMessage = async (userText: string): Promise<Message> => {
-    const style = imageMode ? IMAGE_STYLES.find((s) => s.id === imageStyle) : undefined;
+  const generateImageMessage = async (userText: string, editImage?: string): Promise<Message> => {
+    const style = !editImage && imageMode ? IMAGE_STYLES.find((s) => s.id === imageStyle) : undefined;
     const base = style ? `${userText} — style: ${style.prompt}` : userText;
     let prompt = base;
     if (hasArabic(base)) prompt = await translatePrompt(base);
 
-    setStatusText('جارٍ توليد الصورة...');
+    setStatusText(editImage ? 'جارٍ تعديل الصورة...' : 'جارٍ توليد الصورة...');
     // The image engine lives behind /api/image (Cloudflare Workers AI with an Agnes AI fallback).
+    // With a clean base64 image the server switches to image-to-image editing.
     const res = await fetch('/api/image', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt }),
+      body: JSON.stringify(editImage ? { prompt, image: editImage } : { prompt }),
     });
     const data = (await res.json().catch(() => null)) as { image?: unknown; imageUrl?: unknown; error?: unknown } | null;
     if (!res.ok) {
@@ -929,7 +940,7 @@ export default function App() {
     return {
       id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       role: 'assistant',
-      content: 'تم إنشاء الصورة بناءً على وصفك',
+      content: editImage ? 'تم تعديل الصورة بناءً على طلبك' : 'تم إنشاء الصورة بناءً على وصفك',
       image: stored,
       imagePrompt: prompt,
       timestamp: Date.now(),
@@ -971,10 +982,14 @@ export default function App() {
     setIsLoading(true);
     setStatusText(webSearch && isLiveInfoQuery(question) ? 'يبحث في الإنترنت...' : 'يفكر...');
     try {
-      const intent = att ? 'CHAT' : detectIntent(question, forceImage);
+      const imageAttachment = att && !att.isPdf ? att : null;
+      // An attached image plus an edit verb (or image mode) becomes image-to-image editing;
+      // otherwise the attachment goes to the vision chat.
+      const editRequest = Boolean(imageAttachment) && (imageMode || hasImageEditIntent(question));
+      const intent = imageAttachment && !editRequest ? 'CHAT' : detectIntent(question, forceImage || editRequest);
       if (intent === 'IMAGE') {
-        setStatusText('جارٍ إنشاء الصورة... قد يستغرق الأمر لحظات');
-        const botMsg = await generateImageMessage(question);
+        setStatusText(editRequest ? 'جارٍ تعديل الصورة... قد يستغرق الأمر لحظات' : 'جارٍ إنشاء الصورة... قد يستغرق الأمر لحظات');
+        const botMsg = await generateImageMessage(question, editRequest && imageAttachment ? imageAttachment.base64 : undefined);
         appendMsg(sessionId, botMsg);
         return botMsg.content;
       }
