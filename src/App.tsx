@@ -427,12 +427,31 @@ async function postJson<T>(
         body: JSON.stringify(body),
         signal: controller.signal,
       });
-      const data = (await res.json().catch(() => null)) as T | null;
-      if (RETRYABLE_STATUSES.has(res.status) && attempt < retries) {
-        await waitMs(900 * (attempt + 1));
-        continue;
+      let data: T | null = null;
+      let parsed = false;
+      try {
+        data = (await res.json()) as T;
+        parsed = true;
+      } catch (parseError) {
+        // A body read cut short by the timeout must reach the catch below so the
+        // user sees a real timeout message instead of an empty `{}` response.
+        if (controller.signal.aborted) throw parseError;
       }
-      return { ok: res.ok, status: res.status, data };
+      if (!res.ok) {
+        if (RETRYABLE_STATUSES.has(res.status) && attempt < retries) {
+          await waitMs(900 * (attempt + 1));
+          continue;
+        }
+        return { ok: false, status: res.status, data };
+      }
+      if (!parsed) {
+        if (attempt < retries) {
+          await waitMs(900 * (attempt + 1));
+          continue;
+        }
+        throw new Error('انقطع تنزيل رد الخادم قبل اكتماله. تحقق من اتصالك ثم أعد المحاولة.');
+      }
+      return { ok: true, status: res.status, data };
     } catch (error) {
       lastError = error;
       if (attempt < retries) {
@@ -445,8 +464,9 @@ async function postJson<T>(
   }
 
   if (lastError instanceof DOMException && lastError.name === 'AbortError') {
-    throw new Error('انتهت مهلة الطلب. تحقق من سرعة الإنترنت ثم أعد المحاولة.');
+    throw new Error('انتهت مهلة الطلب أثناء تنزيل الرد. تحقق من سرعة الإنترنت ثم أعد المحاولة.');
   }
+  if (lastError instanceof Error && lastError.message) throw lastError;
   throw new Error('تعذّر الاتصال بالخادم. تحقق من اتصال الإنترنت ثم أعد المحاولة.');
 }
 
@@ -1557,12 +1577,12 @@ export default function App() {
       result?: { image?: unknown };
       data?: { image?: unknown; imageUrl?: unknown };
       error?: unknown;
-    }>('/api/image', payload, { timeoutMs: 45_000, retries: 1 });
+    }>('/api/image', payload, { timeoutMs: 300_000, retries: 0 });
     if (!ok) {
       const notice =
         data && typeof data.error === 'string' && data.error
           ? data.error
-          : `رد الخادم (HTTP ${status}): ${JSON.stringify(data ?? {}).slice(0, 150)}`;
+          : `تعذّر إنشاء الصورة (HTTP ${status}). تحقق من اتصالك وأعد المحاولة.`;
       return {
         id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         role: 'assistant',
@@ -1582,7 +1602,7 @@ export default function App() {
       const notice =
         typeof data?.error === 'string' && data.error
           ? data.error
-          : `رد الخادم: ${JSON.stringify(data ?? {}).slice(0, 150)}`;
+          : 'لم يصل رابط صورة من الخادم. أعد المحاولة.';
       throw new Error(notice);
     }
 
