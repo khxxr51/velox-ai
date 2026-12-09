@@ -22,6 +22,8 @@ const SIZE_STEP = 64;
 const MAX_PROMPT_CHARS = 1000;
 const MAX_RAW_PROMPT_CHARS = 4000;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+// 8 MB of binary becomes ~11 MB of base64, plus the prompt and JSON framing.
+const MAX_BODY_BYTES = 12 * 1024 * 1024;
 
 const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash'];
 const GEMINI_TIMEOUT_MS = 5_000;
@@ -30,6 +32,10 @@ const ARABIC_RANGE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE7
 // ---------- inline client guard / rate limit (no local imports) ----------
 
 type HeaderGetter = (name: string) => string | null;
+
+const OFFICIAL_CLIENT = 'velox-official-app-2026';
+const FALLBACK_SUPABASE_URL = 'https://bzuffzoguoknpkfygbuf.supabase.co';
+const TOKEN_VERIFY_TIMEOUT_MS = 4_000;
 
 function headerGetter(headers?: Record<string, unknown>): HeaderGetter {
   return (name) => {
@@ -40,11 +46,53 @@ function headerGetter(headers?: Record<string, unknown>): HeaderGetter {
   };
 }
 
-function isTrustedRequest(get: HeaderGetter): boolean {
-  if ((get('x-velox-client') || '').trim()) return true;
-  if (/^bearer\s+\S+/i.test((get('authorization') || '').trim())) return true;
-  const surface = `${get('origin') || ''} ${get('referer') || ''}`.toLowerCase();
-  return /velox-ai|localhost|127\.0\.0\.1|capacitor|\.vercel\.app/.test(surface);
+function readEnv(...names: string[]): string {
+  for (const name of names) {
+    const value = (process.env[name] || '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
+    if (value) return value;
+  }
+  return '';
+}
+
+function supabaseApiUrl(): string {
+  const raw = readEnv('SUPABASE_URL', 'VITE_SUPABASE_URL') || FALLBACK_SUPABASE_URL;
+  const bareRef = raw.match(/^[a-z0-9]{20}$/i);
+  if (bareRef) return `https://${bareRef[0].toLowerCase()}.supabase.co`;
+  try {
+    const parsed = new URL(raw);
+    const refFromPath = parsed.pathname.match(/\/project\/([a-z0-9]{20})/i);
+    if (refFromPath) return `https://${refFromPath[1].toLowerCase()}.supabase.co`;
+    if (/^[a-z0-9]{20}\.supabase\.co$/i.test(parsed.hostname)) {
+      return `https://${parsed.hostname.toLowerCase()}`;
+    }
+  } catch {
+    // fall through to the known project URL
+  }
+  return FALLBACK_SUPABASE_URL;
+}
+
+// Bearer tokens must be confirmed by Supabase /auth/v1/user; origin headers are spoofable
+// and never authorise a request on their own.
+async function hasValidSessionToken(get: HeaderGetter): Promise<boolean> {
+  const token = (get('authorization') || '').match(/^Bearer\s+([A-Za-z0-9._~+/-]+=*)$/i)?.[1];
+  const anonKey = readEnv('SUPABASE_ANON_KEY', 'VITE_SUPABASE_ANON_KEY');
+  if (!token || !anonKey) return false;
+  try {
+    const response = await fetch(`${supabaseApiUrl()}/auth/v1/user`, {
+      method: 'GET',
+      headers: { apikey: anonKey, Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(TOKEN_VERIFY_TIMEOUT_MS),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function guardClient(get: HeaderGetter): Promise<{ status: number; error: string } | null> {
+  if ((get('x-velox-client') || '').trim() === OFFICIAL_CLIENT) return null;
+  if (await hasValidSessionToken(get)) return null;
+  return { status: 401, error: 'هذا المسار مخصص لتطبيق Velox الرسمي فقط.' };
 }
 
 const imageHits = new Map<string, number[]>();
@@ -386,11 +434,17 @@ export default async function handler(req: any, res: any) {
     }
 
     const get = headerGetter(req?.headers);
-    if (!isTrustedRequest(get)) {
-      return res.status(403).json({ error: 'هذا المسار مخصص لتطبيق Velox الرسمي فقط.' });
+    const guard = await guardClient(get);
+    if (guard) {
+      return res.status(guard.status).json({ error: guard.error });
     }
     if (imageRateLimited(get, req?.ip || req?.socket?.remoteAddress || 'unknown')) {
       return res.status(429).json({ error: 'طلبات الصور كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
+    }
+
+    const contentLength = Number(req?.headers?.['content-length'] || 0);
+    if (contentLength > MAX_BODY_BYTES) {
+      return res.status(413).json({ error: 'حجم الطلب كبير جداً. الحد الأقصى 12 ميجابايت.' });
     }
 
     const accounts = cloudflareAccounts();
@@ -398,7 +452,15 @@ export default async function handler(req: any, res: any) {
       return res.status(500).json({ error: 'مفاتيح Cloudflare غير مقروءة في Vercel' });
     }
 
-    const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
+    let body: any = {};
+    try {
+      body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
+    } catch {
+      return res.status(400).json({ error: 'صيغة الطلب غير صالحة.' });
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return res.status(400).json({ error: 'صيغة الطلب غير صالحة.' });
+    }
     if (typeof body.prompt === 'string' && body.prompt.length > MAX_RAW_PROMPT_CHARS) {
       return res.status(400).json({ error: 'وصف الصورة طويل جداً. اختصره ثم أعد المحاولة.' });
     }
@@ -410,6 +472,9 @@ export default async function handler(req: any, res: any) {
     const rawImage = [body.image, body.init_image, body.source_image, body.input_image].find(
       (value): value is string => typeof value === 'string' && value.trim().length > 0,
     ) || '';
+    if (rawImage.length > Math.ceil(MAX_IMAGE_BYTES * 1.4)) {
+      return res.status(413).json({ error: 'حجم الصورة المرفقة كبير جداً على التعديل. جرّب صورة أصغر.' });
+    }
     const sourceImage = rawImage ? decodeImage(rawImage) : null;
     if (rawImage && !sourceImage) {
       return res.status(400).json({ error: 'الصورة المرفقة غير صالحة. أعد رفعها بصيغة PNG أو JPEG.' });

@@ -2,8 +2,12 @@ import type { GoogleGenAI } from '@google/genai';
 
 // No relative imports on purpose: Vercel runs this file as native ESM (package.json type=module),
 // and extensionless helper imports crash the function at load (FUNCTION_INVOCATION_FAILED).
-// The guard and rate limit below mirror api/_security.ts used by the Edge image route.
+// The guard and rate limit below mirror api/_security.ts.
 type HeaderGetter = (name: string) => string | null;
+
+const OFFICIAL_CLIENT = 'velox-official-app-2026';
+const FALLBACK_SUPABASE_URL = 'https://bzuffzoguoknpkfygbuf.supabase.co';
+const TOKEN_VERIFY_TIMEOUT_MS = 4_000;
 
 function headerGetter(headers?: Record<string, unknown>): HeaderGetter {
   return (name) => {
@@ -14,17 +18,57 @@ function headerGetter(headers?: Record<string, unknown>): HeaderGetter {
   };
 }
 
-// Lenient but still bounded: accept the official app shell (marker header or bearer token) and
-// any same-product origin. Rate limiting below stays the real abuse guard.
-function isTrustedRequest(get: HeaderGetter): boolean {
-  if ((get('x-velox-client') || '').trim()) return true;
-  if (/^bearer\s+\S+/i.test((get('authorization') || '').trim())) return true;
-  const surface = `${get('origin') || ''} ${get('referer') || ''}`.toLowerCase();
-  return /velox-ai|localhost|127\.0\.0\.1|capacitor|\.vercel\.app/.test(surface);
+function readEnv(...names: string[]): string {
+  for (const name of names) {
+    const value = (process.env[name] || '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
+    if (value) return value;
+  }
+  return '';
+}
+
+function supabaseApiUrl(): string {
+  const raw = readEnv('SUPABASE_URL', 'VITE_SUPABASE_URL') || FALLBACK_SUPABASE_URL;
+  const bareRef = raw.match(/^[a-z0-9]{20}$/i);
+  if (bareRef) return `https://${bareRef[0].toLowerCase()}.supabase.co`;
+  try {
+    const parsed = new URL(raw);
+    const refFromPath = parsed.pathname.match(/\/project\/([a-z0-9]{20})/i);
+    if (refFromPath) return `https://${refFromPath[1].toLowerCase()}.supabase.co`;
+    if (/^[a-z0-9]{20}\.supabase\.co$/i.test(parsed.hostname)) {
+      return `https://${parsed.hostname.toLowerCase()}`;
+    }
+  } catch {
+    // fall through to the known project URL
+  }
+  return FALLBACK_SUPABASE_URL;
+}
+
+// Bearer tokens are accepted only after Supabase confirms the session belongs to a live
+// user. Origin/referer headers are spoofable, so they never authorise a request alone.
+async function hasValidSessionToken(get: HeaderGetter): Promise<boolean> {
+  const token = (get('authorization') || '').match(/^Bearer\s+([A-Za-z0-9._~+/-]+=*)$/i)?.[1];
+  const anonKey = readEnv('SUPABASE_ANON_KEY', 'VITE_SUPABASE_ANON_KEY');
+  if (!token || !anonKey) return false;
+  try {
+    const response = await fetch(`${supabaseApiUrl()}/auth/v1/user`, {
+      method: 'GET',
+      headers: { apikey: anonKey, Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(TOKEN_VERIFY_TIMEOUT_MS),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function guardClient(get: HeaderGetter): Promise<{ status: number; error: string } | null> {
+  if ((get('x-velox-client') || '').trim() === OFFICIAL_CLIENT) return null;
+  if (await hasValidSessionToken(get)) return null;
+  return { status: 401, error: 'هذا المسار مخصص لتطبيق Velox الرسمي فقط.' };
 }
 
 const CHAT_RATE_WINDOW_MS = 60_000;
-const CHAT_RATE_MAX = 30;
+const CHAT_RATE_MAX = 25;
 const chatRateBuckets = new Map<string, number[]>();
 
 function chatRateLimited(ip: string): boolean {
@@ -905,8 +949,9 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   }
 
   const getHeader = headerGetter(req.headers);
-  if (!isTrustedRequest(getHeader)) {
-    return res.status(403).json({ error: 'هذا المسار مخصص لتطبيق Velox الرسمي فقط.' });
+  const guard = await guardClient(getHeader);
+  if (guard) {
+    return res.status(guard.status).json({ error: guard.error });
   }
 
   const ip = req.ip || req.socket?.remoteAddress || clientIp(getHeader);

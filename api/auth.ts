@@ -4,6 +4,9 @@
 type VercelRequest = {
   method?: string;
   body?: unknown;
+  headers?: Record<string, unknown>;
+  ip?: string;
+  socket?: { remoteAddress?: string };
 };
 
 type VercelResponse = {
@@ -67,6 +70,67 @@ const SUPABASE_KEY_IS_PLACEHOLDER = SUPABASE_ANON_KEY.startsWith('استبدل')
 
 const PROXY_CONFIG: ProxyConfig = { url: SUPABASE_URL, key: SUPABASE_ANON_KEY };
 
+// Brute-force shield: at most 10 login/signup attempts per client IP per minute. Serverless
+// instances enforce their own window, which still stops a single script from guessing.
+const AUTH_RATE_WINDOW_MS = 60_000;
+const AUTH_RATE_MAX = 10;
+const authHits = new Map<string, number[]>();
+
+function authRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const recent = (authHits.get(ip) || []).filter((stamp) => now - stamp < AUTH_RATE_WINDOW_MS);
+  if (recent.length >= AUTH_RATE_MAX) {
+    authHits.set(ip, recent);
+    return true;
+  }
+  recent.push(now);
+  authHits.set(ip, recent);
+  if (authHits.size > 5000) {
+    for (const [key, stamps] of authHits) {
+      if (!stamps.some((stamp) => now - stamp < AUTH_RATE_WINDOW_MS)) authHits.delete(key);
+    }
+  }
+  return false;
+}
+
+function clientIp(headers: Record<string, unknown> | undefined, fallback?: string): string {
+  const read = (name: string): string => {
+    const value = headers?.[name];
+    if (typeof value === 'string') return value;
+    if (Array.isArray(value) && typeof value[0] === 'string') return value[0];
+    return '';
+  };
+  const forwarded = read('x-forwarded-for').split(',')[0].trim();
+  return forwarded || read('x-real-ip').trim() || fallback || 'unknown';
+}
+
+const EMAIL_PATTERN = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,63}$/;
+
+function isValidEmail(value: string): boolean {
+  return value.length <= 254 && EMAIL_PATTERN.test(value);
+}
+
+function hasControlChars(value: string): boolean {
+  return /[\u0000-\u001f\u007f]/.test(value);
+}
+
+function isBoundedToken(value: string, max = 4096): boolean {
+  return value.length > 0 && value.length <= max && !/\s/.test(value);
+}
+
+// Public errors never echo Supabase's raw body (which can reveal whether an email exists,
+// rate-limit internals or project configuration). The exact cause is logged server-side.
+function publicAuthError(kind: 'login' | 'signup' | 'refresh' | 'chats', status: number): string {
+  if (status === 429) return 'محاولات كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.';
+  if (status === 400 || status === 401 || status === 403 || status === 422) {
+    if (kind === 'login') return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
+    if (kind === 'signup') return 'تعذّر إنشاء الحساب. تحقق من البيانات ثم حاول مجدداً.';
+    return 'انتهت الجلسة. سجّل الدخول من جديد.';
+  }
+  if (status >= 500) return 'خدمة المصادقة غير متاحة الآن. أعد المحاولة بعد لحظات.';
+  return 'تعذّر إكمال طلب المصادقة. أعد المحاولة.';
+}
+
 function parseBody(raw: unknown): Record<string, unknown> {
   if (typeof raw === 'string') {
     try {
@@ -104,19 +168,11 @@ async function callSupabase(url: string, init: RequestInit): Promise<UpstreamRes
   }
 }
 
-// Raw Supabase body, so the UI shows the exact cause instead of a vague message.
+// Upstream body for server-side logs only — never for client responses.
 function describeUpstream(result: UpstreamResult): string {
   if (result.data !== null && result.data !== undefined) return JSON.stringify(result.data);
   if (result.text) return result.text.slice(0, 800);
   return 'null';
-}
-
-function upstreamError(result: UpstreamResult, fallback: string): string {
-  if (result.data && typeof result.data === 'object') {
-    const message = result.data.msg || result.data.error_description || result.data.message || result.data.error;
-    if (typeof message === 'string' && message.trim()) return message;
-  }
-  return `${fallback} — Supabase response: ${describeUpstream(result)}`;
 }
 
 type SessionData = { accessToken: string; refreshToken: string; user: any; expiresAt: number };
@@ -162,22 +218,19 @@ function authHeaders(config: ProxyConfig): Record<string, string> {
   };
 }
 
-function noSessionResult(status: number, result: UpstreamResult): ProxyResult {
-  return { status, payload: { error: `Supabase response: ${describeUpstream(result)}` } };
-}
-
 async function loginWithPassword(config: ProxyConfig, email: string, password: string): Promise<ProxyResult> {
   const result = await callSupabase(`${config.url}/auth/v1/token?grant_type=password`, {
     method: 'POST',
     headers: authHeaders(config),
     body: JSON.stringify({ email, password }),
   });
-  if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى Supabase من الخادم.' } };
+  if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى خدمة المصادقة حالياً. أعد المحاولة.' } };
   if (!result.ok) {
-    return { status: result.status, payload: { error: upstreamError(result, 'فشل تسجيل الدخول') } };
+    console.warn('[api/auth] login failed upstream:', describeUpstream(result).slice(0, 500));
+    return { status: result.status, payload: { error: publicAuthError('login', result.status) } };
   }
   const payload = sessionPayload(result.data);
-  if (!payload) return noSessionResult(502, result);
+  if (!payload) return { status: 502, payload: { error: 'تعذّر إكمال تسجيل الدخول الآن. أعد المحاولة.' } };
   return { status: 200, payload };
 }
 
@@ -187,10 +240,11 @@ async function signupWithPassword(config: ProxyConfig, email: string, password: 
     headers: authHeaders(config),
     body: JSON.stringify({ email, password }),
   });
-  if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى Supabase من الخادم.' } };
+  if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى خدمة المصادقة حالياً. أعد المحاولة.' } };
 
   if (!result.ok) {
-    return { status: result.status, payload: { error: upstreamError(result, 'فشل إنشاء الحساب') } };
+    console.warn('[api/auth] signup failed upstream:', describeUpstream(result).slice(0, 500));
+    return { status: result.status, payload: { error: publicAuthError('signup', result.status) } };
   }
 
   const direct = sessionPayload(result.data);
@@ -200,10 +254,7 @@ async function signupWithPassword(config: ProxyConfig, email: string, password: 
   // credentials so the user still gets a session immediately if the account is active.
   const loginResult = await loginWithPassword(config, email, password);
   if (loginResult.status === 200) return loginResult;
-  if (loginResult.payload.error && !String(loginResult.payload.error).startsWith('Supabase response:')) {
-    return loginResult;
-  }
-  return noSessionResult(502, result);
+  return { status: 502, payload: { error: 'تم إنشاء الحساب. سجّل الدخول الآن للمتابعة.' } };
 }
 
 async function getChats(config: ProxyConfig, accessToken: string, userId: string): Promise<ProxyResult> {
@@ -216,9 +267,13 @@ async function getChats(config: ProxyConfig, accessToken: string, userId: string
       Accept: 'application/json',
     },
   });
-  if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى Supabase من الخادم.' } };
+  if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى خدمة المصادقة حالياً. أعد المحاولة.' } };
   if (!result.ok) {
-    return { status: result.status, payload: { error: upstreamError(result, 'فشل جلب المحادثات') } };
+    console.warn('[api/auth] get_chats failed upstream:', describeUpstream(result).slice(0, 500));
+    return {
+      status: result.status === 401 || result.status === 403 ? 401 : 502,
+      payload: { error: publicAuthError('chats', result.status) },
+    };
   }
   const rows = Array.isArray(result.data) ? result.data : [];
   return { status: 200, payload: { chats: rows[0]?.chats_data ?? null } };
@@ -244,9 +299,13 @@ async function saveChats(
       updated_at: new Date().toISOString(),
     }),
   });
-  if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى Supabase من الخادم.' } };
+  if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى خدمة المصادقة حالياً. أعد المحاولة.' } };
   if (!result.ok) {
-    return { status: result.status, payload: { error: upstreamError(result, 'فشل حفظ المحادثات') } };
+    console.warn('[api/auth] save_chats failed upstream:', describeUpstream(result).slice(0, 500));
+    return {
+      status: result.status === 401 || result.status === 403 ? 401 : 502,
+      payload: { error: publicAuthError('chats', result.status) },
+    };
   }
   return { status: 200, payload: { ok: true } };
 }
@@ -265,16 +324,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   const config = PROXY_CONFIG;
   const body = parseBody(req.body);
-  const action = typeof body.action === 'string' ? body.action : '';
-  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const action = typeof body.action === 'string' ? body.action.slice(0, 32) : '';
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 254) : '';
   const password = typeof body.password === 'string' ? body.password : '';
   const accessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
   const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
+  const ip = req.ip || req.socket?.remoteAddress || clientIp(req.headers);
 
   try {
     if (action === 'signup' || action === 'login') {
-      if (!email.includes('@')) return res.status(400).json({ error: 'البريد الإلكتروني غير صالح.' });
-      if (password.length < 6) return res.status(400).json({ error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' });
+      if (authRateLimited(ip)) {
+        return res.status(429).json({ error: 'محاولات الحساب كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
+      }
+      if (!isValidEmail(email)) return res.status(400).json({ error: 'البريد الإلكتروني غير صالح.' });
+      if (password.length < 6 || password.length > 200 || hasControlChars(password)) {
+        return res.status(400).json({ error: 'كلمة المرور يجب أن تكون بين 6 و200 حرف.' });
+      }
       const result =
         action === 'signup'
           ? await signupWithPassword(config, email, password)
@@ -284,30 +349,50 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     if (action === 'refresh') {
       const refreshToken = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : '';
-      if (!refreshToken) return res.status(401).json({ error: 'انتهت الجلسة. سجّل الدخول من جديد.' });
+      if (!refreshToken || !isBoundedToken(refreshToken)) {
+        return res.status(401).json({ error: 'انتهت الجلسة. سجّل الدخول من جديد.' });
+      }
       const result = await callSupabase(`${config.url}/auth/v1/token?grant_type=refresh_token`, {
         method: 'POST',
         headers: authHeaders(config),
         body: JSON.stringify({ refresh_token: refreshToken }),
       });
-      if (!result) return res.status(504).json({ error: 'تعذّر الوصول إلى Supabase من الخادم.' });
+      if (!result) {
+        return res.status(504).json({ error: 'تعذّر الوصول إلى خدمة المصادقة حالياً. أعد المحاولة.' });
+      }
       if (!result.ok) {
-        return res
-          .status(result.status)
-          .json({ error: upstreamError(result, 'انتهت الجلسة. سجّل الدخول من جديد.') });
+        console.warn('[api/auth] refresh failed upstream:', describeUpstream(result).slice(0, 500));
+        // Any rejected refresh token means the stored session is dead; 401 makes the client
+        // clear it instead of retrying forever.
+        return res.status(401).json({ error: publicAuthError('refresh', result.status) });
       }
       const payload = sessionPayload(result.data);
-      if (!payload) return res.status(502).json(noSessionResult(502, result).payload);
+      if (!payload) {
+        return res.status(502).json({ error: 'تعذّر تحديث الجلسة الآن. سجّل الدخول من جديد.' });
+      }
       return res.status(200).json(payload);
     }
 
     if (action === 'get_chats' || action === 'save_chats') {
-      if (!accessToken || !userId) return res.status(401).json({ error: 'انتهت الجلسة. سجّل الدخول من جديد.' });
+      if (!isBoundedToken(accessToken) || !isBoundedToken(userId, 128) || hasControlChars(userId)) {
+        return res.status(401).json({ error: 'انتهت الجلسة. سجّل الدخول من جديد.' });
+      }
       if (action === 'get_chats') {
         const result = await getChats(config, accessToken, userId);
         return res.status(result.status).json(result.payload);
       }
-      if (!Array.isArray(body.chats)) return res.status(400).json({ error: 'بيانات المحادثات غير صالحة.' });
+      if (!Array.isArray(body.chats) || body.chats.length > 1000) {
+        return res.status(400).json({ error: 'بيانات المحادثات غير صالحة.' });
+      }
+      let chatsSize = 0;
+      try {
+        chatsSize = JSON.stringify(body.chats).length;
+      } catch {
+        return res.status(400).json({ error: 'بيانات المحادثات غير صالحة.' });
+      }
+      if (chatsSize > 6_000_000) {
+        return res.status(413).json({ error: 'حجم المحادثات كبير جداً للمزامنة.' });
+      }
       const result = await saveChats(config, accessToken, userId, body.chats);
       return res.status(result.status).json(result.payload);
     }
