@@ -1525,11 +1525,13 @@ export default function App() {
     const payload = editSource
       ? { prompt, image: editSource, width: size.width, height: size.height }
       : { prompt, width: size.width, height: size.height };
-    const { ok, status, data } = await postJson<{ image?: unknown; imageUrl?: unknown; error?: unknown }>(
-      '/api/image',
-      payload,
-      { timeoutMs: 45_000, retries: 1 },
-    );
+    const { ok, status, data } = await postJson<{
+      image?: unknown;
+      imageUrl?: unknown;
+      url?: unknown;
+      data?: { image?: unknown };
+      error?: unknown;
+    }>('/api/image', payload, { timeoutMs: 45_000, retries: 1 });
     if (!ok) {
       const notice =
         data && typeof data.error === 'string' && data.error
@@ -1542,16 +1544,16 @@ export default function App() {
         timestamp: Date.now(),
       };
     }
-    const image =
-      typeof data?.image === 'string' && data.image
-        ? data.image
-        : typeof data?.imageUrl === 'string'
-          ? data.imageUrl
-          : '';
-    if (!image) throw new Error('لم تصل الصورة من الخادم.');
+    const pick = (value: unknown): string => (typeof value === 'string' ? value : '');
+    const imgSrc =
+      pick(data?.imageUrl) || pick(data?.image) || pick(data?.url) || pick(data?.data?.image);
+    if (!imgSrc) {
+      const notice = typeof data?.error === 'string' && data.error ? data.error : 'لم تصل الصورة من الخادم.';
+      throw new Error(notice);
+    }
 
     setStatusText('جارٍ ضغط الصورة وحفظها...');
-    const stored = await compressImage(image, 0.85);
+    const stored = await compressImage(imgSrc, 0.85);
 
     return {
       id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,

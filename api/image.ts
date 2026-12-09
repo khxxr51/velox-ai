@@ -69,6 +69,12 @@ function json(body: unknown, status: number): Response {
   });
 }
 
+// Every success response carries the image under all common field names so any client
+// build (image, imageUrl or url) finds it without a second round trip.
+function imageSuccess(image: string): Response {
+  return json({ success: true, image, imageUrl: image, url: image }, 200);
+}
+
 // Upstream provider text (quota ids, URLs, model names) is logged server-side only; clients
 // always receive a generic, safe Arabic message.
 function publicImageError(status: number, action: 'edit' | 'generate'): string {
@@ -476,14 +482,14 @@ export default async function handler(request: Request): Promise<Response> {
     const editPrompt = `In image 0, strictly preserve the exact face, facial features, eyes, nose, mouth, identity, and natural proportions of the subject in image 0 without altering their face. Keep high photorealistic 8k quality, sharp focus, and natural lighting. Apply this edit to image 0: ${prompt}`.slice(0, 600);
     try {
       const image = await generateWithCloudflareEdit(editPrompt, sourceImage, accounts);
-      return json({ image }, 200);
+      return imageSuccess(image);
     } catch (error) {
       const failure = error instanceof ImageError ? error : new ImageError(502, String(error));
       // Some flux-2-klein-4b rollouts reject 768x768; retry at 512x512 silently.
       if (isDimensionError(failure)) {
         try {
           const image = await generateWithCloudflareEdit(editPrompt, sourceImage, accounts, 512, 512);
-          return json({ image }, 200);
+          return imageSuccess(image);
         } catch (fallbackError) {
           const fallbackFailure =
             fallbackError instanceof ImageError ? fallbackError : new ImageError(502, String(fallbackError));
@@ -509,7 +515,9 @@ export default async function handler(request: Request): Promise<Response> {
   if (keys.length > 0) {
     try {
       const result = await generateWithAgnes(prompt, keys);
-      return json(result, 200);
+      const resolved = result.image || result.imageUrl;
+      if (!resolved) throw new ImageError(502, 'لم يُرجع محرك الصور أي بيانات للصورة.');
+      return imageSuccess(resolved);
     } catch (error) {
       agnesError = error instanceof ImageError ? error : new ImageError(502, String(error));
       console.warn('[api/image] Agnes failed, falling back to Cloudflare:', agnesError.message);
@@ -519,7 +527,7 @@ export default async function handler(request: Request): Promise<Response> {
   if (accounts.length > 0) {
     try {
       const image = await generateWithCloudflare(prompt, accounts, width, height);
-      return json({ image }, 200);
+      return imageSuccess(image);
     } catch (error) {
       const failure = error instanceof ImageError ? error : new ImageError(502, String(error));
       console.error('[api/image] Cloudflare failed:', failure.message);
