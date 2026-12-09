@@ -18,13 +18,16 @@ const CLOUDFLARE_TIMEOUT_MS = 6_000;
 // Image-to-image editing with the free FLUX.2 [klein] model. It accepts multipart/form-data
 // with the source image capped at 512x512, so the client downsizes before sending.
 const CLOUDFLARE_EDIT_MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
-const CLOUDFLARE_EDIT_WIDTH = 768;
-const CLOUDFLARE_EDIT_HEIGHT = 768;
 const CLOUDFLARE_EDIT_TIMEOUT_MS = 20_000;
 const MAX_EDIT_IMAGE_BYTES = 2 * 1024 * 1024;
 
 const IMAGE_URL_FETCH_TIMEOUT_MS = 2_000;
 const MAX_PROMPT_CHARS = 450;
+
+const DEFAULT_DIMENSION = 1024;
+const TEXT_MIN_DIMENSION = 256;
+const TEXT_MAX_DIMENSION = 1280;
+const EDIT_MAX_DIMENSION = 768;
 
 type CloudflareError = { code?: unknown; message?: unknown };
 
@@ -126,6 +129,15 @@ function cleanPrompt(value: unknown): string {
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// flux-1-schnell only accepts multiples of 64 between 256 and 1280; anything invalid falls
+// back to the default square and out-of-range values are clamped instead of rejected.
+function clampDimension(value: unknown, fallback: number, min: number, max: number): number {
+  const raw = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
+  const requested = Number.isFinite(raw) && raw > 0 ? raw : fallback;
+  const clamped = Math.min(max, Math.max(min, requested));
+  return Math.min(max, Math.max(min, Math.round(clamped / 64) * 64));
 }
 
 function mimeFromContentType(contentType: string, fallback: string): string {
@@ -297,27 +309,38 @@ async function cloudflareImageFromResponse(response: Response): Promise<string> 
   return `data:${mime};base64,${bytesToBase64(buffer)}`;
 }
 
-async function requestCloudflare(account: CloudflareAccount, prompt: string): Promise<string> {
+async function requestCloudflare(
+  account: CloudflareAccount,
+  prompt: string,
+  width: number,
+  height: number,
+): Promise<string> {
   const response = await fetch(cloudflareEndpoint(account.accountId), {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${account.token}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ prompt, steps: CLOUDFLARE_STEPS }),
+    body: JSON.stringify({ prompt, steps: CLOUDFLARE_STEPS, width, height }),
     signal: AbortSignal.timeout(CLOUDFLARE_TIMEOUT_MS),
   });
   return cloudflareImageFromResponse(response);
 }
 
-async function requestCloudflareEdit(account: CloudflareAccount, prompt: string, image: Uint8Array): Promise<string> {
+async function requestCloudflareEdit(
+  account: CloudflareAccount,
+  prompt: string,
+  image: Uint8Array,
+  width: number,
+  height: number,
+): Promise<string> {
   // flux-2-klein-4b only accepts multipart/form-data; leave Content-Type unset so fetch
-  // adds the multipart boundary automatically.
+  // adds the multipart boundary automatically. Output is capped at 768x768 server-side.
   const form = new FormData();
   form.append('prompt', prompt);
   form.append('input_image_0', new Blob([image], { type: 'image/jpeg' }), 'input.jpg');
-  form.append('width', String(CLOUDFLARE_EDIT_WIDTH));
-  form.append('height', String(CLOUDFLARE_EDIT_HEIGHT));
+  form.append('width', String(width));
+  form.append('height', String(height));
 
   const response = await fetch(cloudflareEndpoint(account.accountId, CLOUDFLARE_EDIT_MODEL), {
     method: 'POST',
@@ -330,11 +353,16 @@ async function requestCloudflareEdit(account: CloudflareAccount, prompt: string,
   return cloudflareImageFromResponse(response);
 }
 
-async function generateWithCloudflare(prompt: string, accounts: CloudflareAccount[]): Promise<string> {
+async function generateWithCloudflare(
+  prompt: string,
+  accounts: CloudflareAccount[],
+  width: number,
+  height: number,
+): Promise<string> {
   let lastError: ImageError | null = null;
   for (const account of accounts) {
     try {
-      return await requestCloudflare(account, prompt);
+      return await requestCloudflare(account, prompt, width, height);
     } catch (error) {
       if (error instanceof ImageError) {
         lastError = error;
@@ -347,11 +375,17 @@ async function generateWithCloudflare(prompt: string, accounts: CloudflareAccoun
 }
 
 // Image editing rotates through the same comma-separated Cloudflare accounts as text-to-image.
-async function generateWithCloudflareEdit(prompt: string, image: Uint8Array, accounts: CloudflareAccount[]): Promise<string> {
+async function generateWithCloudflareEdit(
+  prompt: string,
+  image: Uint8Array,
+  accounts: CloudflareAccount[],
+  width: number,
+  height: number,
+): Promise<string> {
   let lastError: ImageError | null = null;
   for (const account of accounts) {
     try {
-      return await requestCloudflareEdit(account, prompt, image);
+      return await requestCloudflareEdit(account, prompt, image, width, height);
     } catch (error) {
       if (error instanceof ImageError) {
         lastError = error;
@@ -374,12 +408,14 @@ export default async function handler(request: Request): Promise<Response> {
   }
 
   const body = (await request.json().catch(() => null)) as
-    | { prompt?: unknown; image?: unknown; init_image?: unknown }
+    | { prompt?: unknown; image?: unknown; init_image?: unknown; width?: unknown; height?: unknown }
     | null;
   const prompt = cleanPrompt(body?.prompt);
   if (!prompt) {
     return json({ error: 'يرجى إرسال وصف الصورة المطلوب.' }, 400);
   }
+  const width = clampDimension(body?.width, DEFAULT_DIMENSION, TEXT_MIN_DIMENSION, TEXT_MAX_DIMENSION);
+  const height = clampDimension(body?.height, DEFAULT_DIMENSION, TEXT_MIN_DIMENSION, TEXT_MAX_DIMENSION);
 
   const sourceField = typeof body?.image === 'string' ? body.image : typeof body?.init_image === 'string' ? body.init_image : '';
   const sourceImage = sourceField ? base64ToBytes(sourceField) : null;
@@ -399,7 +435,9 @@ export default async function handler(request: Request): Promise<Response> {
       return json({ error: 'تعديل الصور يتطلب مفاتيح Cloudflare في Vercel' }, 500);
     }
     try {
-      const image = await generateWithCloudflareEdit(prompt, sourceImage, accounts);
+      const editWidth = Math.min(width, EDIT_MAX_DIMENSION);
+      const editHeight = Math.min(height, EDIT_MAX_DIMENSION);
+      const image = await generateWithCloudflareEdit(prompt, sourceImage, accounts, editWidth, editHeight);
       return json({ image }, 200);
     } catch (error) {
       const failure = error instanceof ImageError ? error : new ImageError(502, String(error));
@@ -428,7 +466,7 @@ export default async function handler(request: Request): Promise<Response> {
 
   if (accounts.length > 0) {
     try {
-      const image = await generateWithCloudflare(prompt, accounts);
+      const image = await generateWithCloudflare(prompt, accounts, width, height);
       return json({ image }, 200);
     } catch (error) {
       const failure = error instanceof ImageError ? error : new ImageError(502, String(error));

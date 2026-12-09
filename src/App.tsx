@@ -86,11 +86,19 @@ const AR_IMAGE_EDIT = ['عدل', 'تعديل', 'اضف', 'اضافه', 'حط', '
 const EN_IMAGE_EDIT = ['edit', 'add', 'remove', 'delete', 'erase', 'change', 'replace', 'modify', 'convert', 'turn', 'insert', 'make'];
 
 interface ImageStyle { id: string; label: string; prompt: string; }
+// Quick style presets appended to the prompt (in English) at generation time.
 const IMAGE_STYLES: ImageStyle[] = [
-  { id: 'graphic-novel', label: 'رواية مصورة درامية', prompt: 'dramatic graphic novel illustration, bold inked linework, moody high-contrast shading, cinematic framing' },
-  { id: 'realistic', label: 'واقعي 8K', prompt: 'photorealistic 8k photography, natural lighting, ultra-detailed textures, sharp focus, shallow depth of field' },
-  { id: 'anime', label: 'أنمي سينمائي', prompt: 'cinematic anime art, lush detailed background, dramatic lighting, vibrant colors, dynamic composition' },
-  { id: 'logo', label: 'تصميم شعار', prompt: 'minimalist logo design, clean vector style, centered emblem, balanced negative space, professional branding' },
+  { id: 'realistic', label: 'واقعي 8K', prompt: 'photorealistic, ultra detailed, 8k resolution, cinematic lighting' },
+  { id: 'logo3d', label: 'شعار 3D', prompt: '3D luxury emblem logo design, metallic reflections, studio lighting, sharp vector precision' },
+  { id: 'anime', label: 'أنمي', prompt: 'high quality modern anime style, vibrant colors, crisp lineart' },
+  { id: 'oil', label: 'رسم زيتي', prompt: 'classic oil painting on canvas, rich brushstrokes, museum masterpiece' },
+  { id: 'cyberpunk', label: 'سايبربانك', prompt: 'cyberpunk neon futuristic aesthetic, glowing reflections, dramatic atmosphere' },
+];
+interface ImageSize { id: string; label: string; width: number; height: number; }
+const IMAGE_SIZES: ImageSize[] = [
+  { id: 'square', label: 'مربع 1:1', width: 1024, height: 1024 },
+  { id: 'portrait', label: 'طولي 9:16', width: 720, height: 1280 },
+  { id: 'landscape', label: 'عريض 16:9', width: 1280, height: 720 },
 ];
 
 interface Persona { id: string; label: string; icon: LucideIcon; instruction: string; }
@@ -336,6 +344,76 @@ function isQuotaError(error: unknown): boolean {
   );
 }
 
+function safeStorageGet(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
+const DEFAULT_REQUEST_TIMEOUT_MS = 45_000;
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function friendlyStatusMessage(status: number): string {
+  if (status === 429) return 'الخادم مشغول حالياً بسبب كثرة الطلبات. انتظر لحظات ثم أعد المحاولة.';
+  if (status === 413) return 'حجم الصورة أو الطلب كبير جداً. جرّب ملفاً أصغر.';
+  if (status === 502 || status === 503 || status === 504) {
+    return 'الخادم غير متاح مؤقتاً. تحقق من اتصالك وأعد المحاولة بعد لحظات.';
+  }
+  return 'تعذّر إكمال الطلب الآن. أعد المحاولة.';
+}
+
+type JsonResponse<T> = { ok: boolean; status: number; data: T | null };
+
+// POSTs JSON with an AbortController timeout and up to two smart retries on transient
+// failures (network drop, 429/502/503/504) before surfacing a friendly Arabic message.
+async function postJson<T>(
+  url: string,
+  body: unknown,
+  opts?: { timeoutMs?: number; retries?: number },
+): Promise<JsonResponse<T>> {
+  const timeoutMs = opts?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const retries = opts?.retries ?? 2;
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      const data = (await res.json().catch(() => null)) as T | null;
+      if (RETRYABLE_STATUSES.has(res.status) && attempt < retries) {
+        await waitMs(900 * (attempt + 1));
+        continue;
+      }
+      return { ok: res.ok, status: res.status, data };
+    } catch (error) {
+      lastError = error;
+      if (attempt < retries) {
+        await waitMs(900 * (attempt + 1));
+        continue;
+      }
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  if (lastError instanceof DOMException && lastError.name === 'AbortError') {
+    throw new Error('انتهت مهلة الطلب. تحقق من سرعة الإنترنت ثم أعد المحاولة.');
+  }
+  throw new Error('تعذّر الاتصال بالخادم. تحقق من اتصال الإنترنت ثم أعد المحاولة.');
+}
+
 // Removes the single oldest base64 image anywhere in the history (any account, any session)
 // and returns an immutable copy. Returns the same array when no image is left to drop.
 function removeOldestImage(accounts: UserAccount[]): { accounts: UserAccount[]; removed: boolean } {
@@ -497,7 +575,7 @@ export default function App() {
   const [accounts, setAccounts] = useState<UserAccount[]>(() => {
     try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch { return []; }
   });
-  const [activeUserId, setActiveUserId] = useState<string | null>(() => localStorage.getItem(ACTIVE_USER_KEY));
+  const [activeUserId, setActiveUserId] = useState<string | null>(() => safeStorageGet(ACTIVE_USER_KEY));
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinFails, setPinFails] = useState(0);
@@ -519,7 +597,8 @@ export default function App() {
   const [statusText, setStatusText] = useState('');
   const [imageMode, setImageMode] = useState(false);
   const [imageStyle, setImageStyle] = useState<string | null>(null);
-  const [webSearch, setWebSearch] = useState<boolean>(() => localStorage.getItem(WEB_SEARCH_KEY) !== '0');
+  const [imageSize, setImageSize] = useState<string>('square');
+  const [webSearch, setWebSearch] = useState<boolean>(() => safeStorageGet(WEB_SEARCH_KEY) !== '0');
   const [enhancing, setEnhancing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -531,7 +610,7 @@ export default function App() {
   const [liveOpen, setLiveOpen] = useState(false);
   const [revealCounts, setRevealCounts] = useState<Record<string, number>>({});
   const [revealingId, setRevealingId] = useState<string | null>(null);
-  const [personaId, setPersonaId] = useState<string>(() => localStorage.getItem(PERSONA_KEY) || 'general');
+  const [personaId, setPersonaId] = useState<string>(() => safeStorageGet(PERSONA_KEY) || 'general');
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [promptLibOpen, setPromptLibOpen] = useState(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
@@ -543,6 +622,8 @@ export default function App() {
   const typerRef = useRef<Record<string, number>>({});
   const revealingIdRef = useRef<string | null>(null);
   const lastScrollRef = useRef(0);
+  const sendLockRef = useRef(false);
+  const enhanceLockRef = useRef(false);
 
   useEffect(() => {
     const persisted = persistAccounts(accounts);
@@ -758,7 +839,10 @@ export default function App() {
   const applyAttachmentFromFile = async (file: File) => {
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
     const isImage = file.type.startsWith('image/');
-    if (!isPdf && !isImage) return;
+    if (!isPdf && !isImage) {
+      alert('يمكنك إرفاق صور أو ملفات PDF فقط.');
+      return;
+    }
     if (file.size > 15 * 1024 * 1024) {
       alert('حجم الملف كبير. الحد الأقصى 15 ميجابايت.');
       return;
@@ -767,18 +851,19 @@ export default function App() {
       try {
         const compressed = await compressImageFile(file);
         setAttachment({ ...compressed, isPdf: false });
-        return;
       } catch {
-        // Fall back to the original image when the browser cannot decode or compress it.
+        // A corrupt or unsupported image must never be attached as raw bytes.
+        alert('تعذّر قراءة الصورة. تأكد أنها غير تالفة وبصيغة مدعومة ثم أعد المحاولة.');
       }
+      return;
     }
     try {
       const dataUrl = await readFileAsDataUrl(file);
       const base64 = dataUrl.split(',')[1] || '';
-      if (!base64) return;
-      setAttachment({ dataUrl, base64, mimeType: isPdf ? 'application/pdf' : file.type, name: file.name || 'screenshot.png', isPdf });
+      if (!base64) throw new Error('empty attachment');
+      setAttachment({ dataUrl, base64, mimeType: 'application/pdf', name: file.name || 'document.pdf', isPdf: true });
     } catch {
-      alert('تعذّر قراءة الملف.');
+      alert('تعذّر قراءة ملف PDF. تأكد أنه غير تالف ثم أعد المحاولة.');
     }
   };
 
@@ -856,14 +941,11 @@ export default function App() {
 
   // ---------- Chat + image pipeline ----------
   const postChat = async (body: unknown) => {
-    const res = await fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) throw new Error((data && typeof data.error === 'string' && data.error) || `فشل الطلب (${res.status})`);
-    return data as { text?: string; intent?: string; error?: string } | null;
+    const { ok, status, data } = await postJson<{ text?: string; intent?: string; error?: string }>('/api/chat', body);
+    if (!ok) {
+      throw new Error((data && typeof data.error === 'string' && data.error) || friendlyStatusMessage(status));
+    }
+    return data;
   };
 
   const detectIntent = (text: string, forceImage = false): 'IMAGE' | 'CHAT' => {
@@ -884,7 +966,8 @@ export default function App() {
 
   const enhanceInputPrompt = async () => {
     const text = input.trim();
-    if (!text || enhancing) return;
+    if (!text || enhancing || enhanceLockRef.current) return;
+    enhanceLockRef.current = true;
     setEnhancing(true);
     try {
       const data = await postChat({ mode: 'enhance', text });
@@ -895,6 +978,7 @@ export default function App() {
     } catch (err) {
       alert(err instanceof Error ? err.message : 'تعذّر تحسين البرومبت.');
     } finally {
+      enhanceLockRef.current = false;
       setEnhancing(false);
     }
   };
@@ -927,6 +1011,7 @@ export default function App() {
   };
 
   const generateImageMessage = async (userText: string, editImage?: string): Promise<Message> => {
+    const size = IMAGE_SIZES.find((s) => s.id === imageSize) ?? IMAGE_SIZES[0];
     const style = !editImage && imageMode ? IMAGE_STYLES.find((s) => s.id === imageStyle) : undefined;
     const base = style ? `${userText} — style: ${style.prompt}` : userText;
     let prompt = base;
@@ -936,17 +1021,19 @@ export default function App() {
     const editSource = editImage ? await resizeForEdit(editImage) : '';
     // The image engine lives behind /api/image (Cloudflare Workers AI with an Agnes AI fallback).
     // With a clean base64 image (max 512px side) the server switches to image-to-image editing.
-    const res = await fetch('/api/image', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(editSource ? { prompt, image: editSource } : { prompt }),
-    });
-    const data = (await res.json().catch(() => null)) as { image?: unknown; imageUrl?: unknown; error?: unknown } | null;
-    if (!res.ok) {
+    const payload = editSource
+      ? { prompt, image: editSource, width: size.width, height: size.height }
+      : { prompt, width: size.width, height: size.height };
+    const { ok, status, data } = await postJson<{ image?: unknown; imageUrl?: unknown; error?: unknown }>(
+      '/api/image',
+      payload,
+      { timeoutMs: 45_000, retries: 1 },
+    );
+    if (!ok) {
       const notice =
-        typeof data?.error === 'string' && data.error
+        data && typeof data.error === 'string' && data.error
           ? data.error
-          : 'ميزة توليد الصور قيد التحديث حالياً. ستعود قريباً بمحرك صور جديد.';
+          : friendlyStatusMessage(status);
       return {
         id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         role: 'assistant',
@@ -1084,45 +1171,55 @@ export default function App() {
   };
 
   const handleSend = async () => {
-    if (isLoading || !currentUser) return;
+    if (isLoading || !currentUser || sendLockRef.current) return;
     const trimmed = input.trim();
     if (!trimmed && !attachment) return;
+    sendLockRef.current = true;
     const att = attachment;
     setInput('');
     setAttachment(null);
     setIsLoading(true);
     setStatusText('يفكر...');
-    await sendMessage(trimmed, att);
+    try {
+      await sendMessage(trimmed, att);
+    } finally {
+      sendLockRef.current = false;
+    }
   };
 
   const regenerate = async (assistantId: string) => {
-    if (isLoading || !currentUser) return;
+    if (isLoading || !currentUser || sendLockRef.current) return;
     const list = displayedMessages;
     const idx = list.findIndex((m) => m.id === assistantId);
     if (idx < 1) return;
     const history = list.slice(0, idx);
     if (history.length === 0 || history[history.length - 1].role !== 'user') return;
     const wasImage = Boolean(list[idx].image);
+    sendLockRef.current = true;
 
-    stopTyper(assistantId);
-    setRevealCounts((p) => {
-      const next = { ...p };
-      delete next[assistantId];
-      return next;
-    });
-    if (revealingIdRef.current === assistantId) setRevealing(null);
+    try {
+      stopTyper(assistantId);
+      setRevealCounts((p) => {
+        const next = { ...p };
+        delete next[assistantId];
+        return next;
+      });
+      if (revealingIdRef.current === assistantId) setRevealing(null);
 
-    if (isTempChat) {
-      setTempMessages(history);
-    } else if (activeSessionId) {
-      const sid = activeSessionId;
-      updateCurrentUser((u) => ({
-        ...u,
-        sessions: u.sessions.map((s) => (s.id === sid ? { ...s, messages: history, updatedAt: Date.now() } : s)),
-      }));
+      if (isTempChat) {
+        setTempMessages(history);
+      } else if (activeSessionId) {
+        const sid = activeSessionId;
+        updateCurrentUser((u) => ({
+          ...u,
+          sessions: u.sessions.map((s) => (s.id === sid ? { ...s, messages: history, updatedAt: Date.now() } : s)),
+        }));
+      }
+
+      await runAssistantReply(activeSessionId, history, null, wasImage);
+    } finally {
+      sendLockRef.current = false;
     }
-
-    await runAssistantReply(activeSessionId, history, null, wasImage);
   };
 
   const copyMessage = async (m: Message) => {
@@ -1754,15 +1851,34 @@ export default function App() {
               </div>
             )}
             {imageMode && (
-              <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elev-2)] px-2.5 py-1.5 shadow-lg shadow-black/10">
-                <span className="inline-flex items-center gap-1 px-1 text-[11px] text-[var(--text-muted)]">
-                  <Palette className="h-3 w-3" /> نمط الصورة
+              <div className="mb-2 flex items-center gap-1.5 overflow-x-auto scroll-smooth rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elev-2)] px-2.5 py-1.5 shadow-lg shadow-black/10 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                <span className="inline-flex shrink-0 items-center gap-1 px-1 text-[11px] text-[var(--text-muted)]">
+                  <ImageIcon className="h-3 w-3" /> المقاس
+                </span>
+                {IMAGE_SIZES.map((size) => (
+                  <button
+                    key={size.id}
+                    onClick={() => setImageSize(size.id)}
+                    title={`${size.width} × ${size.height}`}
+                    className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+                      imageSize === size.id
+                        ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-600 dark:text-emerald-300'
+                        : 'border-[var(--border-color)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
+                    }`}
+                  >
+                    {size.label}
+                  </button>
+                ))}
+                <span className="mx-1 h-4 w-px shrink-0 bg-[var(--border-color)]" />
+                <span className="inline-flex shrink-0 items-center gap-1 px-1 text-[11px] text-[var(--text-muted)]">
+                  <Palette className="h-3 w-3" /> النمط
                 </span>
                 {IMAGE_STYLES.map((style) => (
                   <button
                     key={style.id}
                     onClick={() => setImageStyle((cur) => (cur === style.id ? null : style.id))}
-                    className={`rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+                    title={style.prompt}
+                    className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
                       imageStyle === style.id
                         ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-600 dark:text-emerald-300'
                         : 'border-[var(--border-color)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
