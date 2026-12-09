@@ -1554,6 +1554,7 @@ export default function App() {
       image?: unknown;
       imageUrl?: unknown;
       url?: unknown;
+      result?: { image?: unknown };
       data?: { image?: unknown; imageUrl?: unknown };
       error?: unknown;
     }>('/api/image', payload, { timeoutMs: 45_000, retries: 1 });
@@ -1561,7 +1562,7 @@ export default function App() {
       const notice =
         data && typeof data.error === 'string' && data.error
           ? data.error
-          : friendlyStatusMessage(status);
+          : `رد الخادم (HTTP ${status}): ${JSON.stringify(data ?? {}).slice(0, 150)}`;
       return {
         id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         role: 'assistant',
@@ -1574,10 +1575,14 @@ export default function App() {
       pick(data?.imageUrl) ||
       pick(data?.image) ||
       pick(data?.url) ||
+      pick(data?.result?.image) ||
       pick(data?.data?.imageUrl) ||
       pick(data?.data?.image);
     if (!imgSrc) {
-      const notice = typeof data?.error === 'string' && data.error ? data.error : 'لم تصل الصورة من الخادم.';
+      const notice =
+        typeof data?.error === 'string' && data.error
+          ? data.error
+          : `رد الخادم: ${JSON.stringify(data ?? {}).slice(0, 150)}`;
       throw new Error(notice);
     }
 

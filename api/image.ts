@@ -39,6 +39,7 @@ type CloudflareResponse = {
   success?: boolean;
   errors?: CloudflareError[];
   result?: { image?: unknown } | string;
+  image?: unknown;
 };
 
 type CloudflareAccount = { accountId: string; token: string };
@@ -59,6 +60,15 @@ class ImageError extends Error {
     super(message);
     this.name = 'ImageError';
     this.status = status;
+  }
+}
+
+// Cloudflare answered 200 but the payload carried no usable image. Unlike generic upstream
+// failures, this one is surfaced verbatim (JSON snippet included) so the cause is visible.
+class CloudflarePayloadError extends ImageError {
+  constructor(message: string) {
+    super(502, message);
+    this.name = 'CloudflarePayloadError';
   }
 }
 
@@ -84,6 +94,14 @@ function publicImageError(status: number, action: 'edit' | 'generate'): string {
   return action === 'edit'
     ? 'تعذّر تعديل الصورة حالياً. أعد المحاولة بعد لحظات.'
     : 'تعذّر إنشاء الصورة حالياً. أعد المحاولة بعد لحظات.';
+}
+
+// Payload errors keep their exact Cloudflare description; everything else stays behind the
+// generic public message so upstream details never leak.
+function imageFailureBody(failure: ImageError, action: 'edit' | 'generate'): string {
+  if (failure instanceof CloudflarePayloadError) return failure.message;
+  const status = failure.status >= 400 && failure.status <= 599 ? failure.status : 502;
+  return publicImageError(status, action);
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -400,8 +418,9 @@ function cloudflareEndpoint(accountId: string, model: string = CLOUDFLARE_MODEL)
   return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${model}`;
 }
 
-// Cloudflare returns either JSON ({ result: { image } } or a base64 string) or the raw image
-// bytes depending on the model; normalise both to a data URL.
+// flux-1-schnell returns { result: { image: "<base64>" }, success: true }, some models nest
+// differently ({ result: "<base64>" } or { image: "<base64>" }), and others stream raw bytes
+// with an image/* content type; all three are normalised to a data URL here.
 async function cloudflareImageFromResponse(response: Response): Promise<string> {
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
 
@@ -412,10 +431,13 @@ async function cloudflareImageFromResponse(response: Response): Promise<string> 
       console.warn(`[api/image] Cloudflare responded ${response.status}${upstream ? `: ${upstream.slice(0, 160)}` : ''}`);
       throw new ImageError(response.status || 502, upstream || `HTTP ${response.status}`);
     }
-    const image =
-      data && typeof data.result === 'object' && data.result !== null ? data.result.image : data?.result;
+    const result = data?.result;
+    const fromResult = result && typeof result === 'object' ? result.image : result;
+    const image = typeof fromResult === 'string' && fromResult ? fromResult : data?.image;
     if (typeof image !== 'string' || image.length === 0) {
-      throw new ImageError(502, 'لم يُرجع محرك الصور أي بيانات للصورة.');
+      throw new CloudflarePayloadError(
+        `رد غير متوقع من Cloudflare: ${JSON.stringify(data ?? null).slice(0, 200)}`,
+      );
     }
     return /^data:image\//i.test(image) ? image : `data:image/jpeg;base64,${image}`;
   }
@@ -424,8 +446,12 @@ async function cloudflareImageFromResponse(response: Response): Promise<string> 
   if (!response.ok) {
     throw new ImageError(response.status || 502, new TextDecoder().decode(buffer.subarray(0, 400)) || `HTTP ${response.status}`);
   }
-  if (buffer.length === 0) throw new ImageError(502, 'وصلت صورة فارغة من محرك الصور.');
-  const mime = mimeFromContentType(contentType, 'image/png');
+  if (buffer.length === 0) {
+    throw new CloudflarePayloadError(
+      `رد غير متوقع من Cloudflare: استجابة فارغة (content-type: ${contentType || 'غير معروف'})`,
+    );
+  }
+  const mime = contentType.startsWith('image/') ? contentType.split(';')[0].trim() : 'image/png';
   return `data:${mime};base64,${bytesToBase64(buffer)}`;
 }
 
@@ -599,12 +625,12 @@ export default async function handler(request: Request): Promise<Response> {
           console.error('[api/image] Cloudflare edit failed at 512:', fallbackFailure.message);
           const status =
             fallbackFailure.status >= 400 && fallbackFailure.status <= 599 ? fallbackFailure.status : 502;
-          return json({ error: publicImageError(status, 'edit') }, status);
+          return json({ error: imageFailureBody(fallbackFailure, 'edit') }, status);
         }
       }
       console.error('[api/image] Cloudflare edit failed:', failure.message);
       const status = failure.status >= 400 && failure.status <= 599 ? failure.status : 502;
-      return json({ error: publicImageError(status, 'edit') }, status);
+      return json({ error: imageFailureBody(failure, 'edit') }, status);
     }
   }
 
@@ -635,7 +661,7 @@ export default async function handler(request: Request): Promise<Response> {
       const failure = error instanceof ImageError ? error : new ImageError(502, String(error));
       console.error('[api/image] Cloudflare failed:', failure.message);
       const status = failure.status >= 400 && failure.status <= 599 ? failure.status : 502;
-      return json({ error: publicImageError(status, 'generate') }, status);
+      return json({ error: imageFailureBody(failure, 'generate') }, status);
     }
   }
 
