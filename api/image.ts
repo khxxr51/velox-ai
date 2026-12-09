@@ -1,8 +1,8 @@
 // /api/image — Cloudflare Workers AI image generation and editing.
-// Runs on the Node serverless runtime like the rest of the API, so it can use req/res and
-// Buffer, and every code path answers with JSON (never an empty {} body).
-
-import { clientIp, guardClient, guardRateLimit, nodeHeaderGetter } from './_security';
+// Vercel runs this file as native ESM (package.json "type": "module"), so it must not import
+// any local helper: extensionless relative imports crash the function at load with
+// FUNCTION_INVOCATION_FAILED (HTTP 500, empty body). Everything needed lives in this file,
+// every path answers JSON, and the whole handler is wrapped in one try/catch.
 
 const CF_API_BASE = 'https://api.cloudflare.com/client/v4/accounts';
 const GEN_MODEL = '@cf/black-forest-labs/flux-1-schnell';
@@ -27,42 +27,47 @@ const GEMINI_MODEL = 'gemini-2.5-flash-lite';
 const GEMINI_TIMEOUT_MS = 5_000;
 const ARABIC_RANGE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 
-type HandlerRequest = {
-  method?: string;
-  body?: unknown;
-  headers?: Record<string, unknown>;
-  ip?: string;
-  socket?: { remoteAddress?: string };
-};
+// ---------- inline client guard / rate limit (no local imports) ----------
 
-type HandlerResponse = {
-  status: (code: number) => HandlerResponse;
-  json: (body: unknown) => unknown;
-  setHeader?: (name: string, value: string) => unknown;
-};
+type HeaderGetter = (name: string) => string | null;
 
-type CloudflareAccount = { accountId: string; token: string };
+function headerGetter(headers?: Record<string, unknown>): HeaderGetter {
+  return (name) => {
+    const value = headers?.[name.toLowerCase()];
+    if (typeof value === 'string') return value;
+    if (Array.isArray(value) && typeof value[0] === 'string') return value[0];
+    return null;
+  };
+}
 
-// Carries the exact upstream status/message so the rotation loop can decide whether to
-// retry the same account (schema rejection) or move to the next pair.
-class UpstreamError extends Error {
-  status: number;
+function isTrustedRequest(get: HeaderGetter): boolean {
+  if ((get('x-velox-client') || '').trim()) return true;
+  if (/^bearer\s+\S+/i.test((get('authorization') || '').trim())) return true;
+  const surface = `${get('origin') || ''} ${get('referer') || ''}`.toLowerCase();
+  return /velox-ai|localhost|127\.0\.0\.1|capacitor|\.vercel\.app/.test(surface);
+}
 
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = 'UpstreamError';
-    this.status = status;
+const imageHits = new Map<string, number[]>();
+const IMAGE_RATE_MAX = 6;
+const IMAGE_RATE_WINDOW_MS = 60_000;
+
+function imageRateLimited(get: HeaderGetter, fallbackIp: string): boolean {
+  const forwarded = (get('x-forwarded-for') || '').split(',')[0].trim();
+  const ip = forwarded || (get('x-real-ip') || '').trim() || fallbackIp;
+  const now = Date.now();
+  const recent = (imageHits.get(ip) || []).filter((stamp) => now - stamp < IMAGE_RATE_WINDOW_MS);
+  if (recent.length >= IMAGE_RATE_MAX) {
+    imageHits.set(ip, recent);
+    return true;
   }
-}
-
-function sendJson(res: HandlerResponse, status: number, body: unknown): unknown {
-  res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader?.('Cache-Control', 'no-store');
-  return res.status(status).json(body);
-}
-
-function sendImage(res: HandlerResponse, image: string): unknown {
-  return sendJson(res, 200, { success: true, image, imageUrl: image, url: image });
+  recent.push(now);
+  imageHits.set(ip, recent);
+  if (imageHits.size > 5000) {
+    for (const [key, stamps] of imageHits) {
+      if (!stamps.some((stamp) => now - stamp < IMAGE_RATE_WINDOW_MS)) imageHits.delete(key);
+    }
+  }
+  return false;
 }
 
 // ---------- environment ----------
@@ -73,6 +78,8 @@ function readList(primary: string | undefined, secondary: string | undefined): s
     .map((value) => value.trim().replace(/^["']|["']$/g, ''))
     .filter(Boolean);
 }
+
+type CloudflareAccount = { accountId: string; token: string };
 
 function cloudflareAccounts(): CloudflareAccount[] {
   const rawAccounts = readList(process.env.CLOUDFLARE_ACCOUNT_ID, process.env.CF_ACCOUNT_ID);
@@ -88,27 +95,7 @@ function cloudflareAccounts(): CloudflareAccount[] {
   return accounts;
 }
 
-// ---------- request body ----------
-
-function parseBody(raw: unknown): Record<string, unknown> {
-  if (raw && typeof raw === 'object') return raw as Record<string, unknown>;
-  if (typeof raw === 'string' && raw.trim()) {
-    try {
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-    } catch {
-      return {};
-    }
-  }
-  return {};
-}
-
-function firstString(...values: unknown[]): string {
-  for (const value of values) {
-    if (typeof value === 'string' && value.trim()) return value;
-  }
-  return '';
-}
+// ---------- prompt ----------
 
 function cleanPrompt(value: unknown): string {
   if (typeof value !== 'string') return '';
@@ -119,11 +106,8 @@ function cleanPrompt(value: unknown): string {
     .replace(/<[^>]*>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  // Array.from keeps emoji/surrogate pairs intact when cutting the prompt length.
   return Array.from(cleaned).slice(0, MAX_PROMPT_CHARS).join('').trim();
 }
-
-// ---------- Arabic prompt translation ----------
 
 function hasArabic(value: string): boolean {
   return ARABIC_RANGE.test(value);
@@ -180,7 +164,7 @@ async function ensureEnglishPrompt(prompt: string): Promise<string> {
   return stripArabic(prompt) || 'high quality detailed image, 8k resolution, sharp focus';
 }
 
-// ---------- dimensions ----------
+// ---------- dimensions / uploaded image ----------
 
 // Multiples of 64 inside 512..1024, exactly what both Cloudflare models accept.
 function snapDimension(value: unknown, fallback: number): number {
@@ -189,8 +173,6 @@ function snapDimension(value: unknown, fallback: number): number {
   const clamped = Math.min(MAX_SIZE, Math.max(MIN_SIZE, Math.round(requested)));
   return Math.min(MAX_SIZE, Math.max(MIN_SIZE, Math.round(clamped / SIZE_STEP) * SIZE_STEP));
 }
-
-// ---------- uploaded image ----------
 
 function decodeImage(value: string): Buffer | null {
   const payload = (value.includes(',') ? value.slice(value.indexOf(',') + 1) : value).replace(/\s+/g, '');
@@ -204,6 +186,16 @@ function decodeImage(value: string): Buffer | null {
 }
 
 // ---------- Cloudflare ----------
+
+class UpstreamError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'UpstreamError';
+    this.status = status;
+  }
+}
 
 function endpoint(accountId: string, model: string): string {
   return `${CF_API_BASE}/${encodeURIComponent(accountId)}/ai/run/${model}`;
@@ -239,11 +231,11 @@ async function readCloudflareImage(response: Response): Promise<string> {
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
 
   if (contentType.startsWith('image/') || contentType.includes('octet-stream')) {
-    const bytes = Buffer.from(await response.arrayBuffer());
+    const bytes = Buffer.from(await response.arrayBuffer()).toString('base64');
     if (!response.ok) throw new UpstreamError(response.status || 502, `HTTP ${response.status}`);
-    if (bytes.length === 0) throw new UpstreamError(502, 'وصلت صورة فارغة من Cloudflare');
+    if (!bytes) throw new UpstreamError(502, 'وصلت صورة فارغة من Cloudflare');
     const mime = contentType.startsWith('image/') ? contentType.split(';')[0].trim() : 'image/jpeg';
-    return `data:${mime};base64,${bytes.toString('base64')}`;
+    return `data:${mime};base64,${bytes}`;
   }
 
   const text = await response.text();
@@ -291,8 +283,8 @@ function toUpstreamError(error: unknown): UpstreamError {
   return new UpstreamError(502, 'فشل التوليد من Cloudflare');
 }
 
-// Any 400/422 that mentions the size fields means this deployment of flux-1-schnell no
-// longer accepts width/height, so the same account is retried with prompt + steps only.
+// A 400/422 mentioning the size fields means this rollout of flux-1-schnell no longer
+// accepts width/height, so the same account is retried with prompt + steps only.
 function rejectedDimensions(failure: UpstreamError): boolean {
   if (failure.status !== 400 && failure.status !== 413 && failure.status !== 422) return false;
   return /width|height|dimension|size|additional|unexpected|allowed|schema/i.test(failure.message);
@@ -382,89 +374,71 @@ async function rotateAccounts(
 
 // ---------- handler ----------
 
-export default async function handler(req: HandlerRequest, res: HandlerResponse) {
-  const startedAt = Date.now();
-
+export default async function handler(req: any, res: any) {
   try {
-    if (req.method !== 'POST') {
-      res.setHeader?.('Allow', 'POST');
-      return sendJson(res, 405, { error: 'طريقة الطلب غير مدعومة.' });
+    if (req?.method && req.method !== 'POST') {
+      if (typeof res.setHeader === 'function') res.setHeader('Allow', 'POST');
+      return res.status(405).json({ error: 'طريقة الطلب غير مدعومة.' });
     }
 
-    const getHeader = nodeHeaderGetter(req.headers);
-    const blocked = guardClient(getHeader);
-    if (blocked) return sendJson(res, blocked.status, { error: blocked.error });
-
-    const ip = req.ip || req.socket?.remoteAddress || clientIp(getHeader, 'unknown');
-    const limited = guardRateLimit('image', ip);
-    if (limited) return sendJson(res, limited.status, { error: limited.error });
+    const get = headerGetter(req?.headers);
+    if (!isTrustedRequest(get)) {
+      return res.status(403).json({ error: 'هذا المسار مخصص لتطبيق Velox الرسمي فقط.' });
+    }
+    if (imageRateLimited(get, req?.ip || req?.socket?.remoteAddress || 'unknown')) {
+      return res.status(429).json({ error: 'طلبات الصور كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
+    }
 
     const accounts = cloudflareAccounts();
     if (accounts.length === 0) {
-      return sendJson(res, 500, { error: 'مفاتيح Cloudflare غير مقروءة في Vercel' });
+      return res.status(500).json({ error: 'مفاتيح Cloudflare غير مقروءة في Vercel' });
     }
 
-    const body = parseBody(req.body);
+    const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
     if (typeof body.prompt === 'string' && body.prompt.length > MAX_RAW_PROMPT_CHARS) {
-      return sendJson(res, 400, { error: 'وصف الصورة طويل جداً. اختصره ثم أعد المحاولة.' });
+      return res.status(400).json({ error: 'وصف الصورة طويل جداً. اختصره ثم أعد المحاولة.' });
     }
 
     let prompt = cleanPrompt(body.prompt);
-    if (!prompt) return sendJson(res, 400, { error: 'يرجى إرسال وصف الصورة المطلوب.' });
+    if (!prompt) return res.status(400).json({ error: 'يرجى إرسال وصف الصورة المطلوب.' });
     prompt = await ensureEnglishPrompt(prompt);
 
-    const rawImage = firstString(body.image, body.init_image, body.source_image, body.input_image);
+    const rawImage = [body.image, body.init_image, body.source_image, body.input_image].find(
+      (value): value is string => typeof value === 'string' && value.trim().length > 0,
+    ) || '';
     const sourceImage = rawImage ? decodeImage(rawImage) : null;
     if (rawImage && !sourceImage) {
-      return sendJson(res, 400, { error: 'الصورة المرفقة غير صالحة. أعد رفعها بصيغة PNG أو JPEG.' });
+      return res.status(400).json({ error: 'الصورة المرفقة غير صالحة. أعد رفعها بصيغة PNG أو JPEG.' });
     }
     if (sourceImage && sourceImage.length > MAX_IMAGE_BYTES) {
-      return sendJson(res, 413, { error: 'حجم الصورة المرفقة كبير جداً على التعديل. جرّب صورة أصغر.' });
+      return res.status(413).json({ error: 'حجم الصورة المرفقة كبير جداً على التعديل. جرّب صورة أصغر.' });
     }
 
-    const deadline = startedAt + OVERALL_DEADLINE_MS;
+    const deadline = Date.now() + OVERALL_DEADLINE_MS;
 
     if (sourceImage) {
       const width = snapDimension(body.width, EDIT_DEFAULT_SIZE);
       const height = snapDimension(body.height, EDIT_DEFAULT_SIZE);
       const editPrompt = `Keep the face, identity and proportions of the subject in image 0. Apply this edit: ${prompt}`.slice(0, 900);
-      try {
-        const image = await rotateAccounts(
-          accounts,
-          deadline,
-          (account) => editWithAccount(account, editPrompt, sourceImage, width, height, deadline),
-          'edit',
-        );
-        return sendImage(res, image);
-      } catch (error) {
-        const failure = toUpstreamError(error);
-        console.error('[api/image] edit failed:', failure.message);
-        return sendJson(res, 502, { error: failure.message || 'فشل تعديل الصورة من Cloudflare' });
-      }
+      const image = await rotateAccounts(
+        accounts,
+        deadline,
+        (account) => editWithAccount(account, editPrompt, sourceImage, width, height, deadline),
+        'edit',
+      );
+      return res.status(200).json({ success: true, image, imageUrl: image, url: image });
     }
 
     const width = snapDimension(body.width, GEN_DEFAULT_SIZE);
     const height = snapDimension(body.height, GEN_DEFAULT_SIZE);
-    try {
-      const image = await rotateAccounts(
-        accounts,
-        deadline,
-        (account) => generateFromAccount(account, prompt, width, height, deadline),
-        'generate',
-      );
-      return sendImage(res, image);
-    } catch (error) {
-      const failure = toUpstreamError(error);
-      console.error('[api/image] generation failed:', failure.message);
-      return sendJson(res, 502, { error: failure.message || 'فشل التوليد من Cloudflare' });
-    }
-  } catch (error) {
-    console.error('[api/image] unhandled error:', error);
-    // Absolute last resort: still answer with JSON so the client never receives {}.
-    try {
-      return sendJson(res, 500, { error: 'تعذّر إنشاء الصورة حالياً. أعد المحاولة بعد لحظات.' });
-    } catch {
-      return res.status(500).json({ error: 'تعذّر إنشاء الصورة حالياً. أعد المحاولة بعد لحظات.' });
-    }
+    const image = await rotateAccounts(
+      accounts,
+      deadline,
+      (account) => generateFromAccount(account, prompt, width, height, deadline),
+      'generate',
+    );
+    return res.status(200).json({ success: true, image, imageUrl: image, url: image });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || String(err) });
   }
 }
