@@ -1076,7 +1076,8 @@ export default function App() {
     }
   };
 
-  // flux-2-klein-4b requires inputs no larger than 512x512, so shrink edit sources to fit.
+  // flux-2-klein-4b accepts inputs up to 768px; keep the largest side at 768 so face
+  // details survive instead of being blurred by aggressive downscaling.
   const resizeForEdit = async (base64: string): Promise<string> => {
     try {
       const source = base64.startsWith('data:') ? base64 : `data:image/jpeg;base64,${base64}`;
@@ -1086,7 +1087,7 @@ export default function App() {
         el.onerror = () => reject(new Error('تعذّر قراءة الصورة.'));
         el.src = source;
       });
-      const scale = Math.min(1, 512 / Math.max(image.naturalWidth, image.naturalHeight));
+      const scale = Math.min(1, 768 / Math.max(image.naturalWidth, image.naturalHeight));
       const width = Math.max(1, Math.round(image.naturalWidth * scale));
       const height = Math.max(1, Math.round(image.naturalHeight * scale));
       const canvas = document.createElement('canvas');
@@ -1097,7 +1098,7 @@ export default function App() {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, width, height);
       ctx.drawImage(image, 0, 0, width, height);
-      return canvas.toDataURL('image/jpeg', 0.85).split(',')[1] || base64;
+      return canvas.toDataURL('image/jpeg', 0.92).split(',')[1] || base64;
     } catch {
       return base64;
     }
@@ -1113,7 +1114,7 @@ export default function App() {
     setStatusText(editImage ? 'جارٍ تعديل الصورة...' : 'جارٍ توليد الصورة...');
     const editSource = editImage ? await resizeForEdit(editImage) : '';
     // The image engine lives behind /api/image (Cloudflare Workers AI with an Agnes AI fallback).
-    // With a clean base64 image (max 512px side) the server switches to image-to-image editing.
+    // With a clean base64 image (max 768px side) the server switches to image-to-image editing.
     const payload = editSource
       ? { prompt, image: editSource, width: size.width, height: size.height }
       : { prompt, width: size.width, height: size.height };

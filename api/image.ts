@@ -16,7 +16,7 @@ const CLOUDFLARE_STEPS = 4;
 const CLOUDFLARE_TIMEOUT_MS = 6_000;
 
 // Image-to-image editing with the free FLUX.2 [klein] model. It accepts multipart/form-data
-// with the source image capped at 512x512, so the client downsizes before sending.
+// with the source image capped at 768x768, so the client downsizes to that ceiling.
 const CLOUDFLARE_EDIT_MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
 const CLOUDFLARE_EDIT_TIMEOUT_MS = 20_000;
 const MAX_EDIT_IMAGE_BYTES = 2 * 1024 * 1024;
@@ -129,6 +129,11 @@ function cleanPrompt(value: unknown): string {
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isDimensionError(error: ImageError): boolean {
+  if (error.status === 400 || error.status === 413 || error.status === 422) return true;
+  return /dimension|size|resolution|width|height/i.test(error.message);
 }
 
 // flux-1-schnell only accepts multiples of 64 between 256 and 1280; anything invalid falls
@@ -379,8 +384,8 @@ async function generateWithCloudflareEdit(
   prompt: string,
   image: Uint8Array,
   accounts: CloudflareAccount[],
-  width: number,
-  height: number,
+  width = EDIT_MAX_DIMENSION,
+  height = EDIT_MAX_DIMENSION,
 ): Promise<string> {
   let lastError: ImageError | null = null;
   for (const account of accounts) {
@@ -434,13 +439,28 @@ export default async function handler(request: Request): Promise<Response> {
     if (accounts.length === 0) {
       return json({ error: 'تعديل الصور يتطلب مفاتيح Cloudflare في Vercel' }, 500);
     }
+    // Pin the reference face and identity ahead of the user's instruction so flux-2-klein-4b
+    // keeps the uploaded subject recognizable instead of drifting into a new person.
+    const editPrompt = `In image 0, strictly preserve the exact face, facial features, eyes, nose, mouth, identity, and natural proportions of the subject in image 0 without altering their face. Keep high photorealistic 8k quality, sharp focus, and natural lighting. Apply this edit to image 0: ${prompt}`.slice(0, 600);
     try {
-      const editWidth = Math.min(width, EDIT_MAX_DIMENSION);
-      const editHeight = Math.min(height, EDIT_MAX_DIMENSION);
-      const image = await generateWithCloudflareEdit(prompt, sourceImage, accounts, editWidth, editHeight);
+      const image = await generateWithCloudflareEdit(editPrompt, sourceImage, accounts);
       return json({ image }, 200);
     } catch (error) {
       const failure = error instanceof ImageError ? error : new ImageError(502, String(error));
+      // Some flux-2-klein-4b rollouts reject 768x768; retry at 512x512 silently.
+      if (isDimensionError(failure)) {
+        try {
+          const image = await generateWithCloudflareEdit(editPrompt, sourceImage, accounts, 512, 512);
+          return json({ image }, 200);
+        } catch (fallbackError) {
+          const fallbackFailure =
+            fallbackError instanceof ImageError ? fallbackError : new ImageError(502, String(fallbackError));
+          console.error('[api/image] Cloudflare edit failed at 512:', fallbackFailure.message);
+          const status =
+            fallbackFailure.status >= 400 && fallbackFailure.status <= 599 ? fallbackFailure.status : 502;
+          return json({ error: fallbackFailure.message || 'تعذّر تعديل الصورة حالياً.' }, status);
+        }
+      }
       console.error('[api/image] Cloudflare edit failed:', failure.message);
       const status = failure.status >= 400 && failure.status <= 599 ? failure.status : 502;
       return json({ error: failure.message || 'تعذّر تعديل الصورة حالياً.' }, status);
