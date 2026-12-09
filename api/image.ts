@@ -439,6 +439,6 @@ export default async function handler(req: any, res: any) {
     );
     return res.status(200).json({ success: true, image, imageUrl: image, url: image });
   } catch (err: any) {
-    return res.status(500).json({ error: err?.message || String(err) });
+    return res.status(500).json({ error: String(err?.message || err) });
   }
 }
