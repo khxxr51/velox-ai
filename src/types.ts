@@ -23,8 +23,7 @@ export interface UserSettings {
 export interface UserAccount {
   id: string;
   name: string;
-  password: string;
-  createdAt: number;
+  createdAt?: number;
   settings: UserSettings;
   sessions: ChatSession[];
 }

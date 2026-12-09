@@ -47,12 +47,14 @@ import type { LucideIcon } from 'lucide-react';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
 import { LiveVoiceModal } from './LiveVoiceModal';
 import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
+import { isSupabaseConfigured, supabase } from './lib/supabase';
+import type { User as SupabaseUser } from '@supabase/supabase-js';
 
 interface Message { id: string; role: 'user' | 'assistant'; content: string; image?: string; imagePrompt?: string; fileName?: string; docChars?: number; timestamp: number; }
 interface ChatSession { id: string; title: string; messages: Message[]; updatedAt: number; pinned?: boolean; }
 type ThemeMode = 'dark' | 'midnight' | 'light';
 interface UserSettings { customInstructions: string; assistantTone: string; theme: ThemeMode; pinCode: string; }
-interface UserAccount { id: string; name: string; password: string; settings: UserSettings; sessions: ChatSession[]; }
+interface UserAccount { id: string; name: string; settings: UserSettings; sessions: ChatSession[]; }
 interface Attachment {
   dataUrl: string;
   base64: string;
@@ -64,15 +66,26 @@ interface Attachment {
 }
 interface LoginGuardEntry { count: number; lockUntil: number; }
 
-const STORAGE_KEY = 'velox_ai_accounts_v2';
+// Accounts are authenticated by Supabase Auth; localStorage now only caches the offline
+// profile (settings + chats) under a new key, so old credential rows are never reused.
+const STORAGE_KEY = 'velox_ai_profiles_v3';
 const ACTIVE_USER_KEY = 'velox_ai_active_user_v2';
 const LOGIN_GUARD_KEY = 'velox_ai_login_guard_v1';
 const THEME_KEY = 'velox_ai_theme';
 const HASH_PREFIX = 'sha256';
 const PBKDF2_PREFIX = 'pbkdf2-sha512';
 const PBKDF2_ITERATIONS = 100_000;
+const AUTH_EMAIL_DOMAIN = 'veloxai.app';
 const MAX_LOGIN_ATTEMPTS = 5;
-const LOCK_MS = 30_000;
+const LOCK_MS = 60_000;
+const CLOUD_CHAT_ROW_LIMIT = 700_000;
+
+const DEFAULT_SETTINGS: UserSettings = {
+  customInstructions: '',
+  assistantTone: 'متوازن وودود',
+  theme: 'dark',
+  pinCode: '',
+};
 
 const THEMES: Array<{ id: ThemeMode; label: string; hint: string; icon: LucideIcon }> = [
   { id: 'dark', label: 'الوضع الداكن الكلاسيكي', hint: 'ChatGPT Dark', icon: Moon },
@@ -365,6 +378,10 @@ function safeStorageGet(key: string): string | null {
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
 const DEFAULT_REQUEST_TIMEOUT_MS = 45_000;
 
+// Kept in sync by the auth listeners below so every /api call can attach the live
+// Supabase access token without threading the session through every component.
+let supabaseAccessToken: string | null = null;
+
 function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -400,6 +417,7 @@ async function postJson<T>(
         headers: {
           'Content-Type': 'application/json',
           'X-Velox-Client': 'velox-official-app-2026',
+          ...(supabaseAccessToken ? { Authorization: `Bearer ${supabaseAccessToken}` } : {}),
           ...(import.meta.env.VITE_VELOX_APP_SECRET
             ? { 'X-Velox-Secret': String(import.meta.env.VITE_VELOX_APP_SECRET) }
             : {}),
@@ -553,6 +571,64 @@ function sanitizeText(value: string): string {
     .replace(/javascript:/gi, '');
 }
 
+// "khaled" becomes "khaled@veloxai.app"; real addresses pass through untouched.
+function normalizeAuthEmail(raw: string): string {
+  const value = sanitizeText(raw).trim().toLowerCase();
+  if (!value) return '';
+  return value.includes('@') ? value : `${value}@${AUTH_EMAIL_DOMAIN}`;
+}
+
+function displayNameFromInput(raw: string): string {
+  const value = sanitizeText(raw).trim();
+  if (!value) return '';
+  return (value.includes('@') ? value.split('@')[0] : value).slice(0, 64) || 'مستخدم';
+}
+
+// Supabase messages never reach the UI verbatim: they may contain upstream internals.
+function mapAuthError(message?: string): string {
+  const raw = (message || '').toLowerCase();
+  if (raw.includes('invalid login credentials')) return 'بيانات الدخول غير صحيحة. تحقق من الاسم وكلمة المرور.';
+  if (raw.includes('already registered') || raw.includes('already been registered')) return 'هذا الاسم مستخدم مسبقاً. سجّل الدخول أو اختر اسماً آخر.';
+  if (raw.includes('email not confirmed')) return 'الحساب يحتاج تأكيد البريد. عطّل «Confirm email» في إعدادات Supabase Auth أو استخدم بريداً حقيقياً.';
+  if (raw.includes('password should be at least')) return 'كلمة المرور قصيرة جداً. استخدم 6 أحرف على الأقل.';
+  if (raw.includes('rate limit') || raw.includes('too many requests') || raw.includes('over_request_rate_limit')) return 'محاولات كثيرة جداً على الخادم. انتظر دقيقة ثم أعد المحاولة.';
+  if (raw.includes('signups not allowed') || raw.includes('signup is disabled')) return 'إنشاء الحسابات معطّل حالياً على الخادم.';
+  if (raw.includes('failed to fetch') || raw.includes('networkerror')) return 'تعذّر الاتصال بخادم الحسابات. تحقق من الإنترنت ثم أعد المحاولة.';
+  return 'تعذّر إكمال عملية الحساب الآن. أعد المحاولة بعد لحظات.';
+}
+
+function normalizeCloudSessions(raw: unknown): ChatSession[] | null {
+  const candidate = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { sessions?: unknown }).sessions)
+      ? (raw as { sessions: unknown[] }).sessions
+      : null;
+  if (!candidate) return null;
+  const sessions = candidate.filter((item): item is ChatSession => {
+    if (!item || typeof item !== 'object') return false;
+    const session = item as Partial<ChatSession>;
+    return typeof session.id === 'string' && Array.isArray(session.messages);
+  });
+  return sessions.map((session) => ({
+    ...session,
+    title: typeof session.title === 'string' ? session.title : 'محادثة',
+    updatedAt: typeof session.updatedAt === 'number' ? session.updatedAt : Date.now(),
+    messages: session.messages.filter((message) => Boolean(message) && typeof (message as Message).content === 'string'),
+  }));
+}
+
+// Merges offline changes with the cloud copy by session id, keeping the newest edit,
+// so logging in on another device never silently drops local messages.
+function mergeSessions(local: ChatSession[], cloud: ChatSession[]): ChatSession[] {
+  const merged = new Map<string, ChatSession>();
+  for (const session of cloud) merged.set(session.id, session);
+  for (const session of local) {
+    const existing = merged.get(session.id);
+    if (!existing || (session.updatedAt || 0) >= (existing.updatedAt || 0)) merged.set(session.id, session);
+  }
+  return [...merged.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -695,6 +771,9 @@ export default function App() {
   const [nameInput, setNameInput] = useState('');
   const [passInput, setPassInput] = useState('');
   const [authError, setAuthError] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authReady, setAuthReady] = useState(!isSupabaseConfigured);
+  const [cloudEpoch, setCloudEpoch] = useState(0);
   const [tick, setTick] = useState(Date.now());
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -735,6 +814,9 @@ export default function App() {
   const lastScrollRef = useRef(0);
   const sendLockRef = useRef(false);
   const enhanceLockRef = useRef(false);
+  const cloudLoadedRef = useRef<Set<string>>(new Set());
+  const cloudReadyRef = useRef<Set<string>>(new Set());
+  const syncTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const persisted = persistAccounts(accounts);
@@ -829,12 +911,180 @@ export default function App() {
     setAccounts((prev) => prev.map((acc) => (acc.id === currentUser.id ? updater(acc) : acc)));
   };
 
+  // ---------- Supabase Auth + cloud chat sync ----------
+
+  const loadCloudChats = async (userId: string) => {
+    if (!supabase || cloudLoadedRef.current.has(userId)) return;
+    cloudLoadedRef.current.add(userId);
+    try {
+      const { data, error } = await supabase
+        .from('user_chats')
+        .select('chats_data')
+        .eq('user_id', userId)
+        .single();
+      // PGRST116 means "no row yet" for a brand-new account, which is not an error here.
+      if (error && error.code !== 'PGRST116') {
+        console.warn('[supabase] chats fetch failed:', error.message);
+      } else if (!error) {
+        const cloudSessions = normalizeCloudSessions((data as { chats_data?: unknown } | null)?.chats_data);
+        if (cloudSessions && cloudSessions.length > 0) {
+          setAccounts((prev) =>
+            prev.map((account) =>
+              account.id === userId
+                ? { ...account, sessions: mergeSessions(account.sessions, cloudSessions) }
+                : account,
+            ),
+          );
+        }
+      }
+    } catch (error) {
+      console.warn('[supabase] chats fetch failed', error);
+    } finally {
+      cloudReadyRef.current.add(userId);
+      setCloudEpoch((n) => n + 1);
+    }
+  };
+
+  const pushChatsToCloud = async (user: UserAccount) => {
+    if (!supabase || !supabaseAccessToken) return;
+    let sessions = user.sessions;
+    let payload = JSON.stringify(sessions);
+    if (payload.length > CLOUD_CHAT_ROW_LIMIT) {
+      // Big base64 galleries stay in the local cache; the text history still syncs everywhere.
+      sessions = sessions.map((session) => ({
+        ...session,
+        messages: session.messages.map((message) => (message.image ? { ...message, image: undefined } : message)),
+      }));
+      payload = JSON.stringify(sessions);
+    }
+    if (payload.length > CLOUD_CHAT_ROW_LIMIT * 4) {
+      console.warn('[supabase] chats payload too large to sync');
+      return;
+    }
+    const { error } = await supabase.from('user_chats').upsert(
+      { user_id: user.id, chats_data: sessions, updated_at: new Date().toISOString() },
+      { onConflict: 'user_id' },
+    );
+    if (error) console.warn('[supabase] chats save failed:', error.message);
+  };
+
+  const adoptCloudUser = (user: SupabaseUser, unlock: boolean) => {
+    const metaName = typeof user.user_metadata?.username === 'string' ? user.user_metadata.username : '';
+    const displayName =
+      sanitizeText(metaName || (user.email || '').split('@')[0] || 'مستخدم').trim().slice(0, 64) || 'مستخدم';
+    setAccounts((prev) =>
+      prev.some((account) => account.id === user.id)
+        ? prev
+        : [...prev, { id: user.id, name: displayName, settings: { ...DEFAULT_SETTINGS }, sessions: [] }],
+    );
+    setActiveUserId(user.id);
+    if (unlock) setIsUnlocked(true);
+    void loadCloudChats(user.id);
+  };
+
+  const handleSignOut = () => {
+    supabaseAccessToken = null;
+    if (supabase) void supabase.auth.signOut().catch(() => {});
+    cloudLoadedRef.current.clear();
+    cloudReadyRef.current.clear();
+    setActiveUserId(null);
+    setIsUnlocked(false);
+    setActiveSessionId(null);
+    setIsTempChat(false);
+    stopSpeaking();
+    setSpeakingId(null);
+  };
+
+  useEffect(() => {
+    if (!supabase) {
+      setAuthReady(true);
+      return;
+    }
+    let cancelled = false;
+    const readyTimer = window.setTimeout(() => { if (!cancelled) setAuthReady(true); }, 3000);
+    void (async () => {
+      try {
+        const { data } = await supabase.auth.getSession();
+        if (cancelled) return;
+        supabaseAccessToken = data.session?.access_token ?? null;
+        if (data.session?.user) adoptCloudUser(data.session.user, false);
+      } catch (error) {
+        console.warn('[supabase] session restore failed', error);
+      } finally {
+        if (!cancelled) setAuthReady(true);
+        window.clearTimeout(readyTimer);
+      }
+    })();
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
+      supabaseAccessToken = session?.access_token ?? null;
+      if (session?.user) {
+        adoptCloudUser(session.user, false);
+      } else if (event === 'SIGNED_OUT') {
+        cloudLoadedRef.current.clear();
+        cloudReadyRef.current.clear();
+        setActiveUserId(null);
+        setIsUnlocked(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+      window.clearTimeout(readyTimer);
+      listener.subscription.unsubscribe();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Debounced upsert on every add/edit. It waits for the initial fetch so a fresh device
+  // can never overwrite the server row with an empty session list.
+  useEffect(() => {
+    if (!supabase || !currentUser) return;
+    if (!cloudReadyRef.current.has(currentUser.id)) return;
+    if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    const snapshot = currentUser;
+    syncTimerRef.current = window.setTimeout(() => {
+      void pushChatsToCloud(snapshot);
+    }, 1200);
+    return () => {
+      if (syncTimerRef.current) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accounts, activeUserId, cloudEpoch]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      if (!supabase) return;
+      void supabase.auth
+        .getSession()
+        .then(({ data }) => {
+          supabaseAccessToken = data.session?.access_token ?? null;
+          setCloudEpoch((n) => n + 1);
+        })
+        .catch(() => {});
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, []);
+
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
+    if (!supabase) {
+      setAuthError('الخدمة السحابية غير مهيأة على هذا النشر. أضف VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY.');
+      return;
+    }
+    if (authBusy) return;
     const cleanName = sanitizeText(nameInput).trim();
-    if (!cleanName || !passInput.trim()) return setAuthError('يرجى إدخال الاسم وكلمة المرور');
-    const key = cleanName.toLowerCase();
+    const password = passInput;
+    if (!cleanName || !password) return setAuthError('يرجى إدخال الاسم وكلمة المرور');
+    if (password.length < 6) return setAuthError('كلمة المرور يجب أن تكون 6 أحرف على الأقل.');
+
+    // usernames without "@" are mapped to the internal domain so Supabase sees a real email.
+    const email = normalizeAuthEmail(cleanName);
+    const displayName = displayNameFromInput(cleanName);
+    const key = email;
 
     const currentGuard = readLoginGuard();
     const entry = currentGuard[key];
@@ -843,47 +1093,55 @@ export default function App() {
       return setAuthError(`تم قفل الدخول مؤقتاً. أعد المحاولة بعد ${Math.ceil((entry.lockUntil - now) / 1000)} ثانية.`);
     }
 
-    if (authMode === 'register') {
-      if (accounts.some((a) => a.name.toLowerCase() === key)) return setAuthError('الاسم مستخدم مسبقاً');
-      const newUser: UserAccount = {
-        id: Date.now().toString(), name: cleanName,
-        password: await hashSecret(passInput),
-        settings: { customInstructions: '', assistantTone: 'متوازن وودود', theme: 'dark', pinCode: '' },
-        sessions: [],
-      };
-      delete currentGuard[key];
-      writeLoginGuard(currentGuard);
-      setAccounts((prev) => [...prev, newUser]);
-      setActiveUserId(newUser.id);
-      setIsUnlocked(true);
-    } else {
-      const found = accounts.find((a) => a.name.toLowerCase() === key);
-      const ok = found ? await verifySecret(passInput, found.password) : false;
-      if (!found || !ok) {
-        const count = entry && entry.lockUntil && entry.lockUntil <= now ? 0 : entry?.count || 0;
-        const next = count + 1;
-        if (next >= MAX_LOGIN_ATTEMPTS) {
-          currentGuard[key] = { count: 0, lockUntil: now + LOCK_MS };
-          setAuthError('تم قفل الدخول لمدة 30 ثانية بعد 5 محاولات خاطئة.');
-        } else {
-          currentGuard[key] = { count: next, lockUntil: 0 };
-          setAuthError(`بيانات الدخول غير صحيحة. المحاولات المتبقية: ${MAX_LOGIN_ATTEMPTS - next}`);
+    setAuthBusy(true);
+    try {
+      if (authMode === 'register') {
+        const { data, error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: { data: { username: displayName } },
+        });
+        if (error) {
+          setAuthError(mapAuthError(error.message));
+          return;
         }
+        if (!data.session || !data.user) {
+          setAuthError('تم إنشاء الحساب لكن يلزم تأكيد البريد. عطّل «Confirm email» في إعدادات Supabase Auth ليعمل الدخول الفوري.');
+          setAuthMode('login');
+          return;
+        }
+        delete currentGuard[key];
         writeLoginGuard(currentGuard);
-        setTick(now);
-        return;
+        supabaseAccessToken = data.session.access_token;
+        adoptCloudUser(data.user, true);
+      } else {
+        const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error || !data.session || !data.user) {
+          const count = entry && entry.lockUntil && entry.lockUntil <= now ? 0 : entry?.count || 0;
+          const next = count + 1;
+          if (next >= MAX_LOGIN_ATTEMPTS) {
+            currentGuard[key] = { count: 0, lockUntil: now + LOCK_MS };
+            setAuthError('تم قفل الدخول لمدة 60 ثانية بعد 5 محاولات خاطئة.');
+          } else {
+            currentGuard[key] = { count: next, lockUntil: 0 };
+            setAuthError(`${mapAuthError(error?.message)} المحاولات المتبقية: ${MAX_LOGIN_ATTEMPTS - next}`);
+          }
+          writeLoginGuard(currentGuard);
+          setTick(now);
+          return;
+        }
+        delete currentGuard[key];
+        writeLoginGuard(currentGuard);
+        supabaseAccessToken = data.session.access_token;
+        adoptCloudUser(data.user, true);
       }
-      delete currentGuard[key];
-      writeLoginGuard(currentGuard);
-      let updatedPassword = found.password;
-      if (!isModernHash(updatedPassword)) updatedPassword = await hashSecret(passInput);
-      let updatedPin = found.settings.pinCode;
-      if (updatedPin && !isModernHash(updatedPin)) updatedPin = await hashSecret(updatedPin);
-      setAccounts((prev) => prev.map((a) => (a.id === found.id ? { ...a, password: updatedPassword, settings: { ...a.settings, pinCode: updatedPin } } : a)));
-      setActiveUserId(found.id);
-      setIsUnlocked(true);
+      setNameInput('');
+      setPassInput('');
+    } catch (error) {
+      setAuthError(mapAuthError(error instanceof Error ? error.message : ''));
+    } finally {
+      setAuthBusy(false);
     }
-    setNameInput(''); setPassInput('');
   };
 
   const handlePinSubmit = async () => {
@@ -1574,6 +1832,14 @@ export default function App() {
   };
 
   if (!currentUser) {
+    if (isSupabaseConfigured && !authReady) {
+      return (
+        <div dir="rtl" className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[var(--bg-main)] p-4 text-[var(--text-main)]">
+          <VeloxLogo size={48} />
+          <p className="text-xs text-[var(--text-muted)]">جارٍ استعادة الجلسة الآمنة...</p>
+        </div>
+      );
+    }
     return (
       <div dir="rtl" className="flex min-h-screen items-center justify-center bg-[var(--bg-main)] p-4 text-[var(--text-main)]">
         <div className="w-full max-w-sm space-y-5">
@@ -1598,6 +1864,11 @@ export default function App() {
               className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-4 py-2.5 text-sm text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
             />
             {authError && <p className="text-xs text-red-500 dark:text-red-400">{authError}</p>}
+            {!isSupabaseConfigured && (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                الخدمة السحابية غير مهيأة — أضف VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY في متغيرات البيئة.
+              </p>
+            )}
             {loginLockRemaining > 0 && (
               <p className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
                 <Lock className="h-3.5 w-3.5" /> الدخول مقفل — انتظر {loginLockRemaining} ثانية.
@@ -1605,10 +1876,10 @@ export default function App() {
             )}
             <button
               type="submit"
-              disabled={loginLockRemaining > 0}
+              disabled={loginLockRemaining > 0 || authBusy || !isSupabaseConfigured}
               className="w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {authMode === 'login' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}
+              {authBusy ? 'جارٍ التحقق...' : authMode === 'login' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}
             </button>
           </form>
           {accounts.length > 0 && authMode === 'login' && (
@@ -1621,7 +1892,7 @@ export default function App() {
           <button onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }} className="w-full text-center text-xs text-emerald-600 hover:text-emerald-500 dark:text-emerald-400 dark:hover:text-emerald-300">
             {authMode === 'login' ? 'إنشاء حساب جديد' : 'العودة لتسجيل الدخول'}
           </button>
-          <p className="text-center text-[10px] text-[var(--text-dim)]">كلمات المرور ورموز PIN محفوظة بصيغة PBKDF2-SHA-512 مشفّرة.</p>
+          <p className="text-center text-[10px] text-[var(--text-dim)]">تتم المصادقة عبر Supabase Auth الآمن، والمحادثات متزامنة سحابياً. رمز PIN المحلي مشفّر بـ PBKDF2-SHA-512.</p>
         </div>
       </div>
     );
@@ -1649,7 +1920,7 @@ export default function App() {
           )}
           <div className="flex gap-2">
             <button onClick={handlePinSubmit} disabled={pinLockRemaining > 0} className="flex-1 rounded-xl bg-emerald-600 py-2 text-sm text-white hover:bg-emerald-500 disabled:opacity-50">فتح</button>
-            <button onClick={() => setActiveUserId(null)} className="rounded-xl bg-[var(--bg-elev)] px-4 py-2 text-xs text-[var(--text-soft)] hover:bg-[var(--bg-hover)]">خروج</button>
+            <button onClick={handleSignOut} className="rounded-xl bg-[var(--bg-elev)] px-4 py-2 text-xs text-[var(--text-soft)] hover:bg-[var(--bg-hover)]">خروج</button>
           </div>
         </div>
       </div>
@@ -1805,7 +2076,7 @@ export default function App() {
             </button>
           </div>
           <button
-            onClick={() => { setActiveUserId(null); setIsUnlocked(false); stopSpeaking(); setSpeakingId(null); setIsTempChat(false); }}
+            onClick={handleSignOut}
             className="inline-flex w-full items-center gap-1.5 rounded-lg px-3 py-1.5 text-left text-xs text-red-500 dark:text-red-400 transition-colors hover:bg-red-500/10"
           >
             <LogOut className="h-3.5 w-3.5" /> تسجيل الخروج

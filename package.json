@@ -15,6 +15,7 @@
     "@capacitor/android": "^9.1.1",
     "@capacitor/core": "^9.1.1",
     "@google/genai": "^2.4.0",
+    "@supabase/supabase-js": "^2.120.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
     "dotenv": "^17.2.3",

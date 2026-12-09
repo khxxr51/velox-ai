@@ -69,6 +69,17 @@ function json(body: unknown, status: number): Response {
   });
 }
 
+// Upstream provider text (quota ids, URLs, model names) is logged server-side only; clients
+// always receive a generic, safe Arabic message.
+function publicImageError(status: number, action: 'edit' | 'generate'): string {
+  if (status === 429) return 'طلبات الصور كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.';
+  if (status === 401 || status === 403) return 'تعذّر التحقق من محرك الصور حالياً. أعد المحاولة بعد لحظات.';
+  if (status === 413) return 'الصورة أو الوصف أكبر من الحد المسموح. جرّب حجماً أصغر.';
+  return action === 'edit'
+    ? 'تعذّر تعديل الصورة حالياً. أعد المحاولة بعد لحظات.'
+    : 'تعذّر إنشاء الصورة حالياً. أعد المحاولة بعد لحظات.';
+}
+
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   const chunkSize = 0x8000;
@@ -458,7 +469,7 @@ export default async function handler(request: Request): Promise<Response> {
   // (Agnes only supports text-to-image). Without one, keep the usual text-to-image pipeline.
   if (sourceImage) {
     if (accounts.length === 0) {
-      return json({ error: 'تعديل الصور يتطلب مفاتيح Cloudflare في Vercel' }, 500);
+      return json({ error: 'خدمة تعديل الصور غير مهيأة على الخادم حالياً.' }, 500);
     }
     // Pin the reference face and identity ahead of the user's instruction so flux-2-klein-4b
     // keeps the uploaded subject recognizable instead of drifting into a new person.
@@ -479,18 +490,18 @@ export default async function handler(request: Request): Promise<Response> {
           console.error('[api/image] Cloudflare edit failed at 512:', fallbackFailure.message);
           const status =
             fallbackFailure.status >= 400 && fallbackFailure.status <= 599 ? fallbackFailure.status : 502;
-          return json({ error: fallbackFailure.message || 'تعذّر تعديل الصورة حالياً.' }, status);
+          return json({ error: publicImageError(status, 'edit') }, status);
         }
       }
       console.error('[api/image] Cloudflare edit failed:', failure.message);
       const status = failure.status >= 400 && failure.status <= 599 ? failure.status : 502;
-      return json({ error: failure.message || 'تعذّر تعديل الصورة حالياً.' }, status);
+      return json({ error: publicImageError(status, 'edit') }, status);
     }
   }
 
   const keys = agnesKeys();
   if (keys.length === 0 && accounts.length === 0) {
-    return json({ error: 'مفاتيح Agnes و Cloudflare غير مضافة في Vercel' }, 500);
+    return json({ error: 'خدمة توليد الصور غير مهيأة على الخادم حالياً.' }, 500);
   }
 
   let agnesError: ImageError | null = null;
@@ -513,10 +524,10 @@ export default async function handler(request: Request): Promise<Response> {
       const failure = error instanceof ImageError ? error : new ImageError(502, String(error));
       console.error('[api/image] Cloudflare failed:', failure.message);
       const status = failure.status >= 400 && failure.status <= 599 ? failure.status : 502;
-      return json({ error: failure.message || 'تعذّر الاتصال بمحرك الصور.' }, status);
+      return json({ error: publicImageError(status, 'generate') }, status);
     }
   }
 
   const status = agnesError && agnesError.status >= 400 && agnesError.status <= 599 ? agnesError.status : 502;
-  return json({ error: agnesError?.message || 'تعذّر الاتصال بمحرك الصور.' }, status);
+  return json({ error: publicImageError(status, 'generate') }, status);
 }

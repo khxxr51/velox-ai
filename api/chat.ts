@@ -877,7 +877,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     }
     const translateKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
     if (!translateKey) {
-      return res.status(500).json({ error: 'مفتاح Gemini API غير مهيأ على الخادم.' });
+      return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
     try {
       const ai = new GoogleGenAI({ apiKey: translateKey });
@@ -912,7 +912,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     }
     const enhanceKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
     if (!enhanceKey) {
-      return res.status(500).json({ error: 'مفتاح Gemini API غير مهيأ على الخادم.' });
+      return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
     try {
       const ai = new GoogleGenAI({ apiKey: enhanceKey });
@@ -950,7 +950,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     }
     const intentKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
     if (!intentKey) {
-      return res.status(500).json({ error: 'مفتاح Gemini API غير مهيأ على الخادم.' });
+      return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
     try {
       const ai = new GoogleGenAI({ apiKey: intentKey });
@@ -989,7 +989,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
 
   const apiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
   if (!apiKey) {
-    return res.status(500).json({ error: 'مفتاح Gemini API غير مهيأ على الخادم.' });
+    return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
   }
 
   const ai = new GoogleGenAI({ apiKey });
