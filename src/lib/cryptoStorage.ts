@@ -1,15 +1,18 @@
 // Encrypted local storage for Velox AI.
 //
-// Everything sensitive that reaches localStorage (Supabase session tokens and the cached
-// conversation history) is sealed with AES-GCM 256-bit. The key is derived with
-// PBKDF2-SHA512 (100,000 iterations) from a random per-device secret — generated once,
-// stored under its own localStorage key and never compiled into the bundle — combined with
-// the user's PIN when one is configured. A per-session random salt is stored in the envelope
-// so a later session can re-derive the exact same key. A fresh random IV is generated for
-// every encryption.
+// On Android everything sensitive that reaches localStorage (Supabase session tokens and the
+// cached conversation history) is sealed by VeloxKeystorePlugin: an AES-256-GCM key generated
+// inside AndroidKeyStore that never crosses the bridge. On the web the same payloads are sealed
+// with Web Crypto instead, using a key derived with PBKDF2-SHA512 (100,000 iterations) from a
+// random per-device secret — generated once, stored under its own localStorage key and never
+// compiled into the bundle — combined with the user's PIN when one is configured.
 //
-// Payloads sealed by older builds from the static app fingerprint are still readable through
-// a legacy-only derivation; new writes always use the random device secret.
+// Payloads sealed by older builds (static fingerprint derivation) remain readable through a
+// legacy-only derivation; new writes always use the device secret. Old envelopes are migrated
+// to the native keystore only after decrypt → re-encrypt → decrypt verification, keeping a
+// backup copy of the original envelope forever.
+
+import { Capacitor, registerPlugin } from '@capacitor/core';
 
 const DEVICE_SECRET_KEY = 'velox-vault-device-secret-v1';
 const DEVICE_SECRET_BYTES = 32;
@@ -18,11 +21,13 @@ const KDF_CONTEXT = 'velox-ai::local-vault::v2';
 // Legacy derivation input. Read-only: it must never be used to seal new payloads.
 const LEGACY_FINGERPRINT = 'velox-ai::local-vault::v1';
 const ENVELOPE_TAG = 'velox-aes-gcm-v1';
+const KEYSTORE_TAG = 'velox-keystore-v1';
 const ENVELOPE_VERSION = 1;
 const PBKDF2_ITERATIONS = 100_000;
 const SALT_BYTES = 16;
 const IV_BYTES = 12;
 const KEY_BITS = 256;
+const BACKUP_PREFIX = 'velox-vault-pre-keystore-backup:';
 
 export interface CipherEnvelope {
   tag: typeof ENVELOPE_TAG;
@@ -33,6 +38,61 @@ export interface CipherEnvelope {
   salt: string;
   iv: string;
   data: string;
+}
+
+export interface KeystoreEnvelope {
+  tag: typeof KEYSTORE_TAG;
+  v: number;
+  alg: 'AES-GCM';
+  key: 'AndroidKeyStore';
+  data: string;
+}
+
+interface VeloxKeystorePlugin {
+  encrypt(options: { plaintext: string }): Promise<{ ciphertext?: string }>;
+  decrypt(options: { ciphertext: string }): Promise<{ plaintext?: string }>;
+}
+
+// Native engine contracts. `engine` parameters exist so hosts and tests can inject a cipher
+// without a real AndroidKeyStore; production callers never pass one.
+export interface KeystoreEngine {
+  encrypt(plaintext: string): Promise<string>;
+  decrypt(ciphertext: string): Promise<string>;
+}
+
+const nativePlugin = registerPlugin<VeloxKeystorePlugin>('VeloxKeystore');
+
+const nativeEngine: KeystoreEngine = {
+  async encrypt(plaintext) {
+    const result = await nativePlugin.encrypt({ plaintext });
+    if (!result || typeof result.ciphertext !== 'string' || !result.ciphertext) {
+      throw new Error('VeloxKeystore.encrypt returned no ciphertext');
+    }
+    return result.ciphertext;
+  },
+  async decrypt(ciphertext) {
+    const result = await nativePlugin.decrypt({ ciphertext });
+    if (!result || typeof result.plaintext !== 'string') {
+      throw new Error('VeloxKeystore.decrypt returned no plaintext');
+    }
+    return result.plaintext;
+  },
+};
+
+export function nativeKeystoreAvailable(): boolean {
+  try {
+    return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+  } catch {
+    return false;
+  }
+}
+
+export interface MigrationResult {
+  migrated: boolean;
+  reason: string;
+  envelope: string | null;
+  backup: string | null;
+  backupKey?: string;
 }
 
 const keyCache = new Map<string, Promise<CryptoKey>>();
@@ -155,11 +215,42 @@ function parseEnvelope(raw: string | null | undefined): CipherEnvelope | null {
   return null;
 }
 
-export function isEncrypted(raw: string | null | undefined): boolean {
-  return parseEnvelope(raw) !== null;
+function parseKeystoreEnvelope(raw: string | null | undefined): KeystoreEnvelope | null {
+  if (!raw || !raw.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<KeystoreEnvelope>;
+    if (
+      parsed &&
+      parsed.tag === KEYSTORE_TAG &&
+      parsed.v === ENVELOPE_VERSION &&
+      parsed.alg === 'AES-GCM' &&
+      parsed.key === 'AndroidKeyStore' &&
+      typeof parsed.data === 'string' &&
+      parsed.data.length > 0
+    ) {
+      return parsed as KeystoreEnvelope;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
-export async function encryptText(plain: string, pin = ''): Promise<string> {
+export function isEncrypted(raw: string | null | undefined): boolean {
+  return parseEnvelope(raw) !== null || parseKeystoreEnvelope(raw) !== null;
+}
+
+async function encryptWith(engine: KeystoreEngine | null, plain: string, pin: string): Promise<string> {
+  if (engine) {
+    const envelope: KeystoreEnvelope = {
+      tag: KEYSTORE_TAG,
+      v: ENVELOPE_VERSION,
+      alg: 'AES-GCM',
+      key: 'AndroidKeyStore',
+      data: await engine.encrypt(plain),
+    };
+    return JSON.stringify(envelope);
+  }
   const salt = encryptionSalt(pin);
   const key = await vaultKey(pin, salt);
   const iv = randomBytes(IV_BYTES);
@@ -177,10 +268,23 @@ export async function encryptText(plain: string, pin = ''): Promise<string> {
   return JSON.stringify(envelope);
 }
 
+export async function encryptText(plain: string, pin = ''): Promise<string> {
+  return encryptWith(nativeKeystoreAvailable() ? nativeEngine : null, plain, pin);
+}
+
 // A wrong PIN or a different device secret makes AES-GCM authentication fail, so null is
 // returned. Only a payload that cannot be opened by the current key falls back to the
-// legacy derivation, which keeps pre-upgrade data accessible without weakening new writes.
-export async function decryptText(raw: string, pin = ''): Promise<string | null> {
+// legacy derivation. Keystore envelopes require the native engine.
+async function decryptWith(engine: KeystoreEngine | null, raw: string, pin: string): Promise<string | null> {
+  const keystoreEnvelope = parseKeystoreEnvelope(raw);
+  if (keystoreEnvelope) {
+    if (!engine) return null;
+    try {
+      return await engine.decrypt(keystoreEnvelope.data);
+    } catch {
+      return null;
+    }
+  }
   const envelope = parseEnvelope(raw);
   if (!envelope) return raw;
   const salt = base64ToBytes(envelope.salt);
@@ -198,6 +302,10 @@ export async function decryptText(raw: string, pin = ''): Promise<string | null>
   return null;
 }
 
+export async function decryptText(raw: string, pin = ''): Promise<string | null> {
+  return decryptWith(nativeKeystoreAvailable() ? nativeEngine : null, raw, pin);
+}
+
 export async function encryptJson(value: unknown, pin = ''): Promise<string> {
   return encryptText(JSON.stringify(value), pin);
 }
@@ -210,4 +318,101 @@ export async function decryptJson<T>(raw: string, pin = ''): Promise<T | null> {
   } catch {
     return null;
   }
+}
+
+async function migrateWith(
+  engine: KeystoreEngine,
+  raw: string,
+  pin: string,
+): Promise<{ envelope: string; plaintext: string } | null> {
+  const plaintext = await decryptWith(null, raw, pin);
+  if (plaintext === null) return null;
+  const sealed = await engine.encrypt(plaintext);
+  if ((await engine.decrypt(sealed)) !== plaintext) return null;
+  const envelope: KeystoreEnvelope = {
+    tag: KEYSTORE_TAG,
+    v: ENVELOPE_VERSION,
+    alg: 'AES-GCM',
+    key: 'AndroidKeyStore',
+    data: sealed,
+  };
+  return { envelope: JSON.stringify(envelope), plaintext };
+}
+
+const skip = (reason: string, raw: string | null): MigrationResult => ({
+  migrated: false,
+  reason,
+  envelope: raw,
+  backup: null,
+});
+
+// Re-seals one envelope with the native keystore and verifies the round-trip against the
+// exact original plaintext before reporting success. The original envelope is returned as
+// `backup`; nothing is deleted here.
+export async function migrateEnvelopeToKeystore(
+  raw: string | null | undefined,
+  pin = '',
+  engine?: KeystoreEngine,
+): Promise<MigrationResult> {
+  if (!raw) return skip('empty', null);
+  const handle = engine ?? (nativeKeystoreAvailable() ? nativeEngine : null);
+  if (!handle) return skip('native-unavailable', raw);
+  if (parseKeystoreEnvelope(raw)) return skip('already-native', raw);
+  if (!parseEnvelope(raw)) return skip('not-encrypted', raw);
+  try {
+    const migrated = await migrateWith(handle, raw, pin);
+    if (!migrated) return skip('decrypt-or-verify-failed', raw);
+    return { migrated: true, reason: 'migrated', envelope: migrated.envelope, backup: raw };
+  } catch {
+    return skip('migration-error', raw);
+  }
+}
+
+// Android-only in production. Keeps the original bytes under a dedicated backup key, writes
+// the migrated envelope, reads it back, and re-decrypts it to prove 100% integrity. Any
+// mismatch restores the original value; the old device secret and the backup are never removed.
+export async function migrateStoredEnvelope(
+  storageKey: string,
+  pin = '',
+  engine?: KeystoreEngine,
+): Promise<MigrationResult> {
+  const handle = engine ?? (nativeKeystoreAvailable() ? nativeEngine : null);
+  if (!handle) return skip('native-unavailable', null);
+  const raw = readLocal(storageKey);
+  if (!raw) return skip('empty', null);
+  if (parseKeystoreEnvelope(raw)) return skip('already-native', raw);
+  if (!parseEnvelope(raw)) return skip('not-encrypted', raw);
+
+  const backupKey = `${BACKUP_PREFIX}${storageKey}`;
+  let backup = readLocal(backupKey);
+  if (!backup) {
+    writeLocal(backupKey, raw);
+    backup = readLocal(backupKey);
+    if (backup !== raw) return { migrated: false, reason: 'backup-failed', envelope: raw, backup: null, backupKey };
+  }
+
+  let migrated: { envelope: string; plaintext: string } | null = null;
+  try {
+    migrated = await migrateWith(handle, raw, pin);
+  } catch {
+    migrated = null;
+  }
+  if (!migrated) return { migrated: false, reason: 'decrypt-or-verify-failed', envelope: raw, backup, backupKey };
+
+  writeLocal(storageKey, migrated.envelope);
+  const readBack = readLocal(storageKey);
+  let verified = false;
+  if (readBack === migrated.envelope) {
+    try {
+      const stored = parseKeystoreEnvelope(readBack);
+      verified = stored !== null && (await handle.decrypt(stored.data)) === migrated.plaintext;
+    } catch {
+      verified = false;
+    }
+  }
+  if (!verified) {
+    writeLocal(storageKey, raw);
+    return { migrated: false, reason: 'write-verify-failed', envelope: raw, backup, backupKey };
+  }
+  return { migrated: true, reason: 'migrated', envelope: migrated.envelope, backup, backupKey };
 }

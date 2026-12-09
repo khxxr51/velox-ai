@@ -116,14 +116,15 @@ function authRateLimited(ip: string): boolean {
   return bucketLimited(authHits, ip, AUTH_RATE_MAX, AUTH_RATE_WINDOW_MS);
 }
 
-// Serverless instances do not share their Map counters, so the cross-instance limit is
-// enforced in Supabase via check_rate_limit(p_key, p_limit, p_window_seconds), which only
-// service_role may execute. Without the secret server key the strict in-memory bucket above
-// is the enforced limit (fail-closed fallback); an RPC failure never lifts the local ceiling.
+// Serverless instances do not share their Map counters, so the authoritative limit is the
+// Supabase RPC (service_role only). Fail-closed: no key, transport error, non-2xx answer or
+// unreadable body => 'unavailable' and the caller answers 503, never an open fallback.
 const RATE_RPC_TIMEOUT_MS = 1_500;
 
-async function globalRateLimited(ip: string): Promise<boolean> {
-  if (!SUPABASE_SERVICE_ROLE_KEY) return false;
+type RateLimitState = 'allowed' | 'limited' | 'unavailable';
+
+async function globalRateLimit(ip: string): Promise<RateLimitState> {
+  if (!SUPABASE_SERVICE_ROLE_KEY) return 'unavailable';
   try {
     const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/check_rate_limit`, {
       method: 'POST',
@@ -139,11 +140,12 @@ async function globalRateLimited(ip: string): Promise<boolean> {
       }),
       signal: AbortSignal.timeout(RATE_RPC_TIMEOUT_MS),
     });
-    if (!response.ok) return false;
-    const allowed = await response.json();
-    return allowed === false;
+    if (!response.ok) return 'unavailable';
+    const allowed = await response.json().catch(() => null);
+    if (typeof allowed !== 'boolean') return 'unavailable';
+    return allowed ? 'allowed' : 'limited';
   } catch {
-    return false;
+    return 'unavailable';
   }
 }
 
@@ -319,7 +321,21 @@ async function signupWithPassword(config: ProxyConfig, email: string, password: 
   return { status: 502, payload: { error: 'تم إنشاء الحساب. سجّل الدخول الآن للمتابعة.' } };
 }
 
+// Local expiry gate before the Supabase round-trip. Supabase access tokens are always JWTs;
+// a token without a readable numeric exp is treated as invalid.
+function jwtExpired(accessToken: string): boolean {
+  const parts = accessToken.split('.');
+  if (parts.length !== 3) return true;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { exp?: unknown };
+    return typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp * 1000 <= Date.now();
+  } catch {
+    return true;
+  }
+}
+
 async function verifyTokenUserId(config: ProxyConfig, accessToken: string): Promise<string | null> {
+  if (jwtExpired(accessToken)) return null;
   const result = await callSupabase(`${config.url}/auth/v1/user`, {
     method: 'GET',
     headers: {
@@ -408,7 +424,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   try {
     if (action === 'signup' || action === 'login') {
-      if (authRateLimited(ip) || (await globalRateLimited(ip))) {
+      if (authRateLimited(ip)) {
+        return res.status(429).json({ error: 'محاولات الحساب كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
+      }
+      const rateState = await globalRateLimit(ip);
+      if (rateState === 'unavailable') {
+        return res.status(503).json({ error: 'خدمة تحديد الطلبات غير متاحة الآن. أعد المحاولة بعد لحظات.' });
+      }
+      if (rateState === 'limited') {
         return res.status(429).json({ error: 'محاولات الحساب كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
       }
       if (!isValidEmail(email)) return res.status(400).json({ error: 'البريد الإلكتروني غير صالح.' });

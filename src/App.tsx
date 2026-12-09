@@ -48,7 +48,7 @@ import type { LucideIcon } from 'lucide-react';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
 import { LiveVoiceModal } from './LiveVoiceModal';
 import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
-import { decryptJson, encryptJson, isEncrypted } from './lib/cryptoStorage';
+import { decryptJson, encryptJson, isEncrypted, migrateStoredEnvelope } from './lib/cryptoStorage';
 
 interface Message { id: string; role: 'user' | 'assistant'; content: string; image?: string; imagePrompt?: string; fileName?: string; docChars?: number; timestamp: number; }
 interface ChatSession { id: string; title: string; messages: Message[]; updatedAt: number; pinned?: boolean; }
@@ -1225,6 +1225,9 @@ export default function App() {
         } else {
           console.warn('[storage] local profile could not be decrypted on this device');
         }
+        // Android: move old WebCrypto envelopes into AndroidKeyStore after verified re-encryption.
+        await migrateStoredEnvelope(STORAGE_KEY, '');
+        await migrateStoredEnvelope(AUTH_SESSION_KEY, '');
       }
       setVaultReady(true);
       void restoreSessionFromStorage('');
@@ -1258,6 +1261,9 @@ export default function App() {
         setTick(Date.now());
         return;
       }
+      // PIN confirmed: migrate old envelopes to AndroidKeyStore with the correct key.
+      await migrateStoredEnvelope(STORAGE_KEY, pin);
+      await migrateStoredEnvelope(AUTH_SESSION_KEY, pin);
       setAccounts(decoded);
       setVaultPin(pin);
       vaultPinRef.current = pin;

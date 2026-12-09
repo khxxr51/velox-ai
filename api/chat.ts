@@ -7,9 +7,10 @@ type HeaderGetter = (name: string) => string | null;
 
 const FALLBACK_SUPABASE_URL = 'https://bzuffzoguoknpkfygbuf.supabase.co';
 const TOKEN_VERIFY_TIMEOUT_MS = 4_000;
-// A verified access token is cached for 60s so a chatty user does not pay a Supabase
-// round-trip on every message. Entries are keyed by the raw token and never persisted.
-const TOKEN_CACHE_TTL_MS = 60_000;
+// A verified access token is cached for at most 15s so a chatty user does not pay a
+// Supabase round-trip on every message while a revoked token stops working quickly.
+// Entries are keyed by the raw token and never persisted.
+const TOKEN_CACHE_TTL_MS = 15_000;
 const TOKEN_CACHE_MAX = 2_000;
 const tokenCache = new Map<string, { userId: string; expiresAt: number }>();
 
@@ -51,6 +52,19 @@ function bearerToken(get: HeaderGetter): string | null {
   return (get('authorization') || '').match(/^Bearer\s+([A-Za-z0-9._~+/-]+=*)$/i)?.[1] ?? null;
 }
 
+// Local expiry gate: a JWT whose exp has passed is rejected before any Supabase call.
+// Tokens without a numeric exp are treated as invalid.
+function jwtExpiryMs(token: string): number | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { exp?: unknown };
+    return typeof payload.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
 // The only accepted credential is a Supabase access token whose owner is confirmed by
 // /auth/v1/user. Static headers (X-Velox-Client / X-Velox-Secret) are never trusted: they
 // are public strings, so checking them was equivalent to no authentication at all.
@@ -61,6 +75,8 @@ async function verifyAccessToken(token: string): Promise<string | null> {
     if (cached.expiresAt > now) return cached.userId;
     tokenCache.delete(token);
   }
+  const expMs = jwtExpiryMs(token);
+  if (expMs === null || expMs <= now) return null;
   const anonKey = readEnv('SUPABASE_ANON_KEY', 'VITE_SUPABASE_ANON_KEY');
   if (!anonKey) return null;
   try {
@@ -82,7 +98,10 @@ async function verifyAccessToken(token: string): Promise<string | null> {
         if (typeof oldest === 'string') tokenCache.delete(oldest);
       }
     }
-    tokenCache.set(token, { userId, expiresAt: now + TOKEN_CACHE_TTL_MS });
+    tokenCache.set(token, {
+      userId,
+      expiresAt: Math.min(now + TOKEN_CACHE_TTL_MS, expMs),
+    });
     return userId;
   } catch {
     return null;
@@ -119,16 +138,22 @@ function chatRateLimited(userId: string): boolean {
   return false;
 }
 
-// Serverless instances do not share their Map counters, so the cross-instance limit is
-// enforced in Supabase via check_rate_limit(p_key, p_limit, p_window_seconds), which is
-// executable only by service_role. Without the secret server key the strict in-memory
-// bucket above remains the enforced limit (fail-closed fallback): the RPC is skipped, never
-// trusted when it errors, and a failed Supabase call can never lift the local ceiling.
+// Serverless instances do not share their Map counters, so the authoritative limit is the
+// Supabase RPC check_rate_limit (service_role only). This check is fail-closed: a missing
+// secret key, a transport error, a non-2xx answer or an unreadable body all map to
+// 'unavailable' and the caller answers 503 — it never degrades to "allowed".
 const RATE_RPC_TIMEOUT_MS = 1_500;
 
-async function globalRateLimited(scope: string, subject: string, limit: number, windowSeconds: number): Promise<boolean> {
+type RateLimitState = 'allowed' | 'limited' | 'unavailable';
+
+async function globalRateLimit(
+  scope: string,
+  subject: string,
+  limit: number,
+  windowSeconds: number,
+): Promise<RateLimitState> {
   const serviceKey = readEnv('SUPABASE_SERVICE_ROLE_KEY');
-  if (!serviceKey) return false;
+  if (!serviceKey) return 'unavailable';
   try {
     const response = await fetch(`${supabaseApiUrl()}/rest/v1/rpc/check_rate_limit`, {
       method: 'POST',
@@ -144,11 +169,12 @@ async function globalRateLimited(scope: string, subject: string, limit: number, 
       }),
       signal: AbortSignal.timeout(RATE_RPC_TIMEOUT_MS),
     });
-    if (!response.ok) return false;
-    const allowed = await response.json();
-    return allowed === false;
+    if (!response.ok) return 'unavailable';
+    const allowed = await response.json().catch(() => null);
+    if (typeof allowed !== 'boolean') return 'unavailable';
+    return allowed ? 'allowed' : 'limited';
   } catch {
-    return false;
+    return 'unavailable';
   }
 }
 
@@ -1144,7 +1170,14 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(401).json({ error: 'يجب تسجيل الدخول للمتابعة. أرسل Access Token صالحاً.' });
   }
 
-  if (chatRateLimited(userId) || (await globalRateLimited('chat', userId, CHAT_RATE_MAX, CHAT_RATE_WINDOW_MS / 1000))) {
+  if (chatRateLimited(userId)) {
+    return res.status(429).json({ error: 'الرسائل كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
+  }
+  const rateState = await globalRateLimit('chat', userId, CHAT_RATE_MAX, CHAT_RATE_WINDOW_MS / 1000);
+  if (rateState === 'unavailable') {
+    return res.status(503).json({ error: 'خدمة تحديد الطلبات غير متاحة الآن. أعد المحاولة بعد لحظات.' });
+  }
+  if (rateState === 'limited') {
     return res.status(429).json({ error: 'الرسائل كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
   }
 

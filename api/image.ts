@@ -35,7 +35,7 @@ type HeaderGetter = (name: string) => string | null;
 
 const FALLBACK_SUPABASE_URL = 'https://bzuffzoguoknpkfygbuf.supabase.co';
 const TOKEN_VERIFY_TIMEOUT_MS = 4_000;
-const TOKEN_CACHE_TTL_MS = 60_000;
+const TOKEN_CACHE_TTL_MS = 15_000;
 const TOKEN_CACHE_MAX = 2_000;
 const tokenCache = new Map<string, { userId: string; expiresAt: number }>();
 
@@ -77,6 +77,19 @@ function bearerToken(get: HeaderGetter): string | null {
   return (get('authorization') || '').match(/^Bearer\s+([A-Za-z0-9._~+/-]+=*)$/i)?.[1] ?? null;
 }
 
+// Reject expired JWTs locally (exp is checked before any Supabase round-trip). Tokens
+// without a numeric exp are treated as invalid.
+function jwtExpiryMs(token: string): number | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { exp?: unknown };
+    return typeof payload.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
 // Only a Supabase-confirmed access token authorises image generation. X-Velox-Client and
 // X-Velox-Secret are public constants, so accepting them was an authentication bypass.
 async function verifyAccessToken(token: string): Promise<string | null> {
@@ -86,6 +99,8 @@ async function verifyAccessToken(token: string): Promise<string | null> {
     if (cached.expiresAt > now) return cached.userId;
     tokenCache.delete(token);
   }
+  const expMs = jwtExpiryMs(token);
+  if (expMs === null || expMs <= now) return null;
   const anonKey = readEnv('SUPABASE_ANON_KEY', 'VITE_SUPABASE_ANON_KEY');
   if (!anonKey) return null;
   try {
@@ -107,7 +122,10 @@ async function verifyAccessToken(token: string): Promise<string | null> {
         if (typeof oldest === 'string') tokenCache.delete(oldest);
       }
     }
-    tokenCache.set(token, { userId, expiresAt: now + TOKEN_CACHE_TTL_MS });
+    tokenCache.set(token, {
+      userId,
+      expiresAt: Math.min(now + TOKEN_CACHE_TTL_MS, expMs),
+    });
     return userId;
   } catch {
     return null;
@@ -142,14 +160,21 @@ function imageRateLimited(userId: string): boolean {
   return false;
 }
 
-// check_rate_limit is executable only by service_role. Without the secret server key the
-// strict in-memory bucket above is the enforced limit (fail-closed fallback): the RPC is
-// skipped, and an RPC error can never raise the local ceiling.
+// check_rate_limit is executable only by service_role. The decision is fail-closed: a
+// missing key, transport error, non-2xx answer or unreadable body is 'unavailable' and the
+// caller answers 503 instead of allowing the request.
 const RATE_RPC_TIMEOUT_MS = 1_500;
 
-async function globalRateLimited(scope: string, subject: string, limit: number, windowSeconds: number): Promise<boolean> {
+type RateLimitState = 'allowed' | 'limited' | 'unavailable';
+
+async function globalRateLimit(
+  scope: string,
+  subject: string,
+  limit: number,
+  windowSeconds: number,
+): Promise<RateLimitState> {
   const serviceKey = readEnv('SUPABASE_SERVICE_ROLE_KEY');
-  if (!serviceKey) return false;
+  if (!serviceKey) return 'unavailable';
   try {
     const response = await fetch(`${supabaseApiUrl()}/rest/v1/rpc/check_rate_limit`, {
       method: 'POST',
@@ -165,11 +190,12 @@ async function globalRateLimited(scope: string, subject: string, limit: number, 
       }),
       signal: AbortSignal.timeout(RATE_RPC_TIMEOUT_MS),
     });
-    if (!response.ok) return false;
-    const allowed = await response.json();
-    return allowed === false;
+    if (!response.ok) return 'unavailable';
+    const allowed = await response.json().catch(() => null);
+    if (typeof allowed !== 'boolean') return 'unavailable';
+    return allowed ? 'allowed' : 'limited';
   } catch {
-    return false;
+    return 'unavailable';
   }
 }
 
@@ -527,10 +553,14 @@ export default async function handler(req: any, res: any) {
     if (!userId) {
       return res.status(401).json({ error: 'يجب تسجيل الدخول للمتابعة. أرسل Access Token صالحاً.' });
     }
-    if (
-      imageRateLimited(userId) ||
-      (await globalRateLimited('image', userId, IMAGE_RATE_MAX, IMAGE_RATE_WINDOW_MS / 1000))
-    ) {
+    if (imageRateLimited(userId)) {
+      return res.status(429).json({ error: 'طلبات الصور كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
+    }
+    const rateState = await globalRateLimit('image', userId, IMAGE_RATE_MAX, IMAGE_RATE_WINDOW_MS / 1000);
+    if (rateState === 'unavailable') {
+      return res.status(503).json({ error: 'خدمة تحديد الطلبات غير متاحة الآن. أعد المحاولة بعد لحظات.' });
+    }
+    if (rateState === 'limited') {
       return res.status(429).json({ error: 'طلبات الصور كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
     }
 
