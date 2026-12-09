@@ -52,47 +52,45 @@ jobs:
           SDKMANAGER=$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")
           yes | "$SDKMANAGER" --licenses > /dev/null || true
 
-      - name: Restore release keystore
-        if: env.ANDROID_KEYSTORE_BASE64 != ''
+      - name: Restore or generate release keystore
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/velox-release.jks
-          printf 'storeFile=velox-release.jks\nstoreType=PKCS12\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
-            "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_ALIAS" "$ANDROID_KEY_PASSWORD" > android/keystore.properties
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/velox-release.jks
+            STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+            KEY_ALIAS="$ANDROID_KEY_ALIAS"
+            KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
+            STORE_TYPE="PKCS12"
+          else
+            # No secrets configured: auto-generate a throwaway release key so
+            # the release build is always signed on the GitHub runner.
+            STORE_PASSWORD="velox-ci-release"
+            KEY_ALIAS="velox"
+            KEY_PASSWORD="velox-ci-release"
+            STORE_TYPE="PKCS12"
+            keytool -genkeypair -keystore android/app/velox-release.jks -storetype PKCS12 \
+              -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 4096 -validity 10950 \
+              -dname "CN=Velox AI, O=VeloxAI, C=SA"
+          fi
+          printf 'storeFile=velox-release.jks\nstoreType=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$STORE_TYPE" "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/keystore.properties
 
       - name: Build signed release APK
-        if: env.ANDROID_KEYSTORE_BASE64 != ''
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
       - name: Verify release APK signature
-        if: env.ANDROID_KEYSTORE_BASE64 != ''
         working-directory: android
         run: |
           BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
           "$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs \
             app/build/outputs/apk/release/app-release.apk
 
-      - name: Build debug APK
-        if: env.ANDROID_KEYSTORE_BASE64 == ''
-        working-directory: android
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-
       - name: Upload signed release APK
-        if: env.ANDROID_KEYSTORE_BASE64 != ''
         uses: actions/upload-artifact@v4
         with:
           name: VeloxAI-release-apk
           path: android/app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
-
-      - name: Upload debug APK
-        if: env.ANDROID_KEYSTORE_BASE64 == ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: VeloxAI-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
