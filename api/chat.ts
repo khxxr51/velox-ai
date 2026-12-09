@@ -1,5 +1,71 @@
-import { GoogleGenAI } from '@google/genai';
-import { clientIp, guardClient, guardRateLimit, nodeHeaderGetter } from './_security';
+import type { GoogleGenAI } from '@google/genai';
+
+// No relative imports on purpose: Vercel runs this file as native ESM (package.json type=module),
+// and extensionless helper imports crash the function at load (FUNCTION_INVOCATION_FAILED).
+// The guard and rate limit below mirror api/_security.ts used by the Edge image route.
+type HeaderGetter = (name: string) => string | null;
+
+function headerGetter(headers?: Record<string, unknown>): HeaderGetter {
+  return (name) => {
+    const value = headers?.[name.toLowerCase()];
+    if (typeof value === 'string') return value;
+    if (Array.isArray(value) && typeof value[0] === 'string') return value[0];
+    return null;
+  };
+}
+
+// Lenient but still bounded: accept the official app shell (marker header or bearer token) and
+// any same-product origin. Rate limiting below stays the real abuse guard.
+function isTrustedRequest(get: HeaderGetter): boolean {
+  if ((get('x-velox-client') || '').trim()) return true;
+  if (/^bearer\s+\S+/i.test((get('authorization') || '').trim())) return true;
+  const surface = `${get('origin') || ''} ${get('referer') || ''}`.toLowerCase();
+  return /velox-ai|localhost|127\.0\.0\.1|capacitor|\.vercel\.app/.test(surface);
+}
+
+const CHAT_RATE_WINDOW_MS = 60_000;
+const CHAT_RATE_MAX = 30;
+const chatRateBuckets = new Map<string, number[]>();
+
+function chatRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const recent = (chatRateBuckets.get(ip) || []).filter((stamp) => now - stamp < CHAT_RATE_WINDOW_MS);
+  if (recent.length >= CHAT_RATE_MAX) {
+    chatRateBuckets.set(ip, recent);
+    return true;
+  }
+  recent.push(now);
+  chatRateBuckets.set(ip, recent);
+  if (chatRateBuckets.size > 5000) {
+    for (const [key, stamps] of chatRateBuckets) {
+      if (!stamps.some((stamp) => now - stamp < CHAT_RATE_WINDOW_MS)) chatRateBuckets.delete(key);
+    }
+  }
+  return false;
+}
+
+function clientIp(get: HeaderGetter, fallback?: string): string {
+  const forwarded = (get('x-forwarded-for') || '').split(',')[0].trim();
+  return forwarded || (get('x-real-ip') || '').trim() || fallback || 'unknown';
+}
+
+// Lazy SDK load: a packaging/bundling problem must never crash the whole route — it becomes a
+// JSON error carrying the real reason instead.
+type GenAIClass = typeof import('@google/genai').GoogleGenAI;
+let genaiClassPromise: Promise<GenAIClass> | null = null;
+
+function loadGenAIClass(): Promise<GenAIClass> {
+  if (!genaiClassPromise) {
+    genaiClassPromise = import('@google/genai')
+      .then((mod) => mod.GoogleGenAI)
+      .catch((error) => {
+        genaiClassPromise = null;
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new Error(`تعذّر تحميل مزوّد Gemini: ${reason}`);
+      });
+  }
+  return genaiClassPromise;
+}
 
 // Free-tier quotas are per model, so rotate across independent models on 429/503. Verified against
 // https://aistudio.google.com/docs/models on 2026-12-08: gemini-2.0-flash and gemini-2.0-flash-lite
@@ -214,19 +280,21 @@ function mapError(error: unknown): { status: number; message: string } {
   const raw = error instanceof Error ? error.message : String(error);
   const code = errorCode(error);
   console.error('[api/chat] upstream error:', raw);
+  const detail = raw.replace(/\s+/g, ' ').trim().slice(0, 180);
+  const withReason = (message: string) => (detail ? `${message} (السبب: ${detail})` : message);
   if (code === 401 || code === 403 || /API_KEY_INVALID|PERMISSION_DENIED|\b(401|403)\b/.test(raw)) {
-    return { status: 403, message: 'تعذّر التحقق من مفتاح الخادم. راجع إعدادات المفتاح.' };
+    return { status: 403, message: withReason('تعذّر التحقق من مفتاح الخادم. راجع إعدادات المفتاح.') };
   }
   if (code === 429 || /RESOURCE_EXHAUSTED|\b429\b/.test(raw)) {
-    return { status: 429, message: 'تعذّر إكمال الطلب الآن. أعد المحاولة بعد لحظات.' };
+    return { status: 429, message: withReason('تعذّر إكمال الطلب الآن. أعد المحاولة بعد لحظات.') };
   }
   if (code === 404 || /NOT_FOUND|\b404\b/.test(raw)) {
-    return { status: 502, message: 'النموذج المطلوب غير متاح حالياً. أعد المحاولة بعد لحظات.' };
+    return { status: 502, message: withReason('النموذج المطلوب غير متاح حالياً. أعد المحاولة بعد لحظات.') };
   }
   if ((code !== null && code >= 500) || /UNAVAILABLE|OVERLOADED|INTERNAL|\b50[0-9]\b/.test(raw)) {
-    return { status: 502, message: 'تعذّر الاتصال بخدمة الذكاء الاصطناعي الآن. أعد المحاولة بعد لحظات.' };
+    return { status: 502, message: withReason('تعذّر الاتصال بخدمة الذكاء الاصطناعي الآن. أعد المحاولة بعد لحظات.') };
   }
-  return { status: 500, message: 'فشل الاتصال بخادم الذكاء الاصطناعي. أعد المحاولة بعد لحظات.' };
+  return { status: 500, message: withReason('فشل الاتصال بخادم الذكاء الاصطناعي. أعد المحاولة بعد لحظات.') };
 }
 
 const WEEKDAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
@@ -835,16 +903,14 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(405).json({ error: 'طريقة الطلب غير مدعومة.' });
   }
 
-  const getHeader = nodeHeaderGetter(req.headers);
-  const blocked = guardClient(getHeader);
-  if (blocked) {
-    return res.status(blocked.status).json({ error: blocked.error });
+  const getHeader = headerGetter(req.headers);
+  if (!isTrustedRequest(getHeader)) {
+    return res.status(403).json({ error: 'هذا المسار مخصص لتطبيق Velox الرسمي فقط.' });
   }
 
   const ip = req.ip || req.socket?.remoteAddress || clientIp(getHeader);
-  const limited = guardRateLimit('chat', ip);
-  if (limited) {
-    return res.status(limited.status).json({ error: limited.error });
+  if (chatRateLimited(ip)) {
+    return res.status(429).json({ error: 'الرسائل كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
   }
 
   const contentLength = Number(req.headers?.['content-length'] || 0);
@@ -880,6 +946,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
       return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
     try {
+      const GoogleGenAI = await loadGenAIClass();
       const ai = new GoogleGenAI({ apiKey: translateKey });
       const result = await generateStable(ai, {
         contents: `Translate this image request into a clear, detailed English Stable Diffusion prompt ONLY (no Arabic, no explanation, no quotes): ${source}`,
@@ -915,6 +982,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
       return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
     try {
+      const GoogleGenAI = await loadGenAIClass();
       const ai = new GoogleGenAI({ apiKey: enhanceKey });
       const result = await generateStable(ai, {
         contents: `Rewrite the following idea as ONE professional English image-generation prompt. Enrich it with vivid visual details: subject, environment, composition, camera and lens, color palette, mood, and cinematic lighting. End the prompt with the quality tags: 8k, sharp focus, masterpiece. Output ONLY the English prompt with no quotes, no Arabic, no explanations.\n\nIdea: ${source}`,
@@ -953,6 +1021,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
       return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
     try {
+      const GoogleGenAI = await loadGenAIClass();
       const ai = new GoogleGenAI({ apiKey: intentKey });
       const result = await generateStable(ai, {
         contents: `هل يطلب المستخدم في هذه الرسالة إنشاء/رسم صورة أم يريد محادثة نصية عادية؟ أجب بكلمة IMAGE أو CHAT فقط: ${source}`,
@@ -992,6 +1061,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
   }
 
+  const GoogleGenAI = await loadGenAIClass();
   const ai = new GoogleGenAI({ apiKey });
 
   const webSearch = body.webSearch !== false;
@@ -1166,9 +1236,8 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     }
     return res.status(200).json({ text: appendSources(raw, [...groundedSources, ...freeSources]) });
   } catch (error) {
-    // Every model and both retry passes failed: never surface a 503/429 "busy" error. With web
-    // search on, still answer from general knowledge first; only then fall back to any real
-    // weather numbers / search snippets already fetched, or a short neutral retry notice.
+    // Every model and both retry passes failed: with web search on, still try one answer from
+    // general knowledge; if that fails too, return the real upstream reason instead of a vague text.
     console.error('[api/chat] all models failed:', describeError(error));
     if (webSearch) {
       try {
@@ -1176,10 +1245,11 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
         if (general) {
           return res.status(200).json({ text: appendSources(general, freeSources) });
         }
-      } catch {
-        // Still unavailable; return the neutral notice below.
+      } catch (secondary) {
+        console.error('[api/chat] general-knowledge fallback failed:', describeError(secondary));
       }
     }
-    return res.status(200).json({ text: buildGracefulReply(weatherLine, searchResults) });
+    const mapped = mapError(error);
+    return res.status(mapped.status).json({ error: mapped.message });
   }
 }

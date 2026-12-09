@@ -393,7 +393,7 @@ function friendlyStatusMessage(status: number): string {
   if (status === 502 || status === 503 || status === 504) {
     return 'الخادم غير متاح مؤقتاً. تحقق من اتصالك وأعد المحاولة بعد لحظات.';
   }
-  return 'تعذّر إكمال الطلب الآن. أعد المحاولة.';
+  return `تعذّر إكمال الطلب الآن (HTTP ${status}). أعد المحاولة.`;
 }
 
 type JsonResponse<T> = { ok: boolean; status: number; data: T | null };
