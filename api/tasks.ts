@@ -721,7 +721,8 @@ async function sendPushNotifications(
           endpoint: sub.endpoint,
           keys: { p256dh: sub.p256dh, auth: sub.auth },
         },
-        { data: payload, TTL: 86400 },
+        payload,
+        { TTL: 86400 },
       );
       if (sendResult.statusCode >= 200 && sendResult.statusCode < 300) {
         anySent = true;
