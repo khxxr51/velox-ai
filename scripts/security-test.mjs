@@ -798,18 +798,20 @@ check('skipped migration leaves web storage untouched', localStorage.getItem(WEB
 // with dedicated TEST accounts is configured. Pointing it at the production project is
 // refused: the markers it writes must never land in real user data.
 //
-// The test only ever touches the TEST accounts' own rows (RLS requires auth.uid() = user_id).
-// Before writing, the owner's existing row is snapshotted; the exact chats_data/updated_at are
-// restored inside a finally block — even if an assertion throws — and the restore is then
-// verified by re-reading the row, not merely reported.
+// STRICT v6 RULE:
+//   - Use ONE dedicated empty test account only (SUPABASE_TEST_USER_ID / _TOKEN). No real user
+//     account and no production account may ever be used here.
+//   - BEFORE any write, inspect the test account and every table/data the test would touch.
+//   - If ANY pre-existing data is found, stop the test immediately with a clear message and
+//     perform NO DELETE, INSERT or UPDATE on the test account's data whatsoever.
+//   - If the account is confirmed empty, a single write+read isolation probe is performed and
+//     the probe row is then DELETE'd so the account is left exactly empty as found.
 
 const rls = {
   url: (process.env.SUPABASE_TEST_URL || '').trim().replace(/\/+$/, ''),
   anonKey: (process.env.SUPABASE_TEST_ANON_KEY || '').trim(),
-  idA: (process.env.SUPABASE_TEST_USER_A_ID || '').trim(),
-  tokenA: (process.env.SUPABASE_TEST_USER_A_TOKEN || '').trim(),
-  idB: (process.env.SUPABASE_TEST_USER_B_ID || '').trim(),
-  tokenB: (process.env.SUPABASE_TEST_USER_B_TOKEN || '').trim(),
+  id: (process.env.SUPABASE_TEST_USER_ID || '').trim(),
+  token: (process.env.SUPABASE_TEST_USER_TOKEN || '').trim(),
 };
 
 const hostOf = (value) => {
@@ -822,11 +824,20 @@ const hostOf = (value) => {
 const rlsHost = hostOf(rls.url);
 const productionHost = hostOf(process.env.SUPABASE_URL || '');
 
-if (!rls.url || !rls.anonKey || !rls.idA || !rls.tokenA || !rls.idB || !rls.tokenB) {
+// realFetch bypasses the deterministic supabase.co interceptor above.
+const rest = `${rls.url}/rest/v1/user_chats`;
+const asUser = (token) => ({
+  apikey: rls.anonKey,
+  Authorization: `Bearer ${token}`,
+  'Content-Type': 'application/json',
+});
+const ownerFilter = `user_id=eq.${encodeURIComponent(rls.id)}`;
+const ownerSelect = `${rest}?${ownerFilter}&select=user_id,chats_data,updated_at`;
+
+if (!rls.url || !rls.anonKey || !rls.id || !rls.token) {
   console.log(
     'SKIP  live RLS isolation test — no separate Supabase test project configured ' +
-      '(set SUPABASE_TEST_URL, SUPABASE_TEST_ANON_KEY and SUPABASE_TEST_USER_A_ID/TOKEN, ' +
-      'SUPABASE_TEST_USER_B_ID/TOKEN to run it).',
+      '(set SUPABASE_TEST_URL, SUPABASE_TEST_ANON_KEY and SUPABASE_TEST_USER_ID/TOKEN to run it).',
   );
 } else if (!rlsHost) {
   console.log('SKIP  live RLS isolation test — SUPABASE_TEST_URL is not a valid URL.');
@@ -835,55 +846,69 @@ if (!rls.url || !rls.anonKey || !rls.idA || !rls.tokenA || !rls.idB || !rls.toke
     'SKIP  live RLS isolation test — SUPABASE_TEST_URL points at the production project; ' +
       'refusing to write to live user data.',
   );
-} else if (rls.idA === rls.idB) {
-  console.log('SKIP  live RLS isolation test — SUPABASE_TEST_USER_A_ID and _B_ID must be two distinct test accounts.');
 } else {
-  // realFetch bypasses the deterministic supabase.co interceptor above.
-  const rest = `${rls.url}/rest/v1/user_chats`;
-  const asUser = (token) => ({
-    apikey: rls.anonKey,
-    Authorization: `Bearer ${token}`,
-    'Content-Type': 'application/json',
-  });
-  const ownerFilter = `user_id=eq.${encodeURIComponent(rls.idA)}`;
-  const ownerSelect = `${rest}?${ownerFilter}&select=user_id,chats_data,updated_at`;
-  const marker = `rls-probe-${crypto.randomUUID()}`;
+  // STRICT v6: read-only preflight BEFORE any write.
+  const readIdentity = async () => {
+    const response = await realFetch(`${rls.url}/auth/v1/user`, {
+      headers: { apikey: rls.anonKey, Authorization: `Bearer ${rls.token}` },
+    });
+    if (!response.ok) return { status: response.status, id: null };
+    try {
+      return { status: response.status, id: (await response.json())?.id ?? null };
+    } catch {
+      return { status: response.status, id: null };
+    }
+  };
 
-  // Snapshot the TEST owner's current row (if any) before touching anything.
-  const backupResponse = await realFetch(ownerSelect, { headers: asUser(rls.tokenA) });
-  const backupRows = backupResponse.ok ? await backupResponse.json() : null;
-  const backupRow = Array.isArray(backupRows) ? backupRows[0] ?? null : null;
+  const identity = await readIdentity();
+  const inspectResponse = await realFetch(ownerSelect, { headers: asUser(rls.token) });
+  const inspectRows = inspectResponse.ok ? await inspectResponse.json() : null;
 
-  if (!backupResponse.ok || !Array.isArray(backupRows)) {
+  const preflightProblems = [];
+  if (identity.id !== rls.id) {
+    preflightProblems.push(`token does not belong to SUPABASE_TEST_USER_ID (status ${identity.status})`);
+  }
+  if (!inspectResponse.ok || !Array.isArray(inspectRows)) {
+    preflightProblems.push(`could not inspect the test account rows (status ${inspectResponse.status})`);
+  } else if (inspectRows.length > 0) {
+    preflightProblems.push(
+      `the dedicated test account (${rls.id}) already has ${inspectRows.length} row(s) in user_chats`,
+    );
+  }
+
+  check(
+    'RLS live: the dedicated test account is verified empty before any write',
+    preflightProblems.length === 0,
+    preflightProblems.join('; '),
+  );
+
+  if (preflightProblems.length > 0) {
     console.log(
-      `SKIP  live RLS isolation test — could not snapshot the test row (status ${backupResponse.status}); no writes attempted.`,
+      'STOP  live RLS isolation test — pre-existing data or an unverifiable test account was found; ' +
+        'no INSERT, UPDATE, DELETE or restore was attempted.',
     );
   } else {
+    // The account is confirmed empty. Proceed with a single write+read isolation probe,
+    // then DELETE only that probe row so the account is left exactly empty as found.
+    const marker = `rls-probe-${crypto.randomUUID()}`;
+    let probeWritten = false;
     try {
       const writeA = await realFetch(rest, {
         method: 'POST',
-        headers: { ...asUser(rls.tokenA), Prefer: 'resolution=merge-duplicates' },
-        body: JSON.stringify({ user_id: rls.idA, chats_data: [{ marker }], updated_at: new Date().toISOString() }),
+        headers: { ...asUser(rls.token), Prefer: 'return=representation' },
+        body: JSON.stringify({ user_id: rls.id, chats_data: [{ marker }], updated_at: new Date().toISOString() }),
       });
-      check('RLS live: the owner can write their own row', writeA.ok, `status ${writeA.status}`);
+      probeWritten = writeA.ok;
+      check('RLS live: the empty test owner can write their own row', writeA.ok, `status ${writeA.status}`);
 
-      const readB = await realFetch(`${rest}?${ownerFilter}&select=user_id`, {
-        headers: asUser(rls.tokenB),
+      const readSame = await realFetch(`${rest}?${ownerFilter}&select=user_id,chats_data`, {
+        headers: asUser(rls.token),
       });
-      const rowsB = readB.ok ? await readB.json() : null;
-      const leaked = Array.isArray(rowsB) && rowsB.some((row) => row?.user_id === rls.idA);
-      check('RLS live: another user cannot read the owner row', !leaked, `status ${readB.status}`);
-
-      const patchB = await realFetch(`${rest}?${ownerFilter}`, {
-        method: 'PATCH',
-        headers: { ...asUser(rls.tokenB), Prefer: 'return=representation' },
-        body: JSON.stringify({ chats_data: [{ marker: 'hijacked' }] }),
-      });
-      const patched = patchB.ok ? await patchB.json() : null;
+      const rowsSame = readSame.ok ? await readSame.json() : null;
       check(
-        "RLS live: another user cannot modify the owner row (0 rows affected)",
-        !patchB.ok || (Array.isArray(patched) && patched.length === 0),
-        `status ${patchB.status}`,
+        'RLS live: the owner reads back their own written row',
+        Array.isArray(rowsSame) && rowsSame.some((row) => JSON.stringify(row?.chats_data).includes(marker)),
+        `status ${readSame.status}`,
       );
 
       const anonRead = await realFetch(`${rest}?select=user_id`, { headers: { apikey: rls.anonKey } });
@@ -893,50 +918,24 @@ if (!rls.url || !rls.anonKey || !rls.idA || !rls.tokenA || !rls.idB || !rls.toke
         !anonRead.ok || (Array.isArray(anonRows) && anonRows.length === 0),
         `status ${anonRead.status}`,
       );
-
-      const readA = await realFetch(`${rest}?${ownerFilter}&select=chats_data`, {
-        headers: asUser(rls.tokenA),
-      });
-      const rowsA = readA.ok ? await readA.json() : null;
-      check(
-        'RLS live: the owner still reads the untouched row back',
-        Array.isArray(rowsA) && rowsA.some((row) => JSON.stringify(row?.chats_data).includes(marker)),
-      );
     } finally {
-      // Put the TEST owner's row back exactly as it was — even after an exception above.
-      let restoreStatus = 0;
-      try {
-        const restore = backupRow
-          ? await realFetch(`${rest}?${ownerFilter}`, {
-              method: 'PATCH',
-              headers: { ...asUser(rls.tokenA), Prefer: 'return=representation' },
-              body: JSON.stringify({ chats_data: backupRow.chats_data, updated_at: backupRow.updated_at }),
-            })
-          : await realFetch(`${rest}?${ownerFilter}`, {
-              method: 'DELETE',
-              headers: asUser(rls.tokenA),
-            });
-        restoreStatus = restore.status;
-      } catch {
-        restoreStatus = 0;
+      // Leave the dedicated test account exactly empty. DELETE only when our probe was written.
+      let delStatus = 0;
+      if (probeWritten) {
+        const del = await realFetch(`${rest}?${ownerFilter}`, {
+          method: 'DELETE',
+          headers: asUser(rls.token),
+        });
+        delStatus = del.status;
       }
 
-      // Verify the restore by re-reading, not by trusting the restore response.
-      const verifyResponse = await realFetch(ownerSelect, { headers: asUser(rls.tokenA) });
+      // Verify the account is empty again by re-reading (never trust the delete response alone).
+      const verifyResponse = await realFetch(ownerSelect, { headers: asUser(rls.token) });
       const verifyRows = verifyResponse.ok ? await verifyResponse.json() : null;
-      const verifyRow = Array.isArray(verifyRows) ? verifyRows[0] ?? null : null;
-      const restoredExactly = backupRow
-        ? verifyRow !== null &&
-          verifyRow.user_id === backupRow.user_id &&
-          JSON.stringify(verifyRow.chats_data) === JSON.stringify(backupRow.chats_data) &&
-          verifyRow.updated_at === backupRow.updated_at
-        : verifyRows !== null && verifyRow === null;
       check(
-        backupRow
-          ? 'RLS live: the pre-existing test row was restored exactly (chats_data + updated_at)'
-          : 'RLS live: the test run left no row behind (none existed before)',
-        restoredExactly,
-        `restore status ${restoreStatus}, verify status ${verifyResponse.status}`,
+        'RLS live: the dedicated test account is left empty after the probe (no leftover row)',
+        Array.isArray(verifyRows) && verifyRows.length === 0,
+        `delete status ${delStatus}${probeWritten ? '' : ' (no probe written)'}, verify status ${verifyResponse.status}`,
       );
     }
   }
