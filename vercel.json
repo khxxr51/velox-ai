@@ -4,6 +4,12 @@
       "maxDuration": 60
     }
   },
+  "crons": [
+    {
+      "path": "/api/tasks?action=cron",
+      "schedule": "0 5 * * *"
+    }
+  ],
   "headers": [
     {
       "source": "/.well-known/assetlinks.json",

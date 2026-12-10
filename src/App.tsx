@@ -3,8 +3,10 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   ArrowDown,
   BookOpen,
+  CalendarClock,
   Camera,
   Check,
+  CheckCircle2,
   Clapperboard,
   Code2,
   Copy,
@@ -17,7 +19,9 @@ import {
   Image as ImageIcon,
   Languages,
   Lightbulb,
+  Link2,
   ListChecks,
+  Loader2,
   Lock,
   LogOut,
   Mail,
@@ -31,7 +35,9 @@ import {
   PhoneCall,
   Pin,
   PinOff,
+  Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   SendHorizontal,
@@ -40,10 +46,12 @@ import {
   Sparkles,
   Square,
   Sun,
+  Timer,
   Trash2,
   User,
   Volume2,
   X,
+  XCircle,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
@@ -906,6 +914,562 @@ function MsgAction({ onClick, title, children }: { onClick: () => void; title?: 
   );
 }
 
+// ---------- scheduled AI tasks (المهام المجدولة) ----------
+
+interface ScheduledTask {
+  id: string;
+  title: string;
+  instructions: string;
+  task_type: 'text' | 'text_image';
+  schedule: 'daily' | 'weekly' | 'once';
+  timezone: string;
+  webhook_url: string | null;
+  is_active: boolean;
+  is_running: boolean;
+  locked_until: string | null;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_status: 'running' | 'completed' | 'failed' | 'timeout' | null;
+  last_result?: string | null;
+  last_result_image?: string | null;
+  last_error?: string | null;
+  last_webhook_status?: string | null;
+  created_at: string;
+}
+
+const TASK_TYPE_LABELS: Record<ScheduledTask['task_type'], string> = {
+  text: 'نص فقط',
+  text_image: 'نص + صورة',
+};
+const TASK_SCHEDULE_LABELS: Record<ScheduledTask['schedule'], string> = {
+  daily: 'يومياً',
+  weekly: 'أسبوعياً',
+  once: 'مرة واحدة',
+};
+const TASK_MAX_INSTRUCTIONS = 1500;
+
+async function tasksRequest<T>(
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+  query: string,
+  body?: unknown,
+  timeoutMs = 20_000,
+): Promise<JsonResponse<T>> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`/api/tasks${query}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authAccessToken ? { Authorization: `Bearer ${authAccessToken}` } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const rawText = await res.text().catch(() => '');
+    let data: T | null = null;
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText) as T;
+      } catch {
+        data = null;
+      }
+    }
+    return { ok: res.ok, status: res.status, data };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function scheduledTaskStatus(task: ScheduledTask): { label: string; className: string } {
+  const leaseActive = task.is_running && task.locked_until && Date.parse(task.locked_until) > Date.now();
+  if (leaseActive) {
+    return { label: 'قيد التنفيذ', className: 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300' };
+  }
+  if (task.last_status === 'completed') {
+    return { label: 'مكتملة', className: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300' };
+  }
+  if (task.last_status === 'timeout') {
+    return { label: 'انتهت المهلة', className: 'border-orange-500/40 bg-orange-500/10 text-orange-600 dark:text-orange-300' };
+  }
+  if (task.last_status === 'failed') {
+    return { label: 'فشل', className: 'border-red-500/40 bg-red-500/10 text-red-500 dark:text-red-400' };
+  }
+  return { label: 'لم تُنفَّذ بعد', className: 'border-[var(--border-color)] bg-[var(--bg-elev)] text-[var(--text-muted)]' };
+}
+
+function formatTaskTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return '—';
+  try {
+    return date.toLocaleString('ar', { dateStyle: 'medium', timeStyle: 'short' });
+  } catch {
+    return date.toISOString();
+  }
+}
+
+function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
+  const [browserTimezone] = useState(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    } catch {
+      return 'UTC';
+    }
+  });
+  const [tasks, setTasks] = useState<ScheduledTask[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [formOpen, setFormOpen] = useState(false);
+  const [title, setTitle] = useState('');
+  const [instructions, setInstructions] = useState('');
+  const [taskType, setTaskType] = useState<ScheduledTask['task_type']>('text');
+  const [schedule, setSchedule] = useState<ScheduledTask['schedule']>('daily');
+  const [webhook, setWebhook] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [details, setDetails] = useState<Record<string, ScheduledTask>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  const load = async (silent = false) => {
+    if (!silent) setLoading(true);
+    const res = await tasksRequest<{ tasks: ScheduledTask[]; error?: string }>('GET', '');
+    if (res.ok && res.data && Array.isArray(res.data.tasks)) {
+      setTasks(res.data.tasks);
+      setError('');
+    } else if (!silent) {
+      setError(res.data?.error || `تعذّر تحميل المهام (HTTP ${res.status}).`);
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    void load();
+    const interval = window.setInterval(() => void load(true), 30_000);
+    return () => window.clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
+
+  const loadDetail = async (id: string) => {
+    const res = await tasksRequest<{ task: ScheduledTask; error?: string }>('GET', `?id=${encodeURIComponent(id)}`);
+    if (res.ok && res.data?.task) {
+      setDetails((prev) => ({ ...prev, [id]: res.data!.task }));
+      return res.data.task;
+    }
+    return null;
+  };
+
+  const createTask = async () => {
+    const cleanTitleValue = title.trim();
+    const cleanInstructions = instructions.trim();
+    if (!cleanTitleValue || !cleanInstructions) {
+      setError('أكمل عنوان المهمة والتعليمات أولاً.');
+      return;
+    }
+    if (cleanInstructions.length > TASK_MAX_INSTRUCTIONS) {
+      setError(`التعليمات أطول من الحد المسموح (${TASK_MAX_INSTRUCTIONS} حرف).`);
+      return;
+    }
+    setSaving(true);
+    setError('');
+    setNotice('');
+    const res = await tasksRequest<{ task: ScheduledTask; error?: string }>('POST', '', {
+      title: cleanTitleValue,
+      instructions: cleanInstructions,
+      task_type: taskType,
+      schedule,
+      timezone: browserTimezone,
+      webhook_url: webhook.trim() || null,
+    });
+    setSaving(false);
+    if (!res.ok) {
+      setError(res.data?.error || `تعذّر إنشاء المهمة (HTTP ${res.status}).`);
+      return;
+    }
+    setFormOpen(false);
+    setTitle('');
+    setInstructions('');
+    setWebhook('');
+    setTaskType('text');
+    setSchedule('daily');
+    setNotice('تم إنشاء المهمة. ستعمل في الخلفية حسب الجدول حتى لو أغلقت التطبيق.');
+    await load();
+  };
+
+  const runNow = async (task: ScheduledTask) => {
+    setBusyId(task.id);
+    setError('');
+    setNotice('');
+    // The run may hold the function for up to ~50s; the client waits longer than the server.
+    const res = await tasksRequest<{ ok?: boolean; status?: string; error?: string }>(
+      'POST',
+      `?action=run&id=${encodeURIComponent(task.id)}`,
+      undefined,
+      75_000,
+    );
+    setBusyId(null);
+    const status = res.data?.status;
+    if (status === 'completed') {
+      setNotice('اكتملت المهمة بنجاح. حُدّثت النتيجة أدناه.');
+    } else if (status === 'timeout') {
+      setError('انتهت مهلة التنفيذ وحُرِّر القفل تلقائياً دون فقدان المهمة. أعد المحاولة بعد قليل.');
+    } else if (res.ok || status === 'failed') {
+      setError(res.data?.error || 'فشل تنفيذ المهمة. راجع التعليمات ثم أعد المحاولة.');
+    } else {
+      setError(res.data?.error || `تعذّر تشغيل المهمة (HTTP ${res.status}).`);
+    }
+    await load();
+    if (task.task_type === 'text_image') await loadDetail(task.id);
+  };
+
+  const toggleActive = async (task: ScheduledTask) => {
+    setError('');
+    setNotice('');
+    const res = await tasksRequest<{ task?: ScheduledTask; error?: string }>(
+      'PATCH',
+      `?id=${encodeURIComponent(task.id)}`,
+      { is_active: !task.is_active },
+    );
+    if (!res.ok) {
+      setError(res.data?.error || `تعذّر تحديث المهمة (HTTP ${res.status}).`);
+      return;
+    }
+    await load();
+  };
+
+  const deleteTask = async (task: ScheduledTask) => {
+    if (!window.confirm(`حذف المهمة «${task.title}» نهائياً؟`)) return;
+    setError('');
+    setNotice('');
+    const res = await tasksRequest<{ ok?: boolean; error?: string }>('DELETE', `?id=${encodeURIComponent(task.id)}`);
+    if (!res.ok) {
+      setError(res.data?.error || `تعذّر حذف المهمة (HTTP ${res.status}).`);
+      return;
+    }
+    setDetails((prev) => {
+      const next = { ...prev };
+      delete next[task.id];
+      return next;
+    });
+    setNotice('تم حذف المهمة.');
+    await load();
+  };
+
+  const copyResult = async (task: ScheduledTask) => {
+    const text = task.last_result || '';
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(task.id);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => setCopiedId(null), 1600);
+    } catch {
+      setError('تعذّر النسخ إلى الحافظة على هذا المتصفح.');
+    }
+  };
+
+  const copyImage = async (task: ScheduledTask) => {
+    const taskDetail = details[task.id];
+    const src = taskDetail?.last_result_image;
+    if (!src) return;
+    try {
+      const blob = await (await fetch(src)).blob();
+      const ClipboardItemCtor = (window as any).ClipboardItem;
+      if (!ClipboardItemCtor) throw new Error('ClipboardItem unavailable');
+      await navigator.clipboard.write([new ClipboardItemCtor({ [blob.type || 'image/png']: blob })]);
+      setCopiedId(`img-${task.id}`);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => setCopiedId(null), 1600);
+    } catch {
+      try {
+        await navigator.clipboard.writeText(src);
+        setNotice('تم نسخ رابط الصورة بدلاً من الصورة نفسها لأن المتصفح لا يدعم نسخ الصور.');
+      } catch {
+        setError('تعذّر نسخ الصورة على هذا المتصفح.');
+      }
+    }
+  };
+
+  const inputClass =
+    'w-full rounded-lg bg-[var(--bg-elev)] px-3 py-2 text-xs text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none focus:ring-1 focus:ring-[var(--focus-ring)]';
+  const cronUrl = typeof window !== 'undefined' ? `${window.location.origin}/api/tasks?action=cron` : '/api/tasks?action=cron';
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 md:p-6" onClick={onClose}>
+      <div
+        dir="rtl"
+        className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] shadow-2xl"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-[var(--border-color)] px-4 py-3">
+          <div className="flex items-center gap-2">
+            <CalendarClock className="h-4 w-4 text-emerald-500" />
+            <h2 className="text-sm font-semibold text-[var(--text-strong)]">المهام المجدولة</h2>
+            <span className="rounded-full bg-[var(--bg-elev)] px-1.5 text-[10px] text-[var(--text-muted)]">{tasks.length}</span>
+          </div>
+          <button onClick={onClose} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-3 overflow-y-auto p-4">
+          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3 text-[11px] leading-5 text-[var(--text-soft)]">
+            <p className="flex items-center gap-1.5 font-medium text-emerald-600 dark:text-emerald-300">
+              <ShieldCheck className="h-3.5 w-3.5" /> تعمل المهام في الخلفية حتى عند إغلاق التطبيق
+            </p>
+            <p className="mt-1">
+              ينفّذها الخادم تلقائياً ويسجّل النتيجة هنا. في خطة Vercel Hobby المجانية يعمل المجدول اليومي مرة واحدة يومياً
+              الساعة 05:00 UTC. لتنفيذ أدق (كل 6 ساعات مثلاً) اربط مجدولاً خارجياً مجانياً مثل cron-job.org على المسار
+              <span className="mx-1 rounded bg-[var(--bg-elev)] px-1 font-mono text-[10px]">{cronUrl}</span>
+              مع ترويسة <span className="rounded bg-[var(--bg-elev)] px-1 font-mono text-[10px]">Authorization: Bearer &lt;CRON_SECRET&gt;</span>.
+            </p>
+          </div>
+
+          {error && (
+            <div className="flex items-start gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-[11px] text-red-500 dark:text-red-400">
+              <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+          {notice && (
+            <div className="flex items-start gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-600 dark:text-emerald-300">
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{notice}</span>
+            </div>
+          )}
+
+          <div className="rounded-xl border border-[var(--border-color)]">
+            <button
+              type="button"
+              onClick={() => setFormOpen((open) => !open)}
+              className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-[var(--text-main)] hover:bg-[var(--bg-elev)]"
+            >
+              <span className="flex items-center gap-1.5">
+                <Plus className="h-3.5 w-3.5 text-emerald-500" /> مهمة جديدة
+              </span>
+              <span className="text-[10px] text-[var(--text-dim)]">3 مهام نشطة كحد أقصى · المنطقة الزمنية: {browserTimezone}</span>
+            </button>
+
+            {formOpen && (
+              <div className="space-y-2 border-t border-[var(--border-color)] p-3">
+                <input
+                  type="text"
+                  value={title}
+                  maxLength={120}
+                  onChange={(event) => setTitle(event.target.value)}
+                  placeholder="عنوان المهمة (مثال: ملخص أخبار الذكاء الاصطناعي اليومي)"
+                  className={inputClass}
+                />
+                <textarea
+                  value={instructions}
+                  maxLength={TASK_MAX_INSTRUCTIONS}
+                  onChange={(event) => setInstructions(event.target.value)}
+                  placeholder="تعليمات التنفيذ… ما الذي تريد أن تنجزه هذه المهمة في كل مرة؟"
+                  rows={3}
+                  className={`${inputClass} resize-none`}
+                />
+                <div className="flex items-center justify-between text-[10px] text-[var(--text-dim)]">
+                  <span>التعليمات تُنفَّذ تلقائياً في الخلفية.</span>
+                  <span>{instructions.length}/{TASK_MAX_INSTRUCTIONS}</span>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <label className="block text-[11px] text-[var(--text-soft)]">
+                    النوع
+                    <select value={taskType} onChange={(event) => setTaskType(event.target.value as ScheduledTask['task_type'])} className={`${inputClass} mt-1`}>
+                      <option value="text">نص فقط</option>
+                      <option value="text_image">نص + صورة</option>
+                    </select>
+                  </label>
+                  <label className="block text-[11px] text-[var(--text-soft)]">
+                    التكرار
+                    <select value={schedule} onChange={(event) => setSchedule(event.target.value as ScheduledTask['schedule'])} className={`${inputClass} mt-1`}>
+                      <option value="daily">يومياً</option>
+                      <option value="weekly">أسبوعياً</option>
+                      <option value="once">مرة واحدة</option>
+                    </select>
+                  </label>
+                </div>
+                <label className="block text-[11px] text-[var(--text-soft)]">
+                  رابط Webhook اختياري (https فقط، يُستدعى عند اكتمال كل تنفيذ)
+                  <div className="relative mt-1">
+                    <Link2 className="pointer-events-none absolute right-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--text-dim)]" />
+                    <input
+                      type="url"
+                      dir="ltr"
+                      value={webhook}
+                      onChange={(event) => setWebhook(event.target.value)}
+                      placeholder="https://example.com/hooks/velox"
+                      className={`${inputClass} pl-3 pr-8 text-left`}
+                    />
+                  </div>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void createTask()}
+                  disabled={saving}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-60"
+                >
+                  {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                  {saving ? 'جارٍ الإنشاء…' : 'إنشاء المهمة'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {loading ? (
+            <p className="px-2 py-6 text-center text-xs text-[var(--text-dim)]">جارٍ تحميل المهام…</p>
+          ) : tasks.length === 0 ? (
+            <p className="px-2 py-6 text-center text-xs text-[var(--text-dim)]">لا توجد مهام مجدولة بعد. أنشئ أول مهمة وسيعملها الخادم في الخلفية.</p>
+          ) : (
+            <div className="space-y-2">
+              {tasks.map((task) => {
+                const status = scheduledTaskStatus(task);
+                const taskDetail = details[task.id];
+                const running = busyId === task.id;
+                return (
+                  <div key={task.id} className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)]/40 p-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-semibold text-[var(--text-strong)]">{task.title}</p>
+                        <p className="mt-0.5 text-[10px] text-[var(--text-dim)]">
+                          {TASK_TYPE_LABELS[task.task_type]} · {TASK_SCHEDULE_LABELS[task.schedule]} · {task.timezone}
+                          {!task.is_active && ' · موقوفة'}
+                        </p>
+                      </div>
+                      <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] ${status.className}`}>{status.label}</span>
+                    </div>
+
+                    <p className="mt-2 max-h-16 overflow-hidden whitespace-pre-wrap break-words text-[11px] leading-5 text-[var(--text-soft)]">
+                      {task.instructions}
+                    </p>
+
+                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[var(--text-dim)]">
+                      <span className="inline-flex items-center gap-1">
+                        <RefreshCw className="h-3 w-3" /> آخر تشغيل: {formatTaskTime(task.last_run_at)}
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Timer className="h-3 w-3" /> القادم: {task.is_active ? formatTaskTime(task.next_run_at) : 'موقوفة'}
+                      </span>
+                      {task.webhook_url && (
+                        <span className="inline-flex items-center gap-1" title={task.webhook_url}>
+                          <Link2 className="h-3 w-3" /> Webhook{task.last_webhook_status ? ` (${task.last_webhook_status})` : ''}
+                        </span>
+                      )}
+                    </div>
+
+                    {(task.last_status === 'failed' || task.last_status === 'timeout') && task.last_error && (
+                      <p className="mt-2 rounded-lg border border-red-500/25 bg-red-500/5 px-2 py-1.5 text-[10px] leading-4 text-red-500 dark:text-red-400">
+                        السبب: {task.last_error}
+                      </p>
+                    )}
+
+                    {task.last_result && (
+                      <div className="mt-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-main)]/60 p-2">
+                        <div className="mb-1 flex items-center justify-between">
+                          <span className="text-[10px] font-medium text-[var(--text-soft)]">نتيجة آخر تشغيل</span>
+                          <button
+                            type="button"
+                            onClick={() => void copyResult(task)}
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]"
+                          >
+                            {copiedId === task.id ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                            {copiedId === task.id ? 'تم النسخ' : 'نسخ'}
+                          </button>
+                        </div>
+                        <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words font-sans text-[11px] leading-5 text-[var(--text-main)]">
+                          {task.last_result}
+                        </pre>
+                      </div>
+                    )}
+
+                    {task.task_type === 'text_image' && task.last_status === 'completed' && (
+                      <div className="mt-2">
+                        {taskDetail?.last_result_image ? (
+                          <div className="space-y-1.5">
+                            <img
+                              src={taskDetail.last_result_image}
+                              alt="نتيجة المهمة"
+                              className="max-h-56 w-full rounded-lg border border-[var(--border-color)] object-contain bg-black/20"
+                            />
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void copyImage(task)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] px-2 py-1 text-[10px] text-[var(--text-soft)] hover:bg-[var(--bg-elev)]"
+                              >
+                                {copiedId === `img-${task.id}` ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                                {copiedId === `img-${task.id}` ? 'تم النسخ' : 'نسخ الصورة'}
+                              </button>
+                              <a
+                                href={taskDetail.last_result_image}
+                                download={`velox-task-${task.id}.png`}
+                                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] px-2 py-1 text-[10px] text-[var(--text-soft)] hover:bg-[var(--bg-elev)]"
+                              >
+                                <Download className="h-3 w-3" /> تنزيل
+                              </a>
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void loadDetail(task.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] px-2 py-1 text-[10px] text-[var(--text-soft)] hover:bg-[var(--bg-elev)]"
+                          >
+                            <ImageIcon className="h-3 w-3" /> عرض صورة آخر نتيجة
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-[var(--border-color)] pt-2">
+                      <button
+                        type="button"
+                        onClick={() => void runNow(task)}
+                        disabled={running || !task.is_active}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/90 px-2.5 py-1 text-[10px] font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
+                      >
+                        {running ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
+                        {running ? 'جارٍ التشغيل…' : 'تشغيل الآن'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void toggleActive(task)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] px-2.5 py-1 text-[10px] text-[var(--text-soft)] hover:bg-[var(--bg-elev)]"
+                      >
+                        <RefreshCw className="h-3 w-3" /> {task.is_active ? 'إيقاف' : 'تفعيل'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteTask(task)}
+                        className="mr-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[10px] text-red-500 hover:bg-red-500/10 dark:text-red-400"
+                      >
+                        <Trash2 className="h-3 w-3" /> حذف
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <p className="px-1 text-[10px] leading-5 text-[var(--text-dim)]">
+            يتم التحقق من هويتك مع Supabase في كل طلب، ولا يمكن الوصول إلى مهام مستخدم آخر. الصور تُحفظ مع النتيجة وتُعرض هنا.
+            التشغيل الفوري محدود بـ 5 مرات في الساعة لكل حساب، و3 مهام نشطة كحد أقصى.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   // The profile blob is sealed with AES-GCM, so it can only be loaded asynchronously
   // (and, when a PIN is configured, only after the vault is unlocked).
@@ -956,6 +1520,7 @@ export default function App() {
   const [revealingId, setRevealingId] = useState<string | null>(null);
   const [personaId, setPersonaId] = useState<string>(() => safeStorageGet(PERSONA_KEY) || 'general');
   const [galleryOpen, setGalleryOpen] = useState(false);
+  const [tasksOpen, setTasksOpen] = useState(false);
   const [promptLibOpen, setPromptLibOpen] = useState(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
 
@@ -2460,6 +3025,14 @@ export default function App() {
             <span>معرض صوري</span>
             <span className="mr-auto rounded-full bg-[var(--bg-elev)] px-1.5 text-[10px] text-[var(--text-muted)]">{galleryImages.length}</span>
           </button>
+          <button
+            onClick={() => { setTasksOpen(true); setSidebarOpen(false); }}
+            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm text-[var(--text-main)] transition-colors hover:bg-[var(--bg-elev)]"
+          >
+            <CalendarClock className="h-4 w-4" />
+            <span>المهام المجدولة</span>
+            <span className="mr-auto rounded-full bg-emerald-500/15 px-1.5 text-[10px] text-emerald-600 dark:text-emerald-300">AI</span>
+          </button>
           {installEvent && (
             <button
               onClick={() => void promptInstall()}
@@ -2976,6 +3549,8 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {tasksOpen && <ScheduledTasksModal onClose={() => setTasksOpen(false)} />}
 
       {settingsOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">

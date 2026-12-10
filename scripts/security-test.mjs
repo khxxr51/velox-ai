@@ -58,6 +58,35 @@ globalThis.localStorage = {
 process.env.SUPABASE_URL = 'https://bzuffzoguoknpkfygbuf.supabase.co';
 process.env.SUPABASE_ANON_KEY = 'test-anon-key-0123456789abcdef';
 delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+process.env.GEMINI_API_KEY = 'test-gemini-key';
+process.env.CRON_SECRET = 'test-cron-secret-0123456789';
+process.env.CLOUDFLARE_ACCOUNT_ID = 'test-cloudflare-account';
+process.env.CLOUDFLARE_API_TOKEN = 'test-cloudflare-token';
+
+// ---------- scheduled-tasks stand-ins ----------
+
+// public.user_tasks stand-in: one shared store behind every simulated serverless instance.
+const taskStore = new Map();
+const finishCalls = [];
+const webhookCalls = [];
+let claimDueMode = 'auto'; // 'auto' | 'none'
+let geminiMode = 'ok'; // 'ok' | 'fail' | 'fallback_then_hang'
+let cloudflareMode = 'ok'; // 'ok' | 'fail'
+let webhookMode = 'ok'; // 'ok' | 'redirect'
+
+// Deterministic DNS answers for the webhook SSRF checks (node:dns/promises is aliased to a
+// stub at bundle time, so no real resolver or network is involved).
+globalThis.__veloxDnsResults = {
+  'hooks.example.com': [{ address: '93.184.216.34' }],
+  'flip.example.com': [{ address: '93.184.216.34' }],
+  'rebind.example.com': [{ address: '93.184.216.34' }, { address: '127.0.0.1' }],
+  'private.example.com': [{ address: '10.0.0.5' }],
+};
+globalThis.__veloxDnsCalls = 0;
+
+// 1x1 transparent PNG, enough for a data URL result.
+const SMALL_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 // check_rate_limit RPC behaviour for the next scenario: 'allowed' | 'limited' | 'error' | 'bad' | 'shared'
 let rpcMode = 'allowed';
@@ -93,6 +122,7 @@ const OWNER_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_ID = '22222222-2222-4222-8222-222222222222';
 
 const VALID_TOKEN = makeJwt({ sub: OWNER_ID, exp: nowSec + 3600 });
+const OTHER_TOKEN = makeJwt({ sub: OTHER_ID, exp: nowSec + 3600 });
 const EXPIRED_TOKEN = makeJwt({ sub: OWNER_ID, exp: nowSec - 60 });
 const REVOKED_TOKEN = makeJwt({ sub: OWNER_ID, exp: nowSec + 3600, jti: 'revoked' });
 // Tokens added here between two requests simulate a sign-out / server-side revocation.
@@ -112,6 +142,33 @@ globalThis.fetch = async (input, init = {}) => {
   } catch {
     return realFetch(input, init);
   }
+
+  // Gemini REST and the @google/genai stand-in both end up here through the same interceptor.
+  if (parsed.hostname === 'generativelanguage.googleapis.com') {
+    if (geminiMode === 'fail') return jsonResponse(503, { error: 'model unavailable' });
+    if (geminiMode === 'fallback_then_hang') {
+      if (parsed.pathname.includes('3.5-flash-lite')) return jsonResponse(503, { error: 'model unavailable' });
+      return new Promise(() => {}); // never settles: the handler must hit its own step timeout
+    }
+    return jsonResponse(200, {
+      candidates: [{ content: { role: 'model', parts: [{ text: 'ملخص تجريبي لأخبار التقنية اليوم.' }] } }],
+    });
+  }
+  if (parsed.hostname === 'api.cloudflare.com') {
+    if (cloudflareMode === 'fail') return jsonResponse(500, { success: false });
+    return jsonResponse(200, { success: true, result: { image: SMALL_PNG_BASE64 } });
+  }
+  if (parsed.hostname === 'hooks.example.com' || parsed.hostname === 'flip.example.com') {
+    webhookCalls.push({
+      hostname: parsed.hostname,
+      url,
+      redirect: init.redirect,
+      body: typeof init.body === 'string' ? init.body : '',
+    });
+    if (webhookMode === 'redirect') return new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/private' } });
+    return jsonResponse(200, { ok: true });
+  }
+
   if (!parsed.hostname.endsWith('supabase.co')) return realFetch(input, init);
 
   if (parsed.pathname === '/auth/v1/user') {
@@ -143,6 +200,147 @@ globalThis.fetch = async (input, init = {}) => {
   if (parsed.pathname.startsWith('/rest/v1/user_chats')) {
     return jsonResponse(200, []);
   }
+
+  // ---------- public.user_tasks REST (RLS is emulated by scoping every query to the token) ----------
+  if (parsed.pathname === '/rest/v1/user_tasks') {
+    const method = (init.method || 'GET').toUpperCase();
+    const headers = new Headers(init.headers || {});
+    const token = (headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    const serviceToken = token === process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const queryUser = (parsed.searchParams.get('user_id') || '').replace(/^eq\./, '');
+    const userId = serviceToken ? queryUser : subOf(token);
+    if (!userId) return jsonResponse(401, { message: 'unauthorized' });
+    const idFilter = (parsed.searchParams.get('id') || '').replace(/^eq\./, '');
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+    const owned = () =>
+      [...taskStore.values()]
+        .filter((row) => row.user_id === userId && (!idFilter || row.id === idFilter))
+        .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+
+    if (method === 'GET') {
+      let rows = owned();
+      if (parsed.searchParams.get('is_active') === 'eq.true') rows = rows.filter((row) => row.is_active);
+      const select = parsed.searchParams.get('select') || '*';
+      if (select === 'id') return jsonResponse(200, rows.map((row) => ({ id: row.id })));
+      if (select === '*') return jsonResponse(200, rows);
+      return jsonResponse(
+        200,
+        rows.map((row) => {
+          const copy = { ...row };
+          delete copy.last_result_image;
+          return copy;
+        }),
+      );
+    }
+    if (method === 'POST') {
+      if (!body || body.user_id !== userId) return jsonResponse(403, { code: '42501', message: 'row-level security' });
+      const activeCount = [...taskStore.values()].filter((row) => row.user_id === userId && row.is_active).length;
+      if (body.is_active && activeCount >= 3) {
+        return jsonResponse(400, { code: 'P0001', message: 'task_limit_reached' });
+      }
+      const nowIso = new Date().toISOString();
+      const row = {
+        id: crypto.randomUUID(),
+        ...body,
+        is_running: false,
+        run_id: null,
+        locked_until: null,
+        next_run_at: nowIso,
+        last_run_at: null,
+        last_status: null,
+        last_result: null,
+        last_result_image: null,
+        last_error: null,
+        last_webhook_status: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      taskStore.set(row.id, row);
+      return jsonResponse(201, [row]);
+    }
+    if (method === 'PATCH') {
+      const rows = owned();
+      if (!rows.length) return jsonResponse(200, []);
+      const row = rows[0];
+      for (const [key, value] of Object.entries(body || {})) {
+        if (key !== 'user_id') row[key] = value;
+      }
+      row.updated_at = new Date().toISOString();
+      return jsonResponse(200, [row]);
+    }
+    if (method === 'DELETE') {
+      const rows = owned();
+      rows.forEach((row) => taskStore.delete(row.id));
+      return jsonResponse(200, rows);
+    }
+    return jsonResponse(405, { message: 'method not allowed' });
+  }
+
+  // ---------- claim/finish RPCs, reachable with the service key only ----------
+  if (parsed.pathname.startsWith('/rest/v1/rpc/') && ['claim_due_task', 'claim_task_run', 'finish_task_run'].includes(parsed.pathname.slice('/rest/v1/rpc/'.length))) {
+    const rpcName = parsed.pathname.slice('/rest/v1/rpc/'.length);
+    const headers = new Headers(init.headers || {});
+    const token = (headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    if (token !== process.env.SUPABASE_SERVICE_ROLE_KEY) return jsonResponse(401, { message: 'service role required' });
+    const args = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+    const now = Date.now();
+    const locked = (row) => row.is_running && row.locked_until && Date.parse(row.locked_until) > now;
+    const claimRow = (row, lockSeconds) => {
+      const runId = crypto.randomUUID();
+      row.is_running = true;
+      row.run_id = runId;
+      row.locked_until = new Date(now + (lockSeconds || 300) * 1000).toISOString();
+      row.last_status = 'running';
+      row.last_run_at = new Date(now).toISOString();
+      row.last_error = null;
+      return {
+        id: row.id,
+        user_id: row.user_id,
+        title: row.title,
+        instructions: row.instructions,
+        task_type: row.task_type,
+        schedule: row.schedule,
+        timezone: row.timezone,
+        webhook_url: row.webhook_url,
+        run_id: runId,
+        locked_until: row.locked_until,
+      };
+    };
+
+    if (rpcName === 'claim_task_run') {
+      const row = taskStore.get(args.p_task_id);
+      if (!row || row.user_id !== args.p_user_id || !row.is_active || locked(row)) return jsonResponse(200, null);
+      return jsonResponse(200, claimRow(row, args.p_lock_seconds));
+    }
+    if (rpcName === 'claim_due_task') {
+      if (claimDueMode !== 'auto') return jsonResponse(200, null);
+      const row = [...taskStore.values()].find(
+        (item) =>
+          item.is_active &&
+          !locked(item) &&
+          (!item.next_run_at || Date.parse(item.next_run_at) <= now),
+      );
+      if (!row) return jsonResponse(200, null);
+      return jsonResponse(200, claimRow(row, args.p_lock_seconds));
+    }
+    // finish_task_run: only the invocation that still owns run_id may write the outcome.
+    const row = taskStore.get(args.p_task_id);
+    if (!row || !args.p_run_id || row.run_id !== args.p_run_id) return jsonResponse(200, false);
+    row.is_running = false;
+    row.run_id = null;
+    row.locked_until = null;
+    row.last_status = args.p_status;
+    row.last_result = args.p_result ?? null;
+    row.last_result_image = args.p_result_image ?? null;
+    row.last_error = args.p_error ?? null;
+    row.last_webhook_status = args.p_webhook_status ?? null;
+    if (args.p_next_run_at) row.next_run_at = args.p_next_run_at;
+    if (args.p_deactivate) row.is_active = false;
+    row.updated_at = new Date().toISOString();
+    finishCalls.push({ taskId: row.id, runId: args.p_run_id, status: args.p_status });
+    return jsonResponse(200, true);
+  }
+
   return jsonResponse(404, {});
 };
 
@@ -184,11 +382,83 @@ process.on('exit', () => {
     // Temp dir cleanup is best-effort.
   }
 });
+// The scheduled-tasks handler resolves webhook hosts through node:dns/promises. Aliasing the
+// module to a table-driven stub keeps the SSRF checks deterministic and network-free.
+function dnsStubPlugin() {
+  return {
+    name: 'dns-stub',
+    setup(build_) {
+      build_.onResolve({ filter: /^node:dns\/promises$/ }, () => ({ path: 'dns-stub', namespace: 'velox-dns-stub' }));
+      build_.onLoad({ filter: /.*/, namespace: 'velox-dns-stub' }, () => ({
+        loader: 'js',
+        contents: `
+export async function lookup(hostname) {
+  const table = globalThis.__veloxDnsResults || {};
+  const records = table[String(hostname || '').toLowerCase()];
+  if (!records || !records.length) {
+    const error = new Error('getaddrinfo ENOTFOUND ' + hostname);
+    error.code = 'ENOTFOUND';
+    throw error;
+  }
+  globalThis.__veloxDnsCalls = (globalThis.__veloxDnsCalls || 0) + 1;
+  return records.map((record) => ({ address: record.address, family: record.address.includes(':') ? 6 : 4 }));
+}
+`,
+      }));
+    },
+  };
+}
+
+// @google/genai is resolved to a minimal in-suite stand-in (the real SDK is never loaded), so
+// scheduled-task generation exercises the same fetch interceptor as everything else.
+function genaiStubPlugin() {
+  return {
+    name: 'genai-stub',
+    setup(build_) {
+      build_.onResolve({ filter: /^@google\/genai$/ }, () => ({ path: 'genai-stub', namespace: 'velox-genai-stub' }));
+      build_.onLoad({ filter: /.*/, namespace: 'velox-genai-stub' }, () => ({
+        loader: 'js',
+        contents: `
+export class GoogleGenAI {
+  constructor(options = {}) {
+    this.apiKey = options.apiKey;
+  }
+  get models() {
+    const apiKey = this.apiKey;
+    return {
+      async generateContent(params) {
+        const url =
+          'https://generativelanguage.googleapis.com/v1beta/models/' +
+          encodeURIComponent(params.model) +
+          ':generateContent?key=' +
+          encodeURIComponent(apiKey || '');
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ contents: params.contents, config: params.config }),
+        });
+        if (!response.ok) {
+          const error = new Error('gemini http ' + response.status);
+          error.status = response.status;
+          throw error;
+        }
+        return response.json();
+      },
+    };
+  }
+}
+`,
+      }));
+    },
+  };
+}
+
 await build({
   entryPoints: {
     chat: path.join(root, 'api/chat.ts'),
     image: path.join(root, 'api/image.ts'),
     auth: path.join(root, 'api/auth.ts'),
+    tasks: path.join(root, 'api/tasks.ts'),
     vault: path.join(root, 'src/lib/cryptoStorage.ts'),
   },
   bundle: true,
@@ -197,13 +467,13 @@ await build({
   target: 'node20',
   outdir: bundleDir,
   logLevel: 'silent',
-  // Lazily imported by /api/chat only inside generation paths; never needed by these checks.
-  external: ['@google/genai'],
+  plugins: [dnsStubPlugin(), genaiStubPlugin()],
 });
 
 const chatHandler = (await import(pathToFileURL(path.join(bundleDir, 'chat.js')).href)).default;
 const imageHandler = (await import(pathToFileURL(path.join(bundleDir, 'image.js')).href)).default;
 const authHandler = (await import(pathToFileURL(path.join(bundleDir, 'auth.js')).href)).default;
+const tasksHandler = (await import(pathToFileURL(path.join(bundleDir, 'tasks.js')).href)).default;
 const vault = await import(pathToFileURL(path.join(bundleDir, 'vault.js')).href);
 
 // A second, independent copy of /api/chat with its own in-memory buckets. It shares the mocked
@@ -793,6 +1063,356 @@ const webNoop = await vault.migrateStoredEnvelope(WEB_KEY, '1234');
 check('migration is skipped without a native keystore', webNoop.migrated === false && webNoop.reason === 'native-unavailable');
 check('skipped migration leaves web storage untouched', localStorage.getItem(WEB_KEY) === rollbackEnvelope);
 
+// ===================== scheduled AI tasks (/api/tasks) =====================
+
+const TASK_TIMEOUT_USER = '33333333-3333-4333-8333-333333333333';
+const TASK_WEBHOOK_USER = '44444444-4444-4444-8444-444444444444';
+const TASK_LIMIT_USER = '55555555-5555-4555-8555-555555555555';
+const TASK_CRON_USER = '66666666-6666-4666-8666-666666666666';
+const timeoutToken = makeJwt({ sub: TASK_TIMEOUT_USER, exp: nowSec + 3600 });
+const webhookToken = makeJwt({ sub: TASK_WEBHOOK_USER, exp: nowSec + 3600 });
+const limitToken = makeJwt({ sub: TASK_LIMIT_USER, exp: nowSec + 3600 });
+const cronTaskToken = makeJwt({ sub: TASK_CRON_USER, exp: nowSec + 3600 });
+
+const asToken = (token) => ({ authorization: `Bearer ${token}` });
+const taskBody = (overrides = {}) => ({
+  title: 'ملخص تقني يومي',
+  instructions: 'لخّص أهم أخبار التقنية العالمية في خمس نقاط قصيرة.',
+  task_type: 'text',
+  schedule: 'daily',
+  timezone: 'Asia/Riyadh',
+  ...overrides,
+});
+const storeRow = (id) => taskStore.get(id);
+
+const tasksNoAuth = await callHandler(tasksHandler, { method: 'GET', headers: {} });
+check('/api/tasks rejects GET without a token (401)', tasksNoAuth.statusCode === 401, `got ${tasksNoAuth.statusCode}`);
+
+const tasksBadToken = await callHandler(tasksHandler, { method: 'GET', headers: asToken(EXPIRED_TOKEN) });
+check('/api/tasks rejects an expired token (401)', tasksBadToken.statusCode === 401, `got ${tasksBadToken.statusCode}`);
+
+const created = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(VALID_TOKEN),
+  body: taskBody(),
+});
+const ownerTaskId = created.payload?.task?.id;
+check(
+  'creates a task owned by the verified token subject',
+  created.statusCode === 201 && created.payload?.task?.user_id === OWNER_ID && created.payload?.task?.is_running === false,
+  `got ${created.statusCode}`,
+);
+check(
+  'a newly created task starts active with no execution state',
+  created.payload?.task?.is_active === true &&
+    created.payload?.task?.run_id === null &&
+    created.payload?.task?.last_status === null,
+);
+
+const internalBody = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(VALID_TOKEN),
+  body: taskBody({ is_running: true, run_id: '00000000-0000-4000-8000-000000000000', last_status: 'completed' }),
+});
+check('rejects client-supplied internal execution fields (400)', internalBody.statusCode === 400, `got ${internalBody.statusCode}`);
+
+const forgedOwner = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(VALID_TOKEN),
+  body: taskBody({ user_id: OTHER_ID }),
+});
+check('rejects a client-supplied user_id instead of trusting it (400)', forgedOwner.statusCode === 400, `got ${forgedOwner.statusCode}`);
+
+const longInstructions = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(VALID_TOKEN),
+  body: taskBody({ instructions: 'ا'.repeat(1501) }),
+});
+check('rejects instructions longer than 1500 characters (400)', longInstructions.statusCode === 400, `got ${longInstructions.statusCode}`);
+
+const listOwner = await callHandler(tasksHandler, { method: 'GET', headers: asToken(VALID_TOKEN) });
+check(
+  'lists only the caller tasks',
+  listOwner.statusCode === 200 && Array.isArray(listOwner.payload?.tasks) && listOwner.payload.tasks.every((task) => task.id !== undefined),
+  `got ${listOwner.statusCode}`,
+);
+
+// IDOR: another signed-in user can neither read by id, modify, delete nor run the task.
+const ownerTaskIdPath = { query: { id: ownerTaskId }, url: `/api/tasks?id=${ownerTaskId}` };
+const idorRead = await callHandler(tasksHandler, { method: 'GET', headers: asToken(OTHER_TOKEN), ...ownerTaskIdPath });
+check("IDOR: reading another user's task by id is 404", idorRead.statusCode === 404, `got ${idorRead.statusCode}`);
+
+const idorPatch = await callHandler(tasksHandler, {
+  method: 'PATCH',
+  headers: asToken(OTHER_TOKEN),
+  body: { title: 'محاولة تعديل' },
+  ...ownerTaskIdPath,
+});
+check("IDOR: PATCH of another user's task is 404", idorPatch.statusCode === 404, `got ${idorPatch.statusCode}`);
+
+const idorDelete = await callHandler(tasksHandler, { method: 'DELETE', headers: asToken(OTHER_TOKEN), ...ownerTaskIdPath });
+check("IDOR: DELETE of another user's task is 404", idorDelete.statusCode === 404, `got ${idorDelete.statusCode}`);
+check('the IDOR attempts left the owner row untouched', storeRow(ownerTaskId)?.title === 'ملخص تقني يومي');
+
+const idorRun = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(OTHER_TOKEN),
+  query: { action: 'run', id: ownerTaskId },
+  url: `/api/tasks?action=run&id=${ownerTaskId}`,
+});
+check("IDOR: immediate run of another user's task is 404", idorRun.statusCode === 404, `got ${idorRun.statusCode}`);
+
+const ownerPatch = await callHandler(tasksHandler, {
+  method: 'PATCH',
+  headers: asToken(VALID_TOKEN),
+  body: { title: 'ملخص تقني أسبوعي' },
+  ...ownerTaskIdPath,
+});
+check('the owner can update the task (200)', ownerPatch.statusCode === 200 && ownerPatch.payload?.task?.title === 'ملخص تقني أسبوعي', `got ${ownerPatch.statusCode}`);
+
+// Immediate run: happy path generates text, persists the outcome and releases the lease.
+geminiMode = 'ok';
+const runOk = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(VALID_TOKEN),
+  query: { action: 'run', id: ownerTaskId },
+  url: `/api/tasks?action=run&id=${ownerTaskId}`,
+});
+const runRow = storeRow(ownerTaskId);
+check(
+  'immediate run completes and stores the result',
+  runOk.statusCode === 200 && runOk.payload?.status === 'completed' && /ملخص تجريبي/.test(runRow?.last_result || ''),
+  `got ${runOk.statusCode} / ${runOk.payload?.status}`,
+);
+check(
+  'the 5-minute lease is released after the run and next_run_at moves forward',
+  runRow?.is_running === false && runRow?.run_id === null && runRow?.locked_until === null && Date.parse(runRow?.next_run_at) > Date.now(),
+);
+
+// The lock blocks a second concurrent execution: a held lease yields 409, not a duplicate run.
+runRow.is_running = true;
+runRow.run_id = '99999999-9999-4999-8999-999999999999';
+runRow.locked_until = new Date(Date.now() + 120_000).toISOString();
+const runLocked = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(VALID_TOKEN),
+  query: { action: 'run', id: ownerTaskId },
+  url: `/api/tasks?action=run&id=${ownerTaskId}`,
+});
+check('a held run_id lock rejects a duplicate concurrent run (409)', runLocked.statusCode === 409, `got ${runLocked.statusCode}`);
+runRow.is_running = false;
+runRow.run_id = null;
+runRow.locked_until = null;
+
+rpcMode = 'limited';
+const runLimited = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(VALID_TOKEN),
+  query: { action: 'run', id: ownerTaskId },
+  url: `/api/tasks?action=run&id=${ownerTaskId}`,
+});
+check('immediate runs are rate limited (429)', runLimited.statusCode === 429, `got ${runLimited.statusCode}`);
+rpcMode = 'allowed';
+
+// Timeout: the first model fails fast and the second hangs past the 7s step timeout. The run
+// must end as 'timeout', release the lease, keep the task and record why it stopped.
+const timeoutTask = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(timeoutToken),
+  body: taskBody({ title: 'مهمة مهلة' }),
+});
+const timeoutTaskId = timeoutTask.payload?.task?.id;
+geminiMode = 'fallback_then_hang';
+const startedAt = Date.now();
+const timedOut = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(timeoutToken),
+  query: { action: 'run', id: timeoutTaskId },
+  url: `/api/tasks?action=run&id=${timeoutTaskId}`,
+});
+const elapsed = Date.now() - startedAt;
+geminiMode = 'ok';
+const timeoutRow = storeRow(timeoutTaskId);
+check(
+  'a generation timeout ends the run as timeout well under the 60s function limit',
+  timedOut.statusCode === 200 && timedOut.payload?.status === 'timeout' && elapsed < 25_000,
+  `got ${timedOut.statusCode} / ${timedOut.payload?.status} in ${elapsed}ms`,
+);
+check(
+  'a timed-out run releases the lease, stays active and records the reason',
+  timeoutRow?.is_running === false && timeoutRow?.run_id === null && timeoutRow?.is_active === true && timeoutRow?.last_status === 'timeout' && Boolean(timeoutRow?.last_error),
+);
+check(
+  'finish_task_run was called for the timeout with the matching run_id',
+  finishCalls.some((call) => call.taskId === timeoutTaskId && call.status === 'timeout'),
+);
+
+// ---------- webhook SSRF / DNS-rebinding / redirect defenses ----------
+const rejectedWebhooks = [
+  'http://hooks.example.com/velox',
+  'https://127.0.0.1/hook',
+  'https://10.0.0.1/hook',
+  'https://192.168.1.10/hook',
+  'https://localhost/hook',
+  'https://[::1]/hook',
+  'https://private.example.com/hook',
+  'https://rebind.example.com/hook',
+  'https://hooks.example.com:8443/hook',
+];
+for (const webhook of rejectedWebhooks) {
+  const attempt = await callHandler(tasksHandler, {
+    method: 'POST',
+    headers: asToken(webhookToken),
+    body: taskBody({ webhook_url: webhook }),
+  });
+  check(`webhook rejected: ${webhook}`, attempt.statusCode === 400, `got ${attempt.statusCode}`);
+}
+
+const webhookTask = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(webhookToken),
+  body: taskBody({ title: 'مهمة Webhook', webhook_url: 'https://hooks.example.com/velox' }),
+});
+const webhookTaskId = webhookTask.payload?.task?.id;
+check('a public https webhook is accepted', webhookTask.statusCode === 201, `got ${webhookTask.statusCode}`);
+
+const webhookRun = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(webhookToken),
+  query: { action: 'run', id: webhookTaskId },
+  url: `/api/tasks?action=run&id=${webhookTaskId}`,
+});
+const goodHook = webhookCalls.find((call) => call.hostname === 'hooks.example.com');
+check(
+  'completed runs post to the webhook with redirects disabled and a JSON body',
+  webhookRun.payload?.status === 'completed' && goodHook?.redirect === 'error' && goodHook.body.includes('task.completed'),
+);
+check('the successful webhook delivery is recorded', storeRow(webhookTaskId)?.last_webhook_status === 'sent');
+
+// DNS rebinding at send time: the host resolved to a public address at create time, but the
+// second (pre-send) resolution returns a private address, so delivery must be blocked.
+const flipTask = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(webhookToken),
+  body: taskBody({ title: 'مهمة Flip', timezone: 'Europe/London', webhook_url: 'https://flip.example.com/velox' }),
+});
+const flipTaskId = flipTask.payload?.task?.id;
+globalThis.__veloxDnsResults['flip.example.com'] = [{ address: '10.0.0.1' }];
+const flipRun = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(webhookToken),
+  query: { action: 'run', id: flipTaskId },
+  url: `/api/tasks?action=run&id=${flipTaskId}`,
+});
+check('a webhook whose DNS flips to a private IP is blocked at send time', flipRun.payload?.status === 'completed' && storeRow(flipTaskId)?.last_webhook_status === 'blocked');
+check('the rebound host is never contacted', !webhookCalls.some((call) => call.hostname === 'flip.example.com'));
+globalThis.__veloxDnsResults['flip.example.com'] = [{ address: '93.184.216.34' }];
+
+webhookMode = 'redirect';
+const redirectTask = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(webhookToken),
+  body: taskBody({ title: 'مهمة Redirect', timezone: 'Europe/London', webhook_url: 'https://hooks.example.com/redirect' }),
+});
+const redirectTaskId = redirectTask.payload?.task?.id;
+await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(webhookToken),
+  query: { action: 'run', id: redirectTaskId },
+  url: `/api/tasks?action=run&id=${redirectTaskId}`,
+});
+webhookMode = 'ok';
+check(
+  'a redirecting webhook is never followed and is recorded as a failed HTTP status',
+  /^http_3\d\d$/.test(storeRow(redirectTaskId)?.last_webhook_status || ''),
+  storeRow(redirectTaskId)?.last_webhook_status,
+);
+
+// Three active tasks per user is the hard cap.
+let limitCreated = 0;
+for (let index = 0; index < 3; index += 1) {
+  const attempt = await callHandler(tasksHandler, {
+    method: 'POST',
+    headers: asToken(limitToken),
+    body: taskBody({ title: `مهمة ${index + 1}` }),
+  });
+  if (attempt.statusCode === 201) limitCreated += 1;
+}
+const overLimit = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(limitToken),
+  body: taskBody({ title: 'المهمة الرابعة' }),
+});
+check('a fourth active task is refused (400)', limitCreated === 3 && overLimit.statusCode === 400, `got ${overLimit.statusCode}`);
+
+// ---------- cron runner ----------
+taskStore.clear();
+finishCalls.length = 0;
+const cronTask = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(cronTaskToken),
+  body: taskBody({ title: 'مهمة الكرون' }),
+});
+const cronTaskId = cronTask.payload?.task?.id;
+
+const cronWrong = await callHandler(tasksHandler, {
+  method: 'GET',
+  headers: { authorization: 'Bearer wrong-cron-secret' },
+  query: { action: 'cron' },
+  url: '/api/tasks?action=cron',
+});
+check('cron rejects a wrong CRON_SECRET (401)', cronWrong.statusCode === 401, `got ${cronWrong.statusCode}`);
+
+const savedCronSecret = process.env.CRON_SECRET;
+delete process.env.CRON_SECRET;
+const cronUnconfigured = await callHandler(tasksHandler, {
+  method: 'GET',
+  headers: { authorization: 'Bearer wrong-cron-secret' },
+  query: { action: 'cron' },
+  url: '/api/tasks?action=cron',
+});
+check('cron fails closed when CRON_SECRET is missing (503)', cronUnconfigured.statusCode === 503, `got ${cronUnconfigured.statusCode}`);
+process.env.CRON_SECRET = savedCronSecret;
+
+claimDueMode = 'none';
+const cronIdle = await callHandler(tasksHandler, {
+  method: 'GET',
+  headers: { authorization: `Bearer ${savedCronSecret}` },
+  query: { action: 'cron' },
+  url: '/api/tasks?action=cron',
+});
+check('cron with no due task processes nothing (200)', cronIdle.statusCode === 200 && cronIdle.payload?.processed === 0, `got ${cronIdle.statusCode}`);
+
+claimDueMode = 'auto';
+const cronRun = await callHandler(tasksHandler, {
+  method: 'GET',
+  headers: { authorization: `Bearer ${savedCronSecret}` },
+  query: { action: 'cron' },
+  url: '/api/tasks?action=cron',
+});
+check(
+  'cron claims the due task atomically and completes it once',
+  cronRun.statusCode === 200 &&
+    cronRun.payload?.processed === 1 &&
+    cronRun.payload?.results?.[0]?.taskId === cronTaskId &&
+    cronRun.payload?.results?.[0]?.status === 'completed',
+  JSON.stringify(cronRun.payload),
+);
+check('the cron run persisted the result through finish_task_run', storeRow(cronTaskId)?.last_status === 'completed' && finishCalls.length === 1);
+
+const cronMethod = await callHandler(tasksHandler, {
+  method: 'PATCH',
+  headers: { authorization: `Bearer ${savedCronSecret}` },
+  query: { action: 'cron' },
+  url: '/api/tasks?action=cron',
+});
+check('cron rejects unsupported methods (405)', cronMethod.statusCode === 405, `got ${cronMethod.statusCode}`);
+
+// Cleanup so later sections see the original store.
+taskStore.clear();
+finishCalls.length = 0;
+webhookCalls.length = 0;
+
 // ===================== live RLS check (separate Supabase test project only) =====================
 // This one runs against a real database, so it only executes when a dedicated TEST project
 // with dedicated TEST accounts is configured. Pointing it at the production project is
@@ -987,12 +1607,12 @@ check(
     androidSource.includes('"UNKNOWN"'),
 );
 
-const apiSource = `${await readIfExists('api/chat.ts')}\n${await readIfExists('api/image.ts')}\n${await readIfExists('api/auth.ts')}`;
+const apiSource = `${await readIfExists('api/chat.ts')}\n${await readIfExists('api/image.ts')}\n${await readIfExists('api/auth.ts')}\n${await readIfExists('api/tasks.ts')}`;
 check('API sources no longer contain the bypass constant', !apiSource.includes('velox-official-app-2026'));
 check(
   'API tokens are re-verified with Supabase on every request (no token cache)',
   !/tokenCache|TOKEN_CACHE_TTL_MS|TOKEN_CACHE_MAX/.test(apiSource) &&
-    (apiSource.match(/\/auth\/v1\/user/g) || []).length >= 3,
+    (apiSource.match(/\/auth\/v1\/user/g) || []).length >= 4,
 );
 check(
   'service role key is only read server-side',
@@ -1004,21 +1624,48 @@ check('API sources never read the browser-exposed VITE_GEMINI_API_KEY', !apiSour
 
 const rateKeyCalls = (apiSource.match(/p_key:\s*rateKey\(/g) || []).length;
 check(
-  'all three API routes normalize the RPC p_key with rateKey()',
-  rateKeyCalls === 3 && !apiSource.includes('p_key: `${scope}'),
+  'all four API routes normalize the RPC p_key with rateKey()',
+  rateKeyCalls === 4 && !apiSource.includes('p_key: `${scope}'),
   `p_key: rateKey( occurrences: ${rateKeyCalls}`,
 );
 
 const rateLimitSql = (await readIfExists('supabase/migrations/20261209235500_global_rate_limit.sql')) || '';
 check('check_rate_limit rejects p_key longer than 120 characters', rateLimitSql.includes('length(p_key) > 120'));
 
+const tasksSql = (await readIfExists('supabase/migrations/20261210150000_scheduled_ai_tasks.sql')) || '';
+check(
+  'the tasks migration forces owner-only RLS',
+  /enable row level security/i.test(tasksSql) &&
+    /force row level security/i.test(tasksSql) &&
+    /auth\.uid\(\) = user_id/.test(tasksSql),
+);
+check(
+  'the tasks migration locks claim/finish RPCs to service_role',
+  /claim_due_task/.test(tasksSql) &&
+    /claim_task_run/.test(tasksSql) &&
+    /finish_task_run/.test(tasksSql) &&
+    /for update skip locked/i.test(tasksSql) &&
+    /to service_role/i.test(tasksSql) &&
+    /revoke all on function/i.test(tasksSql),
+);
+check(
+  'the tasks migration caps active tasks per user',
+  /enforce_active_task_limit/.test(tasksSql) && /task_limit_reached/.test(tasksSql),
+);
+
+const vercelConfig = (await readIfExists('vercel.json')) || '';
+check(
+  'vercel.json schedules the daily cron against the tasks endpoint',
+  /"path"\s*:\s*"\/api\/tasks\?action=cron"/.test(vercelConfig) && /"schedule"\s*:\s*"0 5 \* \* \*"/.test(vercelConfig),
+);
+
 const publicSw = (await readIfExists('public/sw.js')) || '';
-check("public/sw.js cache name is 'velox-v62'", /CACHE_NAME\s*=\s*'velox-v62'/.test(publicSw));
+check("public/sw.js cache name is 'velox-v65'", /CACHE_NAME\s*=\s*'velox-v65'/.test(publicSw));
 
 const androidSwPath = 'android/app/src/main/assets/public/sw.js';
 const androidSw = await readIfExists(androidSwPath);
 if (androidSw !== null) {
-  check('android web assets were synced from the velox-v62 build', /CACHE_NAME\s*=\s*'velox-v62'/.test(androidSw));
+  check('android web assets were synced from the velox-v65 build', /CACHE_NAME\s*=\s*'velox-v65'/.test(androidSw));
 } else {
   console.log('SKIP  Android web assets not present in this checkout (android assets/public/sw.js missing).');
 }
