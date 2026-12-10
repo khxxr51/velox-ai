@@ -8,7 +8,7 @@
 //   GET    /api/tasks               list the caller's tasks (no image payload)
 //   GET    /api/tasks?id=<uuid>     one task including its last result image
 //   POST   /api/tasks               create a task (max 3 active per user)
-//   PATCH  /api/tasks?id=<uuid>     update title/instructions/type/schedule/timezone/webhook/is_active
+//   PATCH  /api/tasks?id=<uuid>     update title/instructions/type/schedule/timezone/preferred_time/webhook/is_active
 //   DELETE /api/tasks?id=<uuid>     delete a task
 //   POST   /api/tasks?action=run&id=<uuid>   immediate run (5 runs/hour, atomic claim lock)
 //   GET|POST /api/tasks?action=cron          daily scheduler entry point (CRON_SECRET only)
@@ -24,6 +24,7 @@
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
+import { request as httpsRequest } from 'node:https';
 import type { GoogleGenAI } from '@google/genai';
 
 type HeaderGetter = (name: string) => string | null;
@@ -92,7 +93,7 @@ const INTERNAL_FIELDS = [
   'updated_at',
 ];
 
-const UPDATE_FIELDS = ['title', 'instructions', 'task_type', 'schedule', 'timezone', 'webhook_url', 'is_active'];
+const UPDATE_FIELDS = ['title', 'instructions', 'task_type', 'schedule', 'timezone', 'preferred_time', 'webhook_url', 'is_active'];
 
 const LIST_FIELDS = [
   'id',
@@ -101,6 +102,7 @@ const LIST_FIELDS = [
   'task_type',
   'schedule',
   'timezone',
+  'preferred_time',
   'webhook_url',
   'is_active',
   'is_running',
@@ -309,12 +311,24 @@ function cleanTitle(value: unknown): string | null {
 }
 
 const TIMEZONE_PATTERN = /^[A-Za-z0-9_+\-/]{1,64}$/;
+const PREFERRED_TIME_PATTERN = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
+// The pattern is only a cheap gate; Intl is the authority on whether the zone actually exists.
 function cleanTimezone(value: unknown): string | null {
   if (value === undefined || value === null || value === '') return 'UTC';
   if (typeof value !== 'string') return null;
   const tz = value.trim();
-  return TIMEZONE_PATTERN.test(tz) ? tz : null;
+  if (!TIMEZONE_PATTERN.test(tz)) return null;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+  } catch {
+    return null;
+  }
+  return tz;
+}
+
+function isPreferredTime(value: string): boolean {
+  return PREFERRED_TIME_PATTERN.test(value);
 }
 
 function isTaskType(value: unknown): value is TaskType {
@@ -497,6 +511,67 @@ async function assertSafeWebhook(raw: string): Promise<URL> {
 
 type WebhookStatus = 'skipped' | 'sent' | 'blocked' | 'failed' | `http_${number}`;
 
+// Sends the webhook through a socket pinned to the address that was just validated. Node never
+// performs a second, rebindable DNS lookup for this connection, and https.request never follows
+// redirects, so a DNS-rebinding receiver cannot reroute the POST to private infrastructure.
+function postWebhookPinned(url: URL, pinnedAddress: string, payload: string): Promise<WebhookStatus> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const settle = (status: WebhookStatus) => {
+      if (settled) return;
+      settled = true;
+      resolve(status);
+    };
+
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    const isIpLiteral = host.includes(':') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+    const family = pinnedAddress.includes(':') ? 6 : 4;
+
+    let request: ReturnType<typeof httpsRequest>;
+    try {
+      request = httpsRequest(
+        {
+          protocol: 'https:',
+          hostname: host,
+          port: 443,
+          path: `${url.pathname || '/'}${url.search}`,
+          method: 'POST',
+          agent: false,
+          servername: isIpLiteral ? undefined : host,
+          headers: {
+            Host: url.host,
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(payload),
+            'User-Agent': 'VeloxAI-ScheduledTasks/1.0',
+          },
+          lookup: (_hostname, _options, callback) => callback(null, pinnedAddress, family),
+        },
+        (response) => {
+          const statusCode = response.statusCode || 0;
+          response.on('aborted', () => settle('failed'));
+          response.on('error', () => settle('failed'));
+          response.on('end', () => {
+            settle(statusCode >= 200 && statusCode < 300 ? 'sent' : `http_${statusCode}`);
+          });
+          // Discard the receiver body without buffering it; only the status matters.
+          response.resume();
+        },
+      );
+    } catch {
+      settle('failed');
+      return;
+    }
+
+    request.on('error', () => settle('failed'));
+    request.setTimeout(WEBHOOK_TIMEOUT_MS, () => {
+      request.destroy();
+      settle('failed');
+    });
+    request.write(payload);
+    request.end();
+  });
+}
+
 async function sendWebhook(task: ClaimedTask, status: string, result: string | null, hasImage: boolean): Promise<WebhookStatus> {
   if (!task.webhook_url) return 'skipped';
   let url: URL;
@@ -505,55 +580,26 @@ async function sendWebhook(task: ClaimedTask, status: string, result: string | n
   } catch {
     return 'blocked';
   }
-  // Re-validate the host immediately before the request; redirects are refused outright.
+  // Re-validate the host immediately before connecting and pin the connection to that answer.
+  let pinnedAddress: string;
   try {
-    await resolvePublicAddresses(url.hostname);
+    const addresses = await resolvePublicAddresses(url.hostname);
+    pinnedAddress = addresses[0];
   } catch {
     return 'blocked';
   }
-  try {
-    const response = await fetch(url, {
-      method: 'POST',
-      redirect: 'error',
-      signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': 'VeloxAI-ScheduledTasks/1.0',
-      },
-      body: JSON.stringify({
-        event: 'task.completed',
-        task_id: task.id,
-        title: task.title,
-        status,
-        result: (result || '').slice(0, 4000),
-        image_included: hasImage,
-        delivered_at: new Date().toISOString(),
-      }),
-    });
-    await drainResponse(response);
-    return response.ok ? 'sent' : `http_${response.status}`;
-  } catch {
-    return 'failed';
-  }
-}
+  if (!pinnedAddress) return 'blocked';
 
-async function drainResponse(response: Response): Promise<void> {
-  try {
-    const reader = response.body?.getReader();
-    if (!reader) return;
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value?.byteLength ?? 0;
-      if (total > 16_384) {
-        await reader.cancel().catch(() => undefined);
-        break;
-      }
-    }
-  } catch {
-    // The body of a webhook receiver is irrelevant; failures here never matter.
-  }
+  const payload = JSON.stringify({
+    event: 'task.completed',
+    task_id: task.id,
+    title: task.title,
+    status,
+    result: (result || '').slice(0, 4000),
+    image_included: hasImage,
+    delivered_at: new Date().toISOString(),
+  });
+  return postWebhookPinned(url, pinnedAddress, payload);
 }
 
 // ---------- Gemini text generation ----------
@@ -844,17 +890,90 @@ type ClaimedTask = {
   task_type: TaskType;
   schedule: Schedule;
   timezone: string;
+  preferred_time: string | null;
   webhook_url: string | null;
   run_id: string;
 };
 
 type RunOutcome = 'completed' | 'failed' | 'timeout';
 
-function nextRunAt(schedule: Schedule): string | null {
+type ZonedParts = { year: number; month: number; day: number; hour: number; minute: number; second: number };
+
+function zonedParts(date: Date, timeZone: string): ZonedParts {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  const out: Record<string, number> = {};
+  for (const part of formatter.formatToParts(date)) {
+    if (part.type !== 'literal') out[part.type] = Number(part.value);
+  }
+  return {
+    year: out.year,
+    month: out.month,
+    day: out.day,
+    hour: out.hour,
+    minute: out.minute,
+    second: out.second,
+  };
+}
+
+// Converts a wall-clock time in an IANA zone to the matching UTC instant. The wall clock is first
+// treated as UTC, then corrected by the zone offset observed at that guess; re-checking converges
+// at DST boundaries without pulling in a timezone library.
+function localWallToUtc(year: number, month: number, day: number, hour: number, minute: number, timeZone: string): Date {
+  const target = Date.UTC(year, month - 1, day, hour, minute, 0);
+  let instant = target;
+  for (let index = 0; index < 3; index += 1) {
+    const seen = zonedParts(new Date(instant), timeZone);
+    const wallAsUtc = Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute, seen.second);
+    const offset = wallAsUtc - instant;
+    const candidate = target - offset;
+    if (candidate === instant) break;
+    instant = candidate;
+  }
+  return new Date(instant);
+}
+
+function shiftLocalDay(year: number, month: number, day: number, days: number): { year: number; month: number; day: number } {
+  const shifted = new Date(Date.UTC(year, month - 1, day + days));
+  return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth() + 1, day: shifted.getUTCDate() };
+}
+
+// Computes the next run in UTC from the task's local timezone and preferred HH:MM. Tasks without
+// a preferred time keep the previous fixed-interval behaviour, and an unusable zone falls back to
+// it as well so a bad stored value can never stall the scheduler.
+function nextRunAt(schedule: Schedule, timezone: string, preferredTime: string | null): string | null {
   const now = Date.now();
-  if (schedule === 'daily') return new Date(now + 24 * 60 * 60 * 1000).toISOString();
-  if (schedule === 'weekly') return new Date(now + 7 * 24 * 60 * 60 * 1000).toISOString();
-  return null;
+  if (schedule === 'once') return null;
+  const intervalMs = (schedule === 'weekly' ? 7 : 1) * 24 * 60 * 60 * 1000;
+  if (!preferredTime || !isPreferredTime(preferredTime)) {
+    return new Date(now + intervalMs).toISOString();
+  }
+  try {
+    const [hour, minute] = preferredTime.split(':').map(Number);
+    const local = zonedParts(new Date(now), timezone);
+
+    if (schedule === 'weekly') {
+      const ahead = shiftLocalDay(local.year, local.month, local.day, 7);
+      return localWallToUtc(ahead.year, ahead.month, ahead.day, hour, minute, timezone).toISOString();
+    }
+
+    let candidate = localWallToUtc(local.year, local.month, local.day, hour, minute, timezone);
+    if (candidate.getTime() <= now) {
+      const tomorrow = shiftLocalDay(local.year, local.month, local.day, 1);
+      candidate = localWallToUtc(tomorrow.year, tomorrow.month, tomorrow.day, hour, minute, timezone);
+    }
+    return candidate.toISOString();
+  } catch {
+    return new Date(now + intervalMs).toISOString();
+  }
 }
 
 function normalizeClaim(raw: any): ClaimedTask | null {
@@ -868,6 +987,9 @@ function normalizeClaim(raw: any): ClaimedTask | null {
     task_type: raw.task_type === 'text_image' ? 'text_image' : 'text',
     schedule: isSchedule(raw.schedule) ? raw.schedule : 'daily',
     timezone: typeof raw.timezone === 'string' ? raw.timezone : 'UTC',
+    preferred_time: typeof raw.preferred_time === 'string' && isPreferredTime(raw.preferred_time)
+      ? raw.preferred_time
+      : null,
     webhook_url: typeof raw.webhook_url === 'string' && raw.webhook_url ? raw.webhook_url : null,
     run_id: raw.run_id,
   };
@@ -916,7 +1038,7 @@ async function executeClaimedTask(task: ClaimedTask, budgetMs: number): Promise<
       p_result: result,
       p_result_image: image,
       p_error: error,
-      p_next_run_at: task.schedule === 'once' ? null : nextRunAt(task.schedule),
+      p_next_run_at: task.schedule === 'once' ? null : nextRunAt(task.schedule, task.timezone, task.preferred_time),
       p_deactivate: task.schedule === 'once',
       p_webhook_status: webhookStatus,
     },
@@ -937,6 +1059,7 @@ type ValidatedTaskInput = {
   task_type: TaskType;
   schedule: Schedule;
   timezone: string;
+  preferred_time: string | null;
   webhook_url: string | null;
 };
 
@@ -981,6 +1104,17 @@ async function validateTaskFields(
     const timezone = cleanTimezone(body.timezone);
     if (timezone === null) return { ok: false, error: 'المنطقة الزمنية غير صالحة.' };
     value.timezone = timezone;
+  }
+
+  if (!opts.partial || 'preferred_time' in body) {
+    const rawPreferred = body.preferred_time;
+    if (rawPreferred === undefined || rawPreferred === null || rawPreferred === '') {
+      value.preferred_time = null;
+    } else if (typeof rawPreferred === 'string' && isPreferredTime(rawPreferred.trim())) {
+      value.preferred_time = rawPreferred.trim();
+    } else {
+      return { ok: false, error: 'وقت التنفيذ المفضّل يجب أن يكون بصيغة HH:MM بتوقيت 24 ساعة.' };
+    }
   }
 
   if (!opts.partial || 'webhook_url' in body) {
@@ -1082,6 +1216,9 @@ async function handleCreate(req: VercelRequest, res: VercelResponse, userId: str
       task_type: validated.value.task_type,
       schedule: validated.value.schedule,
       timezone: validated.value.timezone,
+      // Omitted when empty so the API keeps working on a database that has not run the V7.1
+      // migration yet; only tasks that actually use a preferred time need the new column.
+      ...(validated.value.preferred_time ? { preferred_time: validated.value.preferred_time } : {}),
       webhook_url: validated.value.webhook_url,
       is_active: true,
     },

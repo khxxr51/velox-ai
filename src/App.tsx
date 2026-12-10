@@ -923,6 +923,7 @@ interface ScheduledTask {
   task_type: 'text' | 'text_image';
   schedule: 'daily' | 'weekly' | 'once';
   timezone: string;
+  preferred_time: string | null;
   webhook_url: string | null;
   is_active: boolean;
   is_running: boolean;
@@ -1026,6 +1027,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
   const [instructions, setInstructions] = useState('');
   const [taskType, setTaskType] = useState<ScheduledTask['task_type']>('text');
   const [schedule, setSchedule] = useState<ScheduledTask['schedule']>('daily');
+  const [preferredTime, setPreferredTime] = useState('');
   const [webhook, setWebhook] = useState('');
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -1087,6 +1089,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       task_type: taskType,
       schedule,
       timezone: browserTimezone,
+      preferred_time: preferredTime || null,
       webhook_url: webhook.trim() || null,
     });
     setSaving(false);
@@ -1100,6 +1103,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
     setWebhook('');
     setTaskType('text');
     setSchedule('daily');
+    setPreferredTime('');
     setNotice('تم إنشاء المهمة. ستعمل في الخلفية حسب الجدول حتى لو أغلقت التطبيق.');
     await load();
   };
@@ -1280,7 +1284,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                   <span>التعليمات تُنفَّذ تلقائياً في الخلفية.</span>
                   <span>{instructions.length}/{TASK_MAX_INSTRUCTIONS}</span>
                 </div>
-                <div className="grid gap-2 sm:grid-cols-2">
+                <div className="grid gap-2 sm:grid-cols-3">
                   <label className="block text-[11px] text-[var(--text-soft)]">
                     النوع
                     <select value={taskType} onChange={(event) => setTaskType(event.target.value as ScheduledTask['task_type'])} className={`${inputClass} mt-1`}>
@@ -1295,6 +1299,16 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                       <option value="weekly">أسبوعياً</option>
                       <option value="once">مرة واحدة</option>
                     </select>
+                  </label>
+                  <label className="block text-[11px] text-[var(--text-soft)]">
+                    وقت التنفيذ ({browserTimezone})
+                    <input
+                      type="time"
+                      value={preferredTime}
+                      onChange={(event) => setPreferredTime(event.target.value)}
+                      className={`${inputClass} mt-1`}
+                    />
+                    <span className="mt-0.5 block text-[9px] text-[var(--text-dim)]">اتركه فارغاً للتنفيذ فوراً</span>
                   </label>
                 </div>
                 <label className="block text-[11px] text-[var(--text-soft)]">
@@ -1341,6 +1355,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                         <p className="truncate text-sm font-semibold text-[var(--text-strong)]">{task.title}</p>
                         <p className="mt-0.5 text-[10px] text-[var(--text-dim)]">
                           {TASK_TYPE_LABELS[task.task_type]} · {TASK_SCHEDULE_LABELS[task.schedule]} · {task.timezone}
+                          {task.preferred_time ? ` · ${task.preferred_time} محلياً` : ''}
                           {!task.is_active && ' · موقوفة'}
                         </p>
                       </div>

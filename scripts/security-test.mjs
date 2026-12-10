@@ -72,7 +72,8 @@ const webhookCalls = [];
 let claimDueMode = 'auto'; // 'auto' | 'none'
 let geminiMode = 'ok'; // 'ok' | 'fail' | 'fallback_then_hang'
 let cloudflareMode = 'ok'; // 'ok' | 'fail'
-let webhookMode = 'ok'; // 'ok' | 'redirect'
+globalThis.__veloxWebhookCalls = webhookCalls;
+globalThis.__veloxWebhookMode = 'ok'; // 'ok' | 'redirect'
 
 // Deterministic DNS answers for the webhook SSRF checks (node:dns/promises is aliased to a
 // stub at bundle time, so no real resolver or network is involved).
@@ -157,16 +158,6 @@ globalThis.fetch = async (input, init = {}) => {
   if (parsed.hostname === 'api.cloudflare.com') {
     if (cloudflareMode === 'fail') return jsonResponse(500, { success: false });
     return jsonResponse(200, { success: true, result: { image: SMALL_PNG_BASE64 } });
-  }
-  if (parsed.hostname === 'hooks.example.com' || parsed.hostname === 'flip.example.com') {
-    webhookCalls.push({
-      hostname: parsed.hostname,
-      url,
-      redirect: init.redirect,
-      body: typeof init.body === 'string' ? init.body : '',
-    });
-    if (webhookMode === 'redirect') return new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/private' } });
-    return jsonResponse(200, { ok: true });
   }
 
   if (!parsed.hostname.endsWith('supabase.co')) return realFetch(input, init);
@@ -301,6 +292,7 @@ globalThis.fetch = async (input, init = {}) => {
         task_type: row.task_type,
         schedule: row.schedule,
         timezone: row.timezone,
+        preferred_time: row.preferred_time ?? null,
         webhook_url: row.webhook_url,
         run_id: runId,
         locked_until: row.locked_until,
@@ -409,6 +401,64 @@ export async function lookup(hostname) {
   };
 }
 
+// Webhook delivery uses node:https with a pinned lookup. The stub records what the handler asked
+// for and proves the connection target came from options.lookup (the validated IP), never DNS.
+function httpsStubPlugin() {
+  return {
+    name: 'https-stub',
+    setup(build_) {
+      build_.onResolve({ filter: /^node:https$/ }, () => ({ path: 'https-stub', namespace: 'velox-https-stub' }));
+      build_.onLoad({ filter: /.*/, namespace: 'velox-https-stub' }, () => ({
+        loader: 'js',
+        contents: `
+import { EventEmitter } from 'node:events';
+
+export function request(options, callback) {
+  const req = new EventEmitter();
+  let body = '';
+  req.setTimeout = () => req;
+  req.destroy = () => { req.emit('error', new Error('destroyed')); };
+  req.write = (chunk) => { body += String(chunk); return true; };
+  req.end = () => {
+    let pinnedAddress = null;
+    let pinnedFamily = null;
+    if (typeof options.lookup === 'function') {
+      try {
+        options.lookup(String(options.hostname || ''), { family: 0 }, (error, address, family) => {
+          if (!error) { pinnedAddress = address; pinnedFamily = family; }
+        });
+      } catch {}
+    }
+    const mode = globalThis.__veloxWebhookMode || 'ok';
+    const response = new EventEmitter();
+    response.statusCode = mode === 'redirect' ? 302 : 200;
+    response.headers = mode === 'redirect' ? { location: 'http://127.0.0.1/private' } : {};
+    response.resume = () => { setImmediate(() => response.emit('end')); };
+    response.destroy = () => {};
+    (globalThis.__veloxWebhookCalls || []).push({
+      hostname: options.hostname,
+      path: options.path,
+      method: options.method,
+      servername: options.servername,
+      body,
+      pinnedAddress,
+      pinnedFamily,
+      agent: options.agent,
+    });
+    setImmediate(() => {
+      try { callback(response); } catch {}
+      response.emit('data', Buffer.from('{"ok":true}'));
+      response.emit('end');
+    });
+  };
+  return req;
+}
+`,
+      }));
+    },
+  };
+}
+
 // @google/genai is resolved to a minimal in-suite stand-in (the real SDK is never loaded), so
 // scheduled-task generation exercises the same fetch interceptor as everything else.
 function genaiStubPlugin() {
@@ -467,7 +517,7 @@ await build({
   target: 'node20',
   outdir: bundleDir,
   logLevel: 'silent',
-  plugins: [dnsStubPlugin(), genaiStubPlugin()],
+  plugins: [dnsStubPlugin(), httpsStubPlugin(), genaiStubPlugin()],
 });
 
 const chatHandler = (await import(pathToFileURL(path.join(bundleDir, 'chat.js')).href)).default;
@@ -1069,10 +1119,12 @@ const TASK_TIMEOUT_USER = '33333333-3333-4333-8333-333333333333';
 const TASK_WEBHOOK_USER = '44444444-4444-4444-8444-444444444444';
 const TASK_LIMIT_USER = '55555555-5555-4555-8555-555555555555';
 const TASK_CRON_USER = '66666666-6666-4666-8666-666666666666';
+const TASK_PREF_USER = '77777777-7777-4777-8777-777777777777';
 const timeoutToken = makeJwt({ sub: TASK_TIMEOUT_USER, exp: nowSec + 3600 });
 const webhookToken = makeJwt({ sub: TASK_WEBHOOK_USER, exp: nowSec + 3600 });
 const limitToken = makeJwt({ sub: TASK_LIMIT_USER, exp: nowSec + 3600 });
 const cronTaskToken = makeJwt({ sub: TASK_CRON_USER, exp: nowSec + 3600 });
+const prefToken = makeJwt({ sub: TASK_PREF_USER, exp: nowSec + 3600 });
 
 const asToken = (token) => ({ authorization: `Bearer ${token}` });
 const taskBody = (overrides = {}) => ({
@@ -1276,16 +1328,26 @@ const webhookTask = await callHandler(tasksHandler, {
 const webhookTaskId = webhookTask.payload?.task?.id;
 check('a public https webhook is accepted', webhookTask.statusCode === 201, `got ${webhookTask.statusCode}`);
 
+const dnsCallsBeforeSend = globalThis.__veloxDnsCalls;
 const webhookRun = await callHandler(tasksHandler, {
   method: 'POST',
   headers: asToken(webhookToken),
   query: { action: 'run', id: webhookTaskId },
   url: `/api/tasks?action=run&id=${webhookTaskId}`,
 });
+const dnsCallsDuringSend = globalThis.__veloxDnsCalls - dnsCallsBeforeSend;
 const goodHook = webhookCalls.find((call) => call.hostname === 'hooks.example.com');
 check(
-  'completed runs post to the webhook with redirects disabled and a JSON body',
-  webhookRun.payload?.status === 'completed' && goodHook?.redirect === 'error' && goodHook.body.includes('task.completed'),
+  'completed runs post to the webhook over a pinned https connection with a JSON body',
+  webhookRun.payload?.status === 'completed' &&
+    goodHook?.method === 'POST' &&
+    goodHook?.servername === 'hooks.example.com' &&
+    goodHook.body.includes('task.completed'),
+);
+check(
+  'webhook delivery is pinned to the validated public IP without a second DNS lookup',
+  goodHook?.pinnedAddress === '93.184.216.34' && goodHook?.pinnedFamily === 4 && dnsCallsDuringSend === 1,
+  `pinned=${goodHook?.pinnedAddress} dnsCalls=${dnsCallsDuringSend}`,
 );
 check('the successful webhook delivery is recorded', storeRow(webhookTaskId)?.last_webhook_status === 'sent');
 
@@ -1308,7 +1370,7 @@ check('a webhook whose DNS flips to a private IP is blocked at send time', flipR
 check('the rebound host is never contacted', !webhookCalls.some((call) => call.hostname === 'flip.example.com'));
 globalThis.__veloxDnsResults['flip.example.com'] = [{ address: '93.184.216.34' }];
 
-webhookMode = 'redirect';
+globalThis.__veloxWebhookMode = 'redirect';
 const redirectTask = await callHandler(tasksHandler, {
   method: 'POST',
   headers: asToken(webhookToken),
@@ -1321,11 +1383,109 @@ await callHandler(tasksHandler, {
   query: { action: 'run', id: redirectTaskId },
   url: `/api/tasks?action=run&id=${redirectTaskId}`,
 });
-webhookMode = 'ok';
+globalThis.__veloxWebhookMode = 'ok';
 check(
   'a redirecting webhook is never followed and is recorded as a failed HTTP status',
   /^http_3\d\d$/.test(storeRow(redirectTaskId)?.last_webhook_status || ''),
   storeRow(redirectTaskId)?.last_webhook_status,
+);
+
+// ---------- V7.1 preferred_time + timezone-aware scheduling ----------
+for (const value of ['24:00', '7:05', '07:60', 'noon', '09:5']) {
+  const attempt = await callHandler(tasksHandler, {
+    method: 'POST',
+    headers: asToken(prefToken),
+    body: taskBody({ preferred_time: value }),
+  });
+  check(`preferred_time rejected: ${JSON.stringify(value)}`, attempt.statusCode === 400, `got ${attempt.statusCode}`);
+}
+
+const badTimezone = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(prefToken),
+  body: taskBody({ timezone: 'Mars/Olympus' }),
+});
+check('an invalid IANA timezone is rejected', badTimezone.statusCode === 400, `got ${badTimezone.statusCode}`);
+
+const dailyPrefTask = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(prefToken),
+  body: taskBody({ title: 'مهمة 05:30', schedule: 'daily', timezone: 'Asia/Riyadh', preferred_time: '05:30' }),
+});
+const dailyPrefId = dailyPrefTask.payload?.task?.id;
+check(
+  'preferred_time is stored on the task',
+  dailyPrefTask.statusCode === 201 && dailyPrefTask.payload?.task?.preferred_time === '05:30',
+  `got ${dailyPrefTask.statusCode} / ${dailyPrefTask.payload?.task?.preferred_time}`,
+);
+await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(prefToken),
+  query: { action: 'run', id: dailyPrefId },
+  url: `/api/tasks?action=run&id=${dailyPrefId}`,
+});
+const dailyNext = new Date(storeRow(dailyPrefId)?.next_run_at || 0);
+check(
+  'daily preferred_time schedules the next run at HH:MM in the task timezone',
+  dailyNext.getTime() > Date.now() &&
+    dailyNext.getUTCHours() === 2 &&
+    dailyNext.getUTCMinutes() === 30,
+  `next=${dailyNext.toISOString()}`,
+);
+
+const weeklyPrefTask = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(prefToken),
+  body: taskBody({ title: 'مهمة أسبوعية 05:30', schedule: 'weekly', timezone: 'Asia/Riyadh', preferred_time: '05:30' }),
+});
+const weeklyPrefId = weeklyPrefTask.payload?.task?.id;
+await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(prefToken),
+  query: { action: 'run', id: weeklyPrefId },
+  url: `/api/tasks?action=run&id=${weeklyPrefId}`,
+});
+const weeklyNext = Date.parse(storeRow(weeklyPrefId)?.next_run_at || 0);
+check(
+  'weekly preferred_time keeps the weekly cadence at the local time',
+  weeklyNext > Date.now() + 6 * 24 * 60 * 60 * 1000 &&
+    weeklyNext < Date.now() + 7.1 * 24 * 60 * 60 * 1000 &&
+    new Date(weeklyNext).getUTCHours() === 2 &&
+    new Date(weeklyNext).getUTCMinutes() === 30,
+  `next=${new Date(weeklyNext).toISOString()}`,
+);
+
+const patchPreferred = await callHandler(tasksHandler, {
+  method: 'PATCH',
+  headers: asToken(prefToken),
+  body: { preferred_time: '21:15' },
+  query: { id: dailyPrefId },
+  url: `/api/tasks?id=${dailyPrefId}`,
+});
+check(
+  'the owner can update preferred_time',
+  patchPreferred.statusCode === 200 && patchPreferred.payload?.task?.preferred_time === '21:15',
+  `got ${patchPreferred.statusCode}`,
+);
+const patchBadPreferred = await callHandler(tasksHandler, {
+  method: 'PATCH',
+  headers: asToken(prefToken),
+  body: { preferred_time: '25:00' },
+  query: { id: dailyPrefId },
+  url: `/api/tasks?id=${dailyPrefId}`,
+});
+check('an invalid preferred_time update is rejected (400)', patchBadPreferred.statusCode === 400, `got ${patchBadPreferred.statusCode}`);
+const patchClearPreferred = await callHandler(tasksHandler, {
+  method: 'PATCH',
+  headers: asToken(prefToken),
+  body: { preferred_time: null },
+  query: { id: dailyPrefId },
+  url: `/api/tasks?id=${dailyPrefId}`,
+});
+check(
+  'preferred_time can be cleared back to fixed intervals',
+  patchClearPreferred.statusCode === 200 && patchClearPreferred.payload?.task?.preferred_time === null,
+  `got ${patchClearPreferred.statusCode}`,
 );
 
 // Three active tasks per user is the hard cap.
@@ -1651,6 +1811,27 @@ check(
 check(
   'the tasks migration caps active tasks per user',
   /enforce_active_task_limit/.test(tasksSql) && /task_limit_reached/.test(tasksSql),
+);
+
+const tasksPreferredSql = (await readIfExists('supabase/migrations/20261210160000_scheduled_task_preferred_time.sql')) || '';
+check(
+  'the V7.1 migration adds preferred_time with an HH:MM constraint',
+  /add column if not exists preferred_time/.test(tasksPreferredSql) &&
+    tasksPreferredSql.includes("preferred_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'"),
+);
+check(
+  'the V7.1 migration schedules preferred times in the task timezone',
+  /at time zone new\.timezone/.test(tasksPreferredSql) &&
+    /preferred_time::time/.test(tasksPreferredSql) &&
+    /'preferred_time', v_row\.preferred_time/.test(tasksPreferredSql),
+);
+check(
+  'the V7.1 migration keeps column-level grants and service_role-only RPCs',
+  /grant insert \([^)]*preferred_time/.test(tasksPreferredSql) &&
+    /grant update \([^)]*preferred_time/.test(tasksPreferredSql) &&
+    /to service_role/.test(tasksPreferredSql) &&
+    /revoke all on function/.test(tasksPreferredSql) &&
+    !/grant (?:insert|update) \([^)]*next_run_at/.test(`${tasksSql}\n${tasksPreferredSql}`),
 );
 
 const vercelConfig = (await readIfExists('vercel.json')) || '';
