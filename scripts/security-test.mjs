@@ -1826,6 +1826,12 @@ check(
     /'preferred_time', v_row\.preferred_time/.test(tasksPreferredSql),
 );
 check(
+  'the V7.1 normalize trigger re-schedules on a timezone change and advances local days for DST',
+  /new\.timezone is distinct from old\.timezone/.test(tasksPreferredSql) &&
+    /v_local_day \+ interval '1 day'/.test(tasksPreferredSql) &&
+    !/new\.next_run_at \+ interval '1 day'/.test(tasksPreferredSql),
+);
+check(
   'the V7.1 migration keeps column-level grants and service_role-only RPCs',
   /grant insert \([^)]*preferred_time/.test(tasksPreferredSql) &&
     /grant update \([^)]*preferred_time/.test(tasksPreferredSql) &&

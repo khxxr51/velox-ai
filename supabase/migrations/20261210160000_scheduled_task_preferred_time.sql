@@ -2,8 +2,16 @@
 --
 -- Adds public.user_tasks.preferred_time, keeps the column-level grant model intact (the
 -- execution internals stay unwritable from the browser), makes the normalize trigger schedule
--- the first/re-enabled run at the preferred local time, and returns preferred_time from both
--- claim RPCs so /api/tasks can compute the next run in the correct zone.
+-- the first/re-enabled/re-zoned run at the preferred local time, and returns preferred_time from
+-- both claim RPCs so /api/tasks can compute the next run in the correct zone.
+--
+-- Weekly scheduling intent:
+--   The trigger below schedules the FIRST run (on INSERT, re-enable, re-schedule, or
+--   timezone change) at the nearest upcoming occurrence of preferred_time in the task's
+--   timezone. For weekly tasks, subsequent runs are computed by the nextRunAt() utility
+--   in api/tasks.ts, which advances exactly 7 local days from the current run — preserving
+--   the wall-clock hour across DST transitions. The trigger is NOT re-fired by the
+--   next_run_at update from finish_task_run, so there is no double-scheduling loop.
 --
 -- Idempotent and safe to re-run. Apply after 20261210150000_scheduled_ai_tasks.sql.
 
@@ -18,13 +26,17 @@ grant insert (user_id, title, instructions, task_type, schedule, timezone, prefe
 grant update (title, instructions, task_type, schedule, timezone, preferred_time, webhook_url, is_active)
   on table public.user_tasks to authenticated;
 
--- Normalize + schedule: when a preferred time is set, a new task (or a rescheduled/re-enabled
--- one) becomes due at the next occurrence of HH:MM in the task's timezone instead of instantly.
--- An unusable stored zone falls back to the previous immediate behaviour.
+-- Normalize + schedule: when a preferred time is set, a new task (or a rescheduled/re-enabled/
+-- re-zoned one) becomes due at the next occurrence of HH:MM in the task's timezone instead of
+-- instantly. The occurrence is always rebuilt from the local wall clock and the day is advanced
+-- in local time (not as a fixed 24h timestamptz interval), so the preferred hour survives DST
+-- transitions. An unusable stored zone falls back to the previous immediate behaviour.
 create or replace function public.user_tasks_normalize()
 returns trigger
 language plpgsql
 as $$
+declare
+  v_local_day timestamp;
 begin
   new.title := btrim(new.title);
   new.instructions := btrim(new.instructions);
@@ -38,25 +50,30 @@ begin
   if tg_op = 'INSERT' then
     if new.preferred_time is not null then
       begin
-        new.next_run_at := (date_trunc('day', clock_timestamp() at time zone new.timezone)
-                            + new.preferred_time::time) at time zone new.timezone;
-        if new.next_run_at <= clock_timestamp() then
-          new.next_run_at := new.next_run_at + interval '1 day';
-        end if;
+        v_local_day := date_trunc('day', clock_timestamp() at time zone new.timezone);
+        loop
+          new.next_run_at := (v_local_day + new.preferred_time::time) at time zone new.timezone;
+          exit when new.next_run_at > clock_timestamp();
+          v_local_day := v_local_day + interval '1 day';
+        end loop;
       exception when others then
         new.next_run_at := clock_timestamp();
       end;
     end if;
   elsif new.schedule is distinct from old.schedule
      or new.preferred_time is distinct from old.preferred_time
-     or (new.is_active and not old.is_active) then
+     or (new.is_active and not old.is_active)
+     -- A zone change re-anchors the preferred local time; without one the zone cannot affect
+     -- the interval schedule, so it must not make the task immediately eligible.
+     or (new.timezone is distinct from old.timezone and new.preferred_time is not null) then
     if new.preferred_time is not null then
       begin
-        new.next_run_at := (date_trunc('day', clock_timestamp() at time zone new.timezone)
-                            + new.preferred_time::time) at time zone new.timezone;
-        if new.next_run_at <= clock_timestamp() then
-          new.next_run_at := new.next_run_at + interval '1 day';
-        end if;
+        v_local_day := date_trunc('day', clock_timestamp() at time zone new.timezone);
+        loop
+          new.next_run_at := (v_local_day + new.preferred_time::time) at time zone new.timezone;
+          exit when new.next_run_at > clock_timestamp();
+          v_local_day := v_local_day + interval '1 day';
+        end loop;
       exception when others then
         new.next_run_at := clock_timestamp();
       end;
