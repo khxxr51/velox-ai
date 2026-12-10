@@ -1,6 +1,8 @@
 // Minimal auth proxy: the browser calls this Vercel function and it forwards Auth/REST calls
 // to Supabase with the project anon key. Every response is valid JSON.
 
+import { createHash } from 'node:crypto';
+
 type VercelRequest = {
   method?: string;
   body?: unknown;
@@ -121,6 +123,17 @@ function authRateLimited(ip: string): boolean {
 // unreadable body => 'unavailable' and the caller answers 503, never an open fallback.
 const RATE_RPC_TIMEOUT_MS = 1_500;
 
+// check_rate_limit rejects keys longer than 120 characters (a long IPv6 form must never look
+// abusive), so an over-long subject is replaced by sha256_<32 hex> and stays far below 120.
+const RATE_KEY_MAX = 120;
+
+function rateKey(scope: string, subject: string): string {
+  const raw = `${scope}:${subject}`;
+  if (raw.length <= RATE_KEY_MAX) return raw;
+  const digest = createHash('sha256').update(raw).digest('hex').slice(0, 32);
+  return `${scope}:sha256_${digest}`;
+}
+
 type RateLimitState = 'allowed' | 'limited' | 'unavailable';
 
 async function globalRateLimit(ip: string): Promise<RateLimitState> {
@@ -134,7 +147,7 @@ async function globalRateLimit(ip: string): Promise<RateLimitState> {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        p_key: `auth:${ip}`.slice(0, 200),
+        p_key: rateKey('auth', ip),
         p_limit: AUTH_RATE_MAX,
         p_window_seconds: AUTH_RATE_WINDOW_MS / 1000,
       }),
@@ -334,6 +347,9 @@ function jwtExpired(accessToken: string): boolean {
   }
 }
 
+// No token cache: every call confirms the token with Supabase /auth/v1/user, so a signed-out
+// or revoked token is rejected on its very next use. The local exp gate only avoids a useless
+// round-trip for tokens that are already expired.
 async function verifyTokenUserId(config: ProxyConfig, accessToken: string): Promise<string | null> {
   if (jwtExpired(accessToken)) return null;
   const result = await callSupabase(`${config.url}/auth/v1/user`, {

@@ -1,6 +1,8 @@
 package com.veloxai.app;
 
+import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyInfo;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
@@ -16,6 +18,7 @@ import java.security.KeyStore;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
+import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
 
 /**
@@ -24,6 +27,16 @@ import javax.crypto.spec.GCMParameterSpec;
  * The AES-256-GCM key is generated inside the hardware-backed AndroidKeyStore and never
  * leaves it: encrypt() and decrypt() run entirely in native code and only ciphertext /
  * plaintext cross the bridge. The key is non-exportable by construction.
+ *
+ * When the user has configured a PIN, the bridge carries an opaque string that is already a
+ * PBKDF2-SHA512(PIN) encrypted envelope (see src/lib/cryptoStorage.ts). The keystore wraps it
+ * with a second layer keyed to the hardware, so reading the vault requires both the unlocked
+ * keystore AND the correct PIN. This plugin never sees the PIN and never exports a key.
+ *
+ * Every encrypt/decrypt response also reports what AndroidKeyStore itself verified about the
+ * key: hardwareBacked (boolean), securityLevel ("STRONGBOX" | "TRUSTED_ENVIRONMENT" |
+ * "SOFTWARE" | "UNKNOWN") and hardwareBackedKnown (boolean). A failed verification is never
+ * reported as hardware-backed — it is reported as UNKNOWN with hardwareBackedKnown=false.
  */
 @CapacitorPlugin(name = "VeloxKeystore")
 public class VeloxKeystorePlugin extends Plugin {
@@ -34,6 +47,11 @@ public class VeloxKeystorePlugin extends Plugin {
     private static final int GCM_TAG_BITS = 128;
     private static final int MIN_IV_BYTES = 12;
     private static final int MAX_IV_BYTES = 16;
+
+    private static final String LEVEL_STRONGBOX = "STRONGBOX";
+    private static final String LEVEL_TRUSTED_ENVIRONMENT = "TRUSTED_ENVIRONMENT";
+    private static final String LEVEL_SOFTWARE = "SOFTWARE";
+    private static final String LEVEL_UNKNOWN = "UNKNOWN";
 
     private SecretKey getOrCreateKey() throws Exception {
         KeyStore keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER);
@@ -56,6 +74,49 @@ public class VeloxKeystorePlugin extends Plugin {
         return generator.generateKey();
     }
 
+    // Asks AndroidKeyStore what it actually knows about the key. A verification failure is
+    // reported as UNKNOWN / known=false; it is never treated as evidence of hardware backing.
+    private void putSecurityInfo(JSObject target, SecretKey key) {
+        boolean hardwareBacked = false;
+        boolean known = false;
+        String securityLevel = LEVEL_UNKNOWN;
+        try {
+            SecretKeyFactory factory = SecretKeyFactory.getInstance(key.getAlgorithm(), KEYSTORE_PROVIDER);
+            KeyInfo keyInfo = (KeyInfo) factory.getKeySpec(key, KeyInfo.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // Android 12+ exposes the exact security level of the key.
+                int level = keyInfo.getSecurityLevel();
+                if (level == KeyProperties.SECURITY_LEVEL_STRONGBOX) {
+                    hardwareBacked = true;
+                    known = true;
+                    securityLevel = LEVEL_STRONGBOX;
+                } else if (level == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT) {
+                    hardwareBacked = true;
+                    known = true;
+                    securityLevel = LEVEL_TRUSTED_ENVIRONMENT;
+                } else if (level == KeyProperties.SECURITY_LEVEL_SOFTWARE) {
+                    hardwareBacked = false;
+                    known = true;
+                    securityLevel = LEVEL_SOFTWARE;
+                }
+                // SECURITY_LEVEL_UNKNOWN_SECURE_LEVEL (or any newer value) stays UNKNOWN.
+            } else {
+                // Android 7-11: KeyInfo only answers whether the key lives in secure hardware,
+                // which can distinguish a TEE from software but not StrongBox (it did not exist).
+                known = true;
+                hardwareBacked = keyInfo.isInsideSecureHardware();
+                securityLevel = hardwareBacked ? LEVEL_TRUSTED_ENVIRONMENT : LEVEL_SOFTWARE;
+            }
+        } catch (Exception ignored) {
+            hardwareBacked = false;
+            known = false;
+            securityLevel = LEVEL_UNKNOWN;
+        }
+        target.put("hardwareBacked", hardwareBacked);
+        target.put("securityLevel", securityLevel);
+        target.put("hardwareBackedKnown", known);
+    }
+
     @PluginMethod
     public void encrypt(PluginCall call) {
         String plaintext = call.getString("plaintext");
@@ -64,8 +125,9 @@ public class VeloxKeystorePlugin extends Plugin {
             return;
         }
         try {
+            SecretKey key = getOrCreateKey();
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey());
+            cipher.init(Cipher.ENCRYPT_MODE, key);
             byte[] iv = cipher.getIV();
             byte[] ciphertext = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
             // Packed layout: [iv length (1 byte)][iv][ciphertext+tag]
@@ -75,6 +137,7 @@ public class VeloxKeystorePlugin extends Plugin {
             System.arraycopy(ciphertext, 0, packed, 1 + iv.length, ciphertext.length);
             JSObject result = new JSObject();
             result.put("ciphertext", Base64.encodeToString(packed, Base64.NO_WRAP));
+            putSecurityInfo(result, key);
             call.resolve(result);
         } catch (Exception error) {
             call.reject("keystore encrypt failed", error);
@@ -95,17 +158,33 @@ public class VeloxKeystorePlugin extends Plugin {
                 call.reject("malformed ciphertext");
                 return;
             }
+            SecretKey key = getOrCreateKey();
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(
                     Cipher.DECRYPT_MODE,
-                    getOrCreateKey(),
+                    key,
                     new GCMParameterSpec(GCM_TAG_BITS, packed, 1, ivLength));
             byte[] plaintext = cipher.doFinal(packed, 1 + ivLength, packed.length - 1 - ivLength);
             JSObject result = new JSObject();
             result.put("plaintext", new String(plaintext, StandardCharsets.UTF_8));
+            putSecurityInfo(result, key);
             call.resolve(result);
         } catch (Exception error) {
             call.reject("keystore decrypt failed", error);
         }
+    }
+
+    @PluginMethod
+    public void getSecurityInfo(PluginCall call) {
+        JSObject info = new JSObject();
+        try {
+            putSecurityInfo(info, getOrCreateKey());
+        } catch (Exception error) {
+            // Unable to create or inspect the key: honest UNKNOWN, never hardware-backed.
+            info.put("hardwareBacked", false);
+            info.put("securityLevel", LEVEL_UNKNOWN);
+            info.put("hardwareBackedKnown", false);
+        }
+        call.resolve(info);
     }
 }

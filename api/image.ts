@@ -4,6 +4,8 @@
 // FUNCTION_INVOCATION_FAILED (HTTP 500, empty body). Everything needed lives in this file,
 // every path answers JSON, and the whole handler is wrapped in one try/catch.
 
+import { createHash } from 'node:crypto';
+
 const CF_API_BASE = 'https://api.cloudflare.com/client/v4/accounts';
 const GEN_MODEL = '@cf/black-forest-labs/flux-1-schnell';
 const EDIT_MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
@@ -35,9 +37,6 @@ type HeaderGetter = (name: string) => string | null;
 
 const FALLBACK_SUPABASE_URL = 'https://bzuffzoguoknpkfygbuf.supabase.co';
 const TOKEN_VERIFY_TIMEOUT_MS = 4_000;
-const TOKEN_CACHE_TTL_MS = 15_000;
-const TOKEN_CACHE_MAX = 2_000;
-const tokenCache = new Map<string, { userId: string; expiresAt: number }>();
 
 function headerGetter(headers?: Record<string, unknown>): HeaderGetter {
   return (name) => {
@@ -92,15 +91,10 @@ function jwtExpiryMs(token: string): number | null {
 
 // Only a Supabase-confirmed access token authorises image generation. X-Velox-Client and
 // X-Velox-Secret are public constants, so accepting them was an authentication bypass.
+// No cache: every request re-verifies with /auth/v1/user, so revocation takes effect at once.
 async function verifyAccessToken(token: string): Promise<string | null> {
-  const now = Date.now();
-  const cached = tokenCache.get(token);
-  if (cached) {
-    if (cached.expiresAt > now) return cached.userId;
-    tokenCache.delete(token);
-  }
   const expMs = jwtExpiryMs(token);
-  if (expMs === null || expMs <= now) return null;
+  if (expMs === null || expMs <= Date.now()) return null;
   const anonKey = readEnv('SUPABASE_ANON_KEY', 'VITE_SUPABASE_ANON_KEY');
   if (!anonKey) return null;
   try {
@@ -111,22 +105,7 @@ async function verifyAccessToken(token: string): Promise<string | null> {
     });
     if (!response.ok) return null;
     const data = (await response.json().catch(() => null)) as { id?: unknown } | null;
-    const userId = typeof data?.id === 'string' && data.id ? data.id : null;
-    if (!userId) return null;
-    if (tokenCache.size >= TOKEN_CACHE_MAX) {
-      for (const [key, entry] of tokenCache) {
-        if (entry.expiresAt <= now) tokenCache.delete(key);
-      }
-      if (tokenCache.size >= TOKEN_CACHE_MAX) {
-        const oldest = tokenCache.keys().next().value;
-        if (typeof oldest === 'string') tokenCache.delete(oldest);
-      }
-    }
-    tokenCache.set(token, {
-      userId,
-      expiresAt: Math.min(now + TOKEN_CACHE_TTL_MS, expMs),
-    });
-    return userId;
+    return typeof data?.id === 'string' && data.id ? data.id : null;
   } catch {
     return null;
   }
@@ -165,6 +144,17 @@ function imageRateLimited(userId: string): boolean {
 // caller answers 503 instead of allowing the request.
 const RATE_RPC_TIMEOUT_MS = 1_500;
 
+// check_rate_limit rejects keys longer than 120 characters. A long subject is hashed instead
+// of rejected, so the key is always `scope:sha256_<32 hex>`-shaped and well under the limit.
+const RATE_KEY_MAX = 120;
+
+function rateKey(scope: string, subject: string): string {
+  const raw = `${scope}:${subject}`;
+  if (raw.length <= RATE_KEY_MAX) return raw;
+  const digest = createHash('sha256').update(raw).digest('hex').slice(0, 32);
+  return `${scope}:sha256_${digest}`;
+}
+
 type RateLimitState = 'allowed' | 'limited' | 'unavailable';
 
 async function globalRateLimit(
@@ -184,7 +174,7 @@ async function globalRateLimit(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        p_key: `${scope}:${subject}`.slice(0, 200),
+        p_key: rateKey(scope, subject),
         p_limit: limit,
         p_window_seconds: windowSeconds,
       }),
@@ -251,7 +241,7 @@ function stripArabic(value: string): string {
 }
 
 async function translateToEnglish(prompt: string): Promise<string> {
-  const key = readList(process.env.GEMINI_API_KEY, process.env.VITE_GEMINI_API_KEY)[0];
+  const key = readEnv('GEMINI_API_KEY');
   if (!key) return '';
   for (const model of GEMINI_MODELS) {
     try {

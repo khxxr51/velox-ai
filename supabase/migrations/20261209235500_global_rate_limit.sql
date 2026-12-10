@@ -7,6 +7,8 @@
 --     or probe other users' counters.
 --   * The API calls this RPC with SUPABASE_SERVICE_ROLE_KEY. When the key is absent the
 --     APIs fall back to their strict in-memory limit (fail-closed), never to "unlimited".
+--   * Invalid parameters raise invalid_rate_limit_params (SQLSTATE 22023). PostgREST answers
+--     non-2xx, so the API maps it to 503 Service Unavailable instead of allowing the call.
 --   * Keys are length-checked and rows older than one hour are pruned on every call.
 
 create table if not exists public.rate_limits (
@@ -24,6 +26,8 @@ revoke all on table public.rate_limits from anon, authenticated;
 
 -- Atomic fixed-window counter. Returns true while the key is under p_limit
 -- inside the current p_window_seconds window, false once the limit is reached.
+-- Invalid input raises an exception instead of returning true: PostgREST answers non-2xx,
+-- the API maps that to 'unavailable' and fails closed with 503 Service Unavailable.
 create or replace function public.check_rate_limit(
   p_key text,
   p_limit integer,
@@ -38,13 +42,16 @@ declare
   v_now   timestamptz := clock_timestamp();
   v_count integer;
 begin
-  -- Reject malformed input (including an over-long key) without touching the table.
+  -- Reject malformed input (empty key, over-long key, non-positive limit/window).
+  -- Never silently allow the request: a caller bug must surface as a safe failure.
   if p_key is null
-     or length(p_key) = 0
-     or length(p_key) > 200
+     or length(btrim(p_key)) = 0
+     or length(p_key) > 120
+     or p_limit is null
      or p_limit <= 0
+     or p_window_seconds is null
      or p_window_seconds <= 0 then
-    return true;
+    raise exception 'invalid_rate_limit_params' using errcode = '22023';
   end if;
 
   -- Keep the table bounded: counters whose window ended over an hour ago are never read

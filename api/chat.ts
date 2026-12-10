@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import type { GoogleGenAI } from '@google/genai';
 
@@ -7,12 +8,6 @@ type HeaderGetter = (name: string) => string | null;
 
 const FALLBACK_SUPABASE_URL = 'https://bzuffzoguoknpkfygbuf.supabase.co';
 const TOKEN_VERIFY_TIMEOUT_MS = 4_000;
-// A verified access token is cached for at most 15s so a chatty user does not pay a
-// Supabase round-trip on every message while a revoked token stops working quickly.
-// Entries are keyed by the raw token and never persisted.
-const TOKEN_CACHE_TTL_MS = 15_000;
-const TOKEN_CACHE_MAX = 2_000;
-const tokenCache = new Map<string, { userId: string; expiresAt: number }>();
 
 function headerGetter(headers?: Record<string, unknown>): HeaderGetter {
   return (name) => {
@@ -68,15 +63,11 @@ function jwtExpiryMs(token: string): number | null {
 // The only accepted credential is a Supabase access token whose owner is confirmed by
 // /auth/v1/user. Static headers (X-Velox-Client / X-Velox-Secret) are never trusted: they
 // are public strings, so checking them was equivalent to no authentication at all.
+// There is deliberately no token cache: every request re-verifies the token with Supabase, so
+// signing out or revoking a token rejects the very next request instead of up to 15s later.
 async function verifyAccessToken(token: string): Promise<string | null> {
-  const now = Date.now();
-  const cached = tokenCache.get(token);
-  if (cached) {
-    if (cached.expiresAt > now) return cached.userId;
-    tokenCache.delete(token);
-  }
   const expMs = jwtExpiryMs(token);
-  if (expMs === null || expMs <= now) return null;
+  if (expMs === null || expMs <= Date.now()) return null;
   const anonKey = readEnv('SUPABASE_ANON_KEY', 'VITE_SUPABASE_ANON_KEY');
   if (!anonKey) return null;
   try {
@@ -87,22 +78,7 @@ async function verifyAccessToken(token: string): Promise<string | null> {
     });
     if (!response.ok) return null;
     const data = (await response.json().catch(() => null)) as { id?: unknown } | null;
-    const userId = typeof data?.id === 'string' && data.id ? data.id : null;
-    if (!userId) return null;
-    if (tokenCache.size >= TOKEN_CACHE_MAX) {
-      for (const [key, entry] of tokenCache) {
-        if (entry.expiresAt <= now) tokenCache.delete(key);
-      }
-      if (tokenCache.size >= TOKEN_CACHE_MAX) {
-        const oldest = tokenCache.keys().next().value;
-        if (typeof oldest === 'string') tokenCache.delete(oldest);
-      }
-    }
-    tokenCache.set(token, {
-      userId,
-      expiresAt: Math.min(now + TOKEN_CACHE_TTL_MS, expMs),
-    });
-    return userId;
+    return typeof data?.id === 'string' && data.id ? data.id : null;
   } catch {
     return null;
   }
@@ -144,6 +120,18 @@ function chatRateLimited(userId: string): boolean {
 // 'unavailable' and the caller answers 503 — it never degrades to "allowed".
 const RATE_RPC_TIMEOUT_MS = 1_500;
 
+// check_rate_limit rejects keys longer than 120 characters. Long subjects (very long IPv6
+// forms or ids) must never be rejected as if they were abusive, so the variable part is
+// replaced by a truncated SHA-256 fingerprint: `scope:sha256_<32 hex>` stays far below 120.
+const RATE_KEY_MAX = 120;
+
+function rateKey(scope: string, subject: string): string {
+  const raw = `${scope}:${subject}`;
+  if (raw.length <= RATE_KEY_MAX) return raw;
+  const digest = createHash('sha256').update(raw).digest('hex').slice(0, 32);
+  return `${scope}:sha256_${digest}`;
+}
+
 type RateLimitState = 'allowed' | 'limited' | 'unavailable';
 
 async function globalRateLimit(
@@ -163,7 +151,7 @@ async function globalRateLimit(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        p_key: `${scope}:${subject}`.slice(0, 200),
+        p_key: rateKey(scope, subject),
         p_limit: limit,
         p_window_seconds: windowSeconds,
       }),
@@ -1209,7 +1197,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     if (!source) {
       return res.status(400).json({ error: 'يرجى إرسال النص المطلوب ترجمته.' });
     }
-    const translateKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
+    const translateKey = readEnv('GEMINI_API_KEY');
     if (!translateKey) {
       return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
@@ -1245,7 +1233,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     if (!source) {
       return res.status(400).json({ error: 'يرجى إرسال النص المطلوب تحسينه.' });
     }
-    const enhanceKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
+    const enhanceKey = readEnv('GEMINI_API_KEY');
     if (!enhanceKey) {
       return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
@@ -1290,7 +1278,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     if (!source) {
       return res.status(400).json({ error: 'يرجى إرسال الرسالة المطلوب تصنيفها.' });
     }
-    const intentKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
+    const intentKey = readEnv('GEMINI_API_KEY');
     if (!intentKey) {
       return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
@@ -1330,7 +1318,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(400).json({ error: 'المرفق غير صالح أو يتجاوز الحد المسموح.' });
   }
 
-  const apiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
+  const apiKey = readEnv('GEMINI_API_KEY');
   if (!apiKey) {
     return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
   }
