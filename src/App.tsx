@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import React, { useState, useEffect, useRef } from 'react';
 import {
+  ArrowDown,
   BookOpen,
   Camera,
   Check,
@@ -959,12 +960,19 @@ export default function App() {
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
 
   const endRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const dictationRef = useRef<SpeechRecognition | null>(null);
   const typerRef = useRef<Record<string, number>>({});
   const revealingIdRef = useRef<string | null>(null);
-  const lastScrollRef = useRef(0);
+  const [showScrollDown, setShowScrollDown] = useState(false);
+  const programmaticScrollRef = useRef(false);
+  const scrollGuardRef = useRef<number | undefined>(undefined);
+  const userAwayRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
+  const lastMessageIdRef = useRef<string | null>(null);
+  const lastSessionKeyRef = useRef<string | null>(null);
   const sendLockRef = useRef(false);
   const enhanceLockRef = useRef(false);
   const cloudLoadedRef = useRef<Set<string>>(new Set());
@@ -1070,15 +1078,72 @@ export default function App() {
   const loginLockRemaining = pendingGuard && pendingGuard.lockUntil > tick ? Math.ceil((pendingGuard.lockUntil - tick) / 1000) : 0;
   const pinLockRemaining = pinLockUntil > tick ? Math.ceil((pinLockUntil - tick) / 1000) : 0;
 
+  // ---------- Chat auto-scroll ----------
+  // Scrolling is one-shot: a newly appended message is placed at the top of the viewport so
+  // the reply is read from its beginning, and the typewriter never pulls the view down.
+  // Any manual scroll upward disables these jumps until the user returns to the bottom.
+  const scrollChatTo = (top: number, behavior: ScrollBehavior) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    programmaticScrollRef.current = true;
+    el.scrollTo({ top: Math.max(0, top), behavior });
+    window.clearTimeout(scrollGuardRef.current);
+    scrollGuardRef.current = window.setTimeout(() => {
+      programmaticScrollRef.current = false;
+    }, 700);
+  };
+
+  const scrollChatToBottom = (behavior: ScrollBehavior) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    userAwayRef.current = false;
+    setShowScrollDown(false);
+    scrollChatTo(el.scrollHeight, behavior);
+  };
+
+  const handleChatScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    setShowScrollDown(!atBottom);
+    const previous = lastScrollTopRef.current;
+    lastScrollTopRef.current = el.scrollTop;
+    if (programmaticScrollRef.current) return;
+    if (atBottom) userAwayRef.current = false;
+    else if (el.scrollTop < previous - 6) userAwayRef.current = true;
+  };
+
+  const sessionKey = isTempChat ? 'temp' : activeSessionId || 'none';
+
   useEffect(() => {
-    const smooth = revealingIdRef.current !== null;
-    if (smooth) {
-      const now = Date.now();
-      if (now - lastScrollRef.current < 80) return;
-      lastScrollRef.current = now;
+    const el = scrollRef.current;
+    if (!el) return;
+    const last = displayedMessages[displayedMessages.length - 1];
+    const lastId = last?.id ?? null;
+    if (lastSessionKeyRef.current !== sessionKey) {
+      lastSessionKeyRef.current = sessionKey;
+      lastMessageIdRef.current = lastId;
+      scrollChatToBottom('auto');
+      return;
     }
-    endRef.current?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'end' });
-  }, [displayedMessages, isLoading, revealCounts, revealingId]);
+    if (!last || lastId === lastMessageIdRef.current) return;
+    lastMessageIdRef.current = lastId;
+    if (last.role === 'user' && isLoading) {
+      userAwayRef.current = false;
+    } else if (userAwayRef.current) {
+      return;
+    }
+    const node = el.querySelector<HTMLElement>(`[data-mid="${last.id}"]`);
+    if (!node) return;
+    const offset = node.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+    scrollChatTo(offset - 12, 'smooth');
+  }, [displayedMessages, sessionKey, isLoading]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setShowScrollDown(el.scrollHeight - el.scrollTop - el.clientHeight >= 80);
+  }, [displayedMessages, revealCounts, isLoading]);
 
   const updateCurrentUser = (updater: (user: UserAccount) => UserAccount) => {
     if (!currentUser) return;
@@ -2519,7 +2584,7 @@ export default function App() {
           </div>
         </div>
 
-        <main className="flex-1 overflow-y-auto">
+        <main ref={scrollRef} onScroll={handleChatScroll} className="flex-1 overflow-y-auto">
           <div className="mx-auto flex min-h-full max-w-3xl flex-col px-4 pb-6 pt-4">
             {displayedMessages.length === 0 && !isLoading ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 py-16 text-center">
@@ -2534,7 +2599,7 @@ export default function App() {
               <div className="flex flex-col gap-6">
                 {displayedMessages.map((m) =>
                   m.role === 'user' ? (
-                    <div key={m.id} className="flex justify-start">
+                    <div key={m.id} data-mid={m.id} className="flex justify-start">
                       <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-3xl bg-[var(--bg-elev)] px-5 py-2.5 text-[15px] leading-relaxed text-[var(--text-main)]">
                         {m.content}
                         {m.image && (
@@ -2552,7 +2617,7 @@ export default function App() {
                       </div>
                     </div>
                   ) : (
-                    <div key={m.id} className="flex items-start gap-3">
+                    <div key={m.id} data-mid={m.id} className="flex items-start gap-3">
                       <VeloxLogo size={28} />
                       <div className="min-w-0 flex-1">
                         {m.image ? (
@@ -2632,7 +2697,18 @@ export default function App() {
           </div>
         </main>
 
-        <footer className="shrink-0 px-3 pb-3 md:px-4 md:pb-4">
+        <footer className="relative shrink-0 px-3 pb-3 md:px-4 md:pb-4">
+          {showScrollDown && (
+            <button
+              type="button"
+              onClick={() => scrollChatToBottom('smooth')}
+              title="الانتقال إلى آخر المحادثة"
+              aria-label="الانتقال إلى آخر المحادثة"
+              className="absolute -top-14 left-1/2 z-10 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full border border-[var(--border-color)] bg-[var(--bg-elev-2)] text-[var(--text-soft)] shadow-lg shadow-black/25 transition-colors hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]"
+            >
+              <ArrowDown className="h-4 w-4" />
+            </button>
+          )}
           <div className="mx-auto max-w-3xl">
             {!isLoading && (attachment || input.trim().length >= 400) && (
               <div className="mb-2 flex flex-wrap items-center gap-1.5">
