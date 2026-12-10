@@ -57,7 +57,7 @@
   - `SECURITY_LEVEL_TRUSTED_ENVIRONMENT` → TEE
   - `SECURITY_LEVEL_SOFTWARE` → Software
   - غير ذلك → `UNKNOWN` (بدون تخمين)
-- على Android 7–11 حيث لا يعطي `KeyInfo` مستوى أمان صريحاً، يُستخدم `isInsideSecureHardware()` لتحديد `hardwareBacked`، ويبقى `securityLevel = "UNKNOWN"` مع `hardwareBackedKnown = false` بدلاً من ادعاء قيمة غير معروفة.
+- على Android 7–11 حيث لا يعطي `KeyInfo` مستوى أمان صريحاً (`getSecurityLevel` غير متاح قبل API 31)، يُستدعى `keyInfo.isInsideSecureHardware()`: إذا نجحت العملية تُضبط `hardwareBackedKnown = true` ويصبح `securityLevel` إما `TRUSTED_ENVIRONMENT` (عندما يكون المفتاح داخل العتاد الآمن) أو `SOFTWARE` (عندما لا يكون)، مع تحديد `hardwareBacked` בהתאם. لا يُعاد `UNKNOWN` إلا عند تعذّر التحقق بالكامل (exception في `catch` block)، حيث تُضبط `hardwareBacked = false` و `hardwareBackedKnown = false` و `securityLevel = "UNKNOWN"`.
 - الفحوص الآلية الثلاثة للـ Plugin (وجود العلامة، عدم تصدير مفتاح، وKeyInfo) كلها PASS ضمن حزمة الاختبار.
 
 ---
