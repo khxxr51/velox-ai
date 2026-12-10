@@ -26,6 +26,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { request as httpsRequest } from 'node:https';
 import type { GoogleGenAI } from '@google/genai';
+import * as webPush from 'web-push';
 
 type HeaderGetter = (name: string) => string | null;
 
@@ -602,6 +603,147 @@ async function sendWebhook(task: ClaimedTask, status: string, result: string | n
   return postWebhookPinned(url, pinnedAddress, payload);
 }
 
+// ---------- Web Push notifications ----------
+
+const PUSH_SEND_TIMEOUT_MS = 8_000;
+
+type PushSubscriptionRow = {
+  id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+};
+
+type PushSendOutcome = 'sent' | 'failed' | 'no_subscriptions';
+
+async function fetchUserSubscriptions(userId: string, serviceKey: string): Promise<PushSubscriptionRow[]> {
+  try {
+    const response = await fetch(
+      `${supabaseApiUrl()}/rest/v1/push_subscriptions?user_id=eq.${encodeURIComponent(userId)}&select=id,endpoint,p256dh,auth`,
+      {
+        method: 'GET',
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(REST_TIMEOUT_MS),
+      },
+    );
+    if (!response.ok) return [];
+    const data = await readJson(response);
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
+}
+
+async function deleteSubscriptionRow(subId: string, serviceKey: string): Promise<void> {
+  try {
+    await fetch(`${supabaseApiUrl()}/rest/v1/push_subscriptions?id=eq.${encodeURIComponent(subId)}`, {
+      method: 'DELETE',
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+      },
+      signal: AbortSignal.timeout(REST_TIMEOUT_MS),
+    });
+  } catch {
+    // best-effort cleanup
+  }
+}
+
+async function recordTaskNotification(
+  taskId: string,
+  runId: string,
+  status: PushSendOutcome,
+  serviceKey: string,
+): Promise<void> {
+  try {
+    await fetch(`${supabaseApiUrl()}/rest/v1/task_notifications`, {
+      method: 'POST',
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=ignore-duplicates',
+      },
+      body: JSON.stringify({ task_id: taskId, run_id: runId, status }),
+      signal: AbortSignal.timeout(REST_TIMEOUT_MS),
+    });
+  } catch {
+    // non-critical
+  }
+}
+
+async function sendPushNotifications(
+  task: ClaimedTask,
+  status: RunOutcome,
+  result: string | null,
+  error: string | null,
+): Promise<PushSendOutcome> {
+  const serviceKey = readEnv('SUPABASE_SERVICE_ROLE_KEY');
+  const vapidPublicKey = readEnv('VAPID_PUBLIC_KEY');
+  const vapidPrivateKey = readEnv('VAPID_PRIVATE_KEY');
+  const vapidSubject = readEnv('VAPID_SUBJECT');
+
+  if (!serviceKey || !vapidPublicKey || !vapidPrivateKey || !vapidSubject) {
+    return 'no_subscriptions';
+  }
+
+  const subscriptions = await fetchUserSubscriptions(task.user_id, serviceKey);
+  if (subscriptions.length === 0) return 'no_subscriptions';
+
+  webPush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
+
+  const isSuccess = status === 'completed';
+  const title = isSuccess ? task.title : `فشلت المهمة: ${task.title}`;
+  const body = isSuccess
+    ? (result || '').slice(0, 200)
+    : (error || 'حدث خطأ غير متوقع.').slice(0, 200);
+
+  const payload = JSON.stringify({
+    title,
+    body,
+    taskId: task.id,
+    status,
+    icon: '/icons/icon-192.png',
+    url: '/',
+  });
+
+  let anySent = false;
+  const staleIds: string[] = [];
+
+  for (const sub of subscriptions) {
+    try {
+      const sendResult = await webPush.sendNotification(
+        {
+          endpoint: sub.endpoint,
+          keys: { p256dh: sub.p256dh, auth: sub.auth },
+        },
+        { data: payload, TTL: 86400 },
+      );
+      if (sendResult.statusCode >= 200 && sendResult.statusCode < 300) {
+        anySent = true;
+      }
+    } catch (sendError: unknown) {
+      const statusCode = (sendError as { statusCode?: number })?.statusCode;
+      if (statusCode === 410 || statusCode === 404) {
+        staleIds.push(sub.id);
+      }
+    }
+  }
+
+  for (const staleId of staleIds) {
+    await deleteSubscriptionRow(staleId, serviceKey);
+  }
+
+  const outcome: PushSendOutcome = anySent ? 'sent' : 'failed';
+  await recordTaskNotification(task.id, task.run_id, outcome, serviceKey);
+
+  return outcome;
+}
+
 // ---------- Gemini text generation ----------
 
 class StepTimeoutError extends Error {
@@ -1047,6 +1189,12 @@ async function executeClaimedTask(task: ClaimedTask, budgetMs: number): Promise<
   if (!finished.ok || finished.data !== true) {
     console.error('[api/tasks] finish_task_run did not apply; the lease will expire and retry safely.');
   }
+
+  // Send Web Push notification after the outcome is persisted. The task_notifications table
+  // (UNIQUE on run_id) prevents duplicate sends if the function is retried.
+  sendPushNotifications(task, status, result, error).catch((pushError) => {
+    console.error('[api/tasks] push notification error:', pushError instanceof Error ? pushError.message : 'unknown');
+  });
 
   return { status, error };
 }

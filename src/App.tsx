@@ -2,6 +2,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   ArrowDown,
+  Bell,
+  BellOff,
   BookOpen,
   CalendarClock,
   Camera,
@@ -1035,6 +1037,109 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
 
+  const [pushPermission, setPushPermission] = useState<NotificationPermission>(() =>
+    typeof Notification !== 'undefined' ? Notification.permission : 'default',
+  );
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushLoading, setPushLoading] = useState(false);
+
+  useEffect(() => {
+    if (typeof Notification === 'undefined') return;
+    setPushPermission(Notification.permission);
+    if (Notification.permission === 'granted' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.ready.then((reg) => {
+        reg.pushManager.getSubscription().then((sub) => setPushSubscribed(sub !== null));
+      }).catch(() => {});
+    }
+  }, []);
+
+  const subscribePush = async () => {
+    if (typeof Notification === 'undefined' || !('serviceWorker' in navigator)) {
+      setError('المتصفح لا يدعم الإشعارات.');
+      return;
+    }
+    setPushLoading(true);
+    setError('');
+    try {
+      let permission = Notification.permission;
+      if (permission === 'default') {
+        permission = await Notification.requestPermission();
+      }
+      setPushPermission(permission);
+      if (permission !== 'granted') {
+        setError('تم رفض إذن الإشعارات. فعّله من إعدادات المتصفح.');
+        setPushLoading(false);
+        return;
+      }
+
+      const keyRes = await fetch('/api/push-subscriptions', {
+        headers: authAccessToken ? { Authorization: `Bearer ${authAccessToken}` } : {},
+      });
+      const keyData = await keyRes.json().catch(() => null);
+      const publicKey = keyData?.publicKey;
+      if (!publicKey) {
+        setError('المفتاح العام للإشعارات غير مهيأ على الخادم.');
+        setPushLoading(false);
+        return;
+      }
+
+      const reg = await navigator.serviceWorker.ready;
+      const existingSub = await reg.pushManager.getSubscription();
+      if (existingSub) {
+        await existingSub.unsubscribe();
+      }
+
+      const subscription = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: publicKey,
+      });
+
+      const saveRes = await fetch('/api/push-subscriptions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authAccessToken ? { Authorization: `Bearer ${authAccessToken}` } : {}),
+        },
+        body: JSON.stringify({
+          subscription: subscription.toJSON(),
+          userAgent: navigator.userAgent.slice(0, 1024),
+        }),
+      });
+
+      if (saveRes.ok) {
+        setPushSubscribed(true);
+        setNotice('تم تفعيل الإشعارات بنجاح. ستصلك تنبيهات عند اكتمال أو فشل المهام.');
+      } else {
+        setError('تعذّر حفظ الاشتراك على الخادم.');
+      }
+    } catch {
+      setError('تعذّر تفعيل الإشعارات. تأكد من دعم المتصفح ثم أعد المحاولة.');
+    }
+    setPushLoading(false);
+  };
+
+  const unsubscribePush = async () => {
+    if (!('serviceWorker' in navigator)) return;
+    setPushLoading(true);
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) {
+        const endpoint = sub.endpoint;
+        await sub.unsubscribe();
+        await fetch(`/api/push-subscriptions?endpoint=${encodeURIComponent(endpoint)}`, {
+          method: 'DELETE',
+          headers: authAccessToken ? { Authorization: `Bearer ${authAccessToken}` } : {},
+        });
+      }
+      setPushSubscribed(false);
+      setNotice('تم إيقاف الإشعارات.');
+    } catch {
+      setError('تعذّر إيقاف الإشعارات.');
+    }
+    setPushLoading(false);
+  };
+
   const load = async (silent = false) => {
     if (!silent) setLoading(true);
     const res = await tasksRequest<{ tasks: ScheduledTask[]; error?: string }>('GET', '');
@@ -1235,6 +1340,42 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
               <span className="mx-1 rounded bg-[var(--bg-elev)] px-1 font-mono text-[10px]">{cronUrl}</span>
               مع ترويسة <span className="rounded bg-[var(--bg-elev)] px-1 font-mono text-[10px]">Authorization: Bearer &lt;CRON_SECRET&gt;</span>.
             </p>
+          </div>
+
+          <div className="flex items-center justify-between rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)]/40 px-3 py-2.5">
+            <div className="flex items-center gap-2">
+              {pushSubscribed ? (
+                <Bell className="h-3.5 w-3.5 text-emerald-500" />
+              ) : (
+                <BellOff className="h-3.5 w-3.5 text-[var(--text-dim)]" />
+              )}
+              <span className="text-[11px] font-medium text-[var(--text-main)]">
+                إشعارات المهام
+              </span>
+              <span className="text-[10px] text-[var(--text-dim)]">
+                {pushPermission === 'granted' && pushSubscribed
+                  ? 'مفعّلة'
+                  : pushPermission === 'denied'
+                    ? 'محظورة من المتصفح'
+                    : 'معطّلة'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void (pushSubscribed ? unsubscribePush() : subscribePush())}
+              disabled={pushLoading || pushPermission === 'denied'}
+              className={`rounded-lg px-3 py-1.5 text-[11px] font-medium transition-colors disabled:opacity-60 ${
+                pushSubscribed
+                  ? 'border border-red-500/30 text-red-500 hover:bg-red-500/10'
+                  : 'bg-emerald-600 text-white hover:bg-emerald-500'
+              }`}
+            >
+              {pushLoading
+                ? 'جارٍ…'
+                : pushSubscribed
+                  ? 'إيقاف'
+                  : 'تفعيل'}
+            </button>
           </div>
 
           {error && (

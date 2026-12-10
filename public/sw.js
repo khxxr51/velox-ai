@@ -1,4 +1,4 @@
-const CACHE_NAME = 'velox-v65';
+const CACHE_NAME = 'velox-v66';
 const PRECACHE = [
   '/',
   '/index.html',
@@ -62,5 +62,43 @@ self.addEventListener('fetch', (event) => {
         }
         return OFFLINE();
       }),
+  );
+});
+
+self.addEventListener('push', (event) => {
+  if (!event.data) return;
+  let payload;
+  try {
+    payload = event.data.json();
+  } catch {
+    payload = { title: 'Velox AI', body: event.data.text() };
+  }
+  const title = payload.title || 'Velox AI';
+  const options = {
+    body: payload.body || '',
+    icon: payload.icon || '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    data: { url: payload.url || '/', taskId: payload.taskId },
+    dir: 'rtl',
+    lang: 'ar',
+    vibrate: [100, 50, 100],
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = event.notification.data?.url || '/';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if (client.url.includes(self.location.origin) && 'focus' in client) {
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+    }),
   );
 });
