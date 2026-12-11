@@ -1254,10 +1254,14 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       try {
         localStorage.setItem(DESKTOP_NOTIFY_KEY, 'enabled');
       } catch {}
-      setPushSubscribed(true);
-      setPushPermission('granted');
-      setNotice('تم تفعيل إشعارات سطح المكتب. ستصلك تنبيهات عند اكتمال أو فشل المهام.');
-      showDesktopNotification('Velox AI', 'تم تفعيل إشعارات سطح المكتب بنجاح');
+      try {
+        setPushSubscribed(true);
+        setPushPermission('granted');
+        setNotice('تم تفعيل إشعارات سطح المكتب. ستصلك تنبيهات عند اكتمال أو فشل المهام.');
+        showDesktopNotification('Velox AI', 'تم تفعيل إشعارات سطح المكتب بنجاح');
+      } finally {
+        setPushLoading(false);
+      }
       return;
     }
     setPushLoading(true);
@@ -3681,7 +3685,7 @@ export default function App() {
         </header>
 
         <div className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-1.5">
-          <div className="mx-auto flex max-w-3xl items-center gap-1.5 overflow-x-auto">
+          <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-1.5">
             <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--text-dim)]" />
             {PERSONAS.map((persona) => {
               const PersonaIcon = persona.icon;
@@ -3874,7 +3878,8 @@ export default function App() {
                       {size.label}
                     </button>
                   ))}
-                  <span className="mx-1 hidden h-4 w-px bg-[var(--border-color)] sm:block" />
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-color)] pt-1.5">
                   <span className="inline-flex shrink-0 items-center gap-1 px-1 text-[11px] text-[var(--text-muted)]">
                     <Palette className="h-3 w-3" /> النمط
                   </span>
@@ -3902,7 +3907,7 @@ export default function App() {
                       key={model.id}
                       onClick={() => setImageModel(model.id)}
                       title={model.hint}
-                      className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+                      className={`shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
                         imageModel === model.id
                           ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-600 dark:text-emerald-300'
                           : 'border-[var(--border-color)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'

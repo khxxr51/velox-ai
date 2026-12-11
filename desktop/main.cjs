@@ -1,10 +1,14 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, Notification, nativeImage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, Notification, nativeImage, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.velox.ai');
 }
+app.setName('Velox AI');
+// Larger HTTP disk cache so repeat launches reuse the UI assets instead of
+// re-downloading everything. Must be set before the app is ready.
+app.commandLine.appendSwitch('disk-cache-size', '268435456');
 
 const PROD_URL = 'https://velox-ai-five.vercel.app';
 // Same icon the desktop shortcut (Velox AI.lnk -> Velox-AI.exe,0) displays:
@@ -12,6 +16,25 @@ const PROD_URL = 'https://velox-ai-five.vercel.app';
 // multi-size .ico next to this file (favicon.ico is a JPEG in disguise and
 // public/icons/icon-512.png is different green artwork, so neither is used).
 const ICON_PATH = path.join(__dirname, 'icon.ico');
+
+// Shown instantly so the window never flashes white while the real UI loads
+// in the background (local dist/ is near-instant; the remote site is not).
+const SPLASH_HTML = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>
+html,body{margin:0;height:100%;background:#0f1115;color:#e5e7eb;font-family:'Segoe UI',Tahoma,Arial,sans-serif}
+.wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px}
+.logo{width:72px;height:72px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#1f2937,#0b0f14 70%);border:1px solid rgba(52,211,153,.35);display:flex;align-items:center;justify-content:center;box-shadow:0 10px 40px rgba(0,0,0,.5)}
+.logo span{font-size:30px;font-weight:700;background:linear-gradient(135deg,#34d399,#0d9488);-webkit-background-clip:text;background-clip:text;color:transparent}
+.title{font-size:20px;font-weight:700;letter-spacing:.02em}
+.sub{font-size:13px;color:#9ca3af}
+.bar{width:160px;height:4px;border-radius:9999px;background:rgba(255,255,255,.08);overflow:hidden}
+.bar i{display:block;height:100%;width:40%;border-radius:9999px;background:linear-gradient(90deg,#34d399,#0d9488);animation:slide 1.1s ease-in-out infinite}
+@keyframes slide{0%{transform:translateX(160%)}100%{transform:translateX(-160%)}}
+</style></head><body><div class="wrap">
+<div class="logo"><span>V</span></div>
+<div class="title">Velox AI</div><div class="sub">جارٍ التحميل…</div>
+<div class="bar"><i></i></div>
+</div></body></html>`)}`;
 
 let mainWindow = null;
 let tray = null;
@@ -52,18 +75,25 @@ function createWindow() {
     minHeight: 600,
     title: 'Velox AI',
     icon: appIcon(),
+    backgroundColor: '#0f1115',
     autoHideMenuBar: true,
-    show: false,
+    // Show immediately (splash + dark background) instead of waiting for
+    // ready-to-show, so launch feels instant with no white flash.
+    show: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      // Keep task polling/notifications running while hidden in the tray.
+      backgroundThrottling: false,
     },
   });
 
   mainWindow.setIcon(appIcon());
-  mainWindow.once('ready-to-show', () => mainWindow?.show());
+
+  // Instant splash first, then the real UI replaces it in the same window.
+  mainWindow.loadURL(SPLASH_HTML).catch(() => {});
 
   // Prefer the locally bundled build so window.veloxDesktop is always present;
   // fall back to the deployed site only when dist/ is missing or fails to load.
@@ -78,6 +108,7 @@ function createWindow() {
 
   mainWindow.webContents.on('did-fail-load', (_event, _code, _description, validatedURL, isMainFrame) => {
     if (!isMainFrame || !validatedURL) return;
+    if (validatedURL.startsWith('data:')) return;
     if (validatedURL.startsWith('file://') && !validatedURL.includes('index.html')) return;
     if (validatedURL.startsWith('file://')) {
       mainWindow?.loadURL(PROD_URL).catch(() => {});
@@ -105,7 +136,7 @@ function createTray() {
 
   const contextMenu = Menu.buildFromTemplate([
     {
-      label: 'فتح Velox AI',
+      label: 'فتح التطبيق',
       click: () => showMainWindow(),
     },
     { type: 'separator' },
@@ -141,6 +172,9 @@ function handleNotify(_event, payload) {
 ipcMain.on('velox-notify', handleNotify);
 ipcMain.on('velox-show-notification', handleNotify);
 
+// Single instance: a second launch (shortcut/taskbar icon while the app is
+// already running in the background/tray) just surfaces the existing
+// window instantly instead of starting a fresh copy from scratch.
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   app.quit();
@@ -148,6 +182,10 @@ if (!gotTheLock) {
   app.on('second-instance', () => showMainWindow());
 
   app.whenReady().then(() => {
+    // HTTP cache for the default session (assets reused across launches).
+    try {
+      session.defaultSession.setCacheSize?.(268435456);
+    } catch {}
     createWindow();
     createTray();
   });
