@@ -3,6 +3,9 @@ name: Build Windows Desktop
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -17,8 +20,11 @@ jobs:
 
       - run: npm run desktop:build
 
-      - uses: actions/upload-artifact@v4
+      - name: Package desktop build as zip
+        shell: pwsh
+        run: Compress-Archive -Path desktop-dist/Velox-AI-win32-x64/* -DestinationPath Velox-AI-Desktop.zip
+
+      - uses: softprops/action-gh-release@v2
         with:
-          name: Velox-AI-Desktop
-          path: desktop-dist/Velox-AI-win32-x64
-          retention-days: 30
+          tag_name: desktop-latest
+          files: Velox-AI-Desktop.zip
