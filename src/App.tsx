@@ -1680,6 +1680,9 @@ export default function App() {
   const [promptLibOpen, setPromptLibOpen] = useState(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
 
+  const [taskToasts, setTaskToasts] = useState<Array<{ id: string; title: string; status: string; summary: string }>>([]);
+  const TASK_SEEN_KEY = 'velox_ai_task_seen_runs_v1';
+
   const endRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1760,6 +1763,89 @@ export default function App() {
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [input]);
+
+  // ---------- Task completion monitor (in-app toast + sound + system notification) ----------
+  const playTaskCompletionSound = () => {
+    try {
+      const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.setValueAtTime(1100, ctx.currentTime + 0.1);
+      gain.gain.setValueAtTime(0.15, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.3);
+      osc.start(ctx.currentTime);
+      osc.stop(ctx.currentTime + 0.3);
+      setTimeout(() => ctx.close(), 500);
+    } catch {}
+  };
+
+  const showTaskToast = (title: string, status: string, summary: string) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setTaskToasts((prev) => [...prev, { id, title, status, summary }]);
+    setTimeout(() => {
+      setTaskToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 8000);
+    playTaskCompletionSound();
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        new Notification(`Velox AI: ${title}`, {
+          body: status === 'completed' ? summary.slice(0, 100) : `حالة المهمة: ${status}`,
+          icon: '/icons/icon-192.png',
+          tag: id,
+        });
+      } catch {}
+    }
+  };
+
+  useEffect(() => {
+    if (!authAccessToken) return;
+    let cancelled = false;
+    const seenMap = new Map<string, string>();
+    try {
+      const raw = localStorage.getItem(TASK_SEEN_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, string>;
+        for (const [k, v] of Object.entries(parsed)) seenMap.set(k, v);
+      }
+    } catch {}
+
+    const checkCompletions = async () => {
+      if (cancelled) return;
+      const res = await tasksRequest<{ tasks: ScheduledTask[] }>('GET', '');
+      if (cancelled || !res.ok || !res.data?.tasks) return;
+      const newToasts: Array<{ title: string; status: string; summary: string }> = [];
+      const updatedSeen = new Map(seenMap);
+      for (const task of res.data.tasks) {
+        if (!task.last_run_at) continue;
+        const prevRun = seenMap.get(task.id);
+        if (prevRun === task.last_run_at) continue;
+        updatedSeen.set(task.id, task.last_run_at);
+        if (task.last_status === 'completed' || task.last_status === 'failed' || task.last_status === 'timeout') {
+          newToasts.push({
+            title: task.title,
+            status: task.last_status,
+            summary: task.last_result || task.last_error || 'اكتمل التنفيذ',
+          });
+        }
+      }
+      if (newToasts.length > 0) {
+        try { localStorage.setItem(TASK_SEEN_KEY, JSON.stringify(Object.fromEntries(updatedSeen))); } catch {}
+        for (const toast of newToasts) showTaskToast(toast.title, toast.status, toast.summary);
+      }
+    };
+
+    void checkCompletions();
+    const interval = window.setInterval(() => void checkCompletions(), 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authAccessToken]);
 
   const currentUser = accounts.find((a) => a.id === activeUserId) || null;
   const activeSession = currentUser?.sessions.find((s) => s.id === activeSessionId) || null;
@@ -3882,6 +3968,38 @@ export default function App() {
 
       {liveOpen && (
         <LiveVoiceModal onClose={() => setLiveOpen(false)} onSend={(text) => sendMessage(text, null)} />
+      )}
+
+      {taskToasts.length > 0 && (
+        <div className="fixed bottom-4 left-4 z-[70] flex flex-col gap-2" dir="rtl">
+          {taskToasts.map((toast) => (
+            <div
+              key={toast.id}
+              className="flex w-72 items-start gap-2 rounded-xl border border-emerald-500/30 bg-[var(--bg-panel)] p-3 shadow-lg shadow-black/20 animate-in slide-in-from-left"
+            >
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-500/15">
+                {toast.status === 'completed' ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                ) : (
+                  <XCircle className="h-4 w-4 text-red-500" />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-semibold text-[var(--text-strong)]">{toast.title}</p>
+                <p className="mt-0.5 line-clamp-2 text-[10px] leading-4 text-[var(--text-soft)]">
+                  {toast.status === 'completed' ? toast.summary.slice(0, 120) : `حالة المهمة: ${toast.status === 'failed' ? 'فشل' : 'انتهت المهلة'}`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTaskToasts((prev) => prev.filter((t) => t.id !== toast.id))}
+                className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-strong)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
       )}
     </div>
   );
