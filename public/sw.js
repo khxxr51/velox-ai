@@ -1,4 +1,4 @@
-const CACHE_NAME = 'velox-v66';
+const CACHE_NAME = 'velox-v67';
 const PRECACHE = [
   '/',
   '/index.html',
@@ -85,6 +85,7 @@ self.addEventListener('push', (event) => {
     tag: 'velox-task-' + (payload.taskId || Date.now()),
     renotify: true,
     requireInteraction: true,
+    silent: false,
   };
   event.waitUntil(self.registration.showNotification(title, options));
 });

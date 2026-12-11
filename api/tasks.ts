@@ -708,6 +708,7 @@ async function sendPushNotifications(
     taskId: task.id,
     status,
     icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
     url: '/',
   });
 
@@ -722,7 +723,7 @@ async function sendPushNotifications(
           keys: { p256dh: sub.p256dh, auth: sub.auth },
         },
         payload,
-        { TTL: 86400 },
+        { TTL: 86400, urgency: 'high' },
       );
       if (sendResult.statusCode >= 200 && sendResult.statusCode < 300) {
         anySent = true;
