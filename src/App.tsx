@@ -1012,7 +1012,41 @@ function formatTaskTime(iso: string | null | undefined): string {
   }
 }
 
-function ScheduledTasksModal({ onClose, onTaskStatusChange }: { onClose: () => void; onTaskStatusChange?: (completed: number, failed: number) => void }) {
+const SEEN_RUNS_KEY = 'velox_seen_runs';
+
+function getSeenRuns(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(SEEN_RUNS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch { return {}; }
+}
+
+function markRunSeen(taskId: string, lastRunAt: string) {
+  try {
+    const seen = getSeenRuns();
+    seen[taskId] = lastRunAt;
+    localStorage.setItem(SEEN_RUNS_KEY, JSON.stringify(seen));
+  } catch {}
+}
+
+function playNotificationBeep() {
+  try {
+    const Ctor = window.AudioContext || (window as any).webkitAudioContext;
+    const ctx = new Ctor();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.frequency.value = 880;
+    osc.type = 'sine';
+    gain.gain.setValueAtTime(0.3, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.4);
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + 0.4);
+  } catch {}
+}
+
+function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
   const [browserTimezone] = useState(() => {
     try {
       return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -1042,7 +1076,6 @@ function ScheduledTasksModal({ onClose, onTaskStatusChange }: { onClose: () => v
   );
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushLoading, setPushLoading] = useState(false);
-  const prevTasksRef = useRef<ScheduledTask[]>([]);
 
   useEffect(() => {
     if (typeof Notification === 'undefined') return;
@@ -1145,22 +1178,8 @@ function ScheduledTasksModal({ onClose, onTaskStatusChange }: { onClose: () => v
     if (!silent) setLoading(true);
     const res = await tasksRequest<{ tasks: ScheduledTask[]; error?: string }>('GET', '');
     if (res.ok && res.data && Array.isArray(res.data.tasks)) {
-      const newTasks = res.data.tasks;
-      const prevTasks = prevTasksRef.current;
-      setTasks(newTasks);
+      setTasks(res.data.tasks);
       setError('');
-      if (prevTasks.length > 0 && onTaskStatusChange) {
-        let completedCount = 0;
-        let failedCount = 0;
-        for (const newTask of newTasks) {
-          const prev = prevTasks.find((t) => t.id === newTask.id);
-          if (!prev || prev.last_status === newTask.last_status) continue;
-          if (newTask.last_status === 'completed') completedCount++;
-          else if (newTask.last_status === 'failed' || newTask.last_status === 'timeout') failedCount++;
-        }
-        if (completedCount > 0 || failedCount > 0) onTaskStatusChange(completedCount, failedCount);
-      }
-      prevTasksRef.current = newTasks;
     } else if (!silent) {
       setError(res.data?.error || `تعذّر تحميل المهام (HTTP ${res.status}).`);
     }
@@ -1169,7 +1188,7 @@ function ScheduledTasksModal({ onClose, onTaskStatusChange }: { onClose: () => v
 
   useEffect(() => {
     void load();
-    const interval = window.setInterval(() => void load(true), 30_000);
+    const interval = window.setInterval(() => void load(true), 15_000);
     return () => window.clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1694,8 +1713,7 @@ export default function App() {
   const [tasksOpen, setTasksOpen] = useState(false);
   const [promptLibOpen, setPromptLibOpen] = useState(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
-  const [taskToast, setTaskToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
-  const taskToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [taskAlerts, setTaskAlerts] = useState<Array<{ id: string; title: string; status: 'completed' | 'failed'; result: string | null }>>([]);
 
   const endRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLElement>(null);
@@ -1751,6 +1769,44 @@ export default function App() {
   useEffect(() => {
     const id = setInterval(() => setTick(Date.now()), 1000);
     return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const checkTaskResults = async () => {
+      if (!authAccessToken) return;
+      const res = await tasksRequest<{ tasks: ScheduledTask[] }>('GET', '');
+      if (!res.ok || !res.data?.tasks) return;
+      const seen = getSeenRuns();
+      for (const task of res.data.tasks) {
+        if ((task.last_status === 'completed' || task.last_status === 'failed') && task.last_run_at) {
+          if (seen[task.id] !== task.last_run_at) {
+            markRunSeen(task.id, task.last_run_at);
+            const status = task.last_status as 'completed' | 'failed';
+            const alert = {
+              id: `${task.id}-${task.last_run_at}`,
+              title: task.title,
+              status,
+              result: task.last_result || null,
+            };
+            playNotificationBeep();
+            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+              try {
+                new Notification(task.title, {
+                  body: status === 'completed' ? 'اكتملت المهمة بنجاح' : 'فشل تنفيذ المهمة',
+                });
+              } catch {}
+            }
+            setTaskAlerts((prev) => [...prev, alert]);
+            window.setTimeout(() => {
+              setTaskAlerts((prev) => prev.filter((a) => a.id !== alert.id));
+            }, 10_000);
+          }
+        }
+      }
+    };
+    void checkTaskResults();
+    const interval = window.setInterval(() => void checkTaskResults(), 15_000);
+    return () => window.clearInterval(interval);
   }, []);
   useEffect(() => { try { localStorage.setItem(PERSONA_KEY, personaId); } catch {} }, [personaId]);
   useEffect(() => { try { localStorage.setItem(WEB_SEARCH_KEY, webSearch ? '1' : '0'); } catch {} }, [webSearch]);
@@ -3723,18 +3779,7 @@ export default function App() {
         </div>
       )}
 
-      {tasksOpen && <ScheduledTasksModal onClose={() => setTasksOpen(false)} onTaskStatusChange={(completed, failed) => {
-        if (tasksOpen) return;
-        if (taskToastTimerRef.current) clearTimeout(taskToastTimerRef.current);
-        if (completed > 0 && failed > 0) {
-          setTaskToast({ message: `اكتملت ${completed} مهمة وفشل${failed > 1 ? 'ت' : ''} ${failed}`, type: 'success' });
-        } else if (completed > 0) {
-          setTaskToast({ message: `اكتملت ${completed === 1 ? 'المهمة' : completed + ' مهام'}`, type: 'success' });
-        } else if (failed > 0) {
-          setTaskToast({ message: `فشل${failed > 1 ? 'ت' : ''} ${failed === 1 ? 'المهمة' : failed + ' مهام'}`, type: 'error' });
-        }
-        taskToastTimerRef.current = setTimeout(() => setTaskToast(null), 6000);
-      }} />}
+      {tasksOpen && <ScheduledTasksModal onClose={() => setTasksOpen(false)} />}
 
       {settingsOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
@@ -3912,23 +3957,49 @@ export default function App() {
         <LiveVoiceModal onClose={() => setLiveOpen(false)} onSend={(text) => sendMessage(text, null)} />
       )}
 
-      {taskToast && (
-        <div
-          className={`fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 rounded-xl border px-4 py-2.5 text-sm shadow-lg backdrop-blur-sm transition-all ${
-            taskToast.type === 'success'
-              ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
-              : 'border-red-500/30 bg-red-500/15 text-red-300'
-          }`}
-          onClick={() => setTaskToast(null)}
-        >
-          <div className="flex items-center gap-2">
-            {taskToast.type === 'success' ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-            ) : (
-              <XCircle className="h-4 w-4 shrink-0" />
-            )}
-            <span>{taskToast.message}</span>
-          </div>
+      {taskAlerts.length > 0 && (
+        <div className="fixed top-4 left-1/2 z-[70] w-full max-w-lg -translate-x-1/2 space-y-2 px-4">
+          {taskAlerts.map((alert) => (
+            <div
+              key={alert.id}
+              className={`rounded-2xl border-2 p-4 shadow-2xl backdrop-blur-md ${
+                alert.status === 'completed'
+                  ? 'border-emerald-400/50 bg-emerald-900/90 text-emerald-100'
+                  : 'border-red-400/50 bg-red-900/90 text-red-100'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <div className={`mt-0.5 shrink-0 rounded-full p-1.5 ${
+                  alert.status === 'completed' ? 'bg-emerald-500/20' : 'bg-red-500/20'
+                }`}>
+                  {alert.status === 'completed' ? (
+                    <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                  ) : (
+                    <XCircle className="h-5 w-5 text-red-400" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-bold">{alert.title}</p>
+                  <p className={`mt-0.5 text-xs font-medium ${
+                    alert.status === 'completed' ? 'text-emerald-300' : 'text-red-300'
+                  }`}>
+                    {alert.status === 'completed' ? 'اكتملت المهمة بنجاح' : 'فشل تنفيذ المهمة'}
+                  </p>
+                  {alert.result && (
+                    <p className="mt-2 max-h-16 overflow-hidden whitespace-pre-wrap break-words text-[11px] leading-4 opacity-70">
+                      {alert.result.slice(0, 300)}
+                    </p>
+                  )}
+                </div>
+                <button
+                  onClick={() => setTaskAlerts((prev) => prev.filter((a) => a.id !== alert.id))}
+                  className="shrink-0 rounded p-1 opacity-60 hover:opacity-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          ))}
         </div>
       )}
 
