@@ -705,10 +705,7 @@ async function sendPushNotifications(
   const payload = JSON.stringify({
     title,
     body,
-    taskId: task.id,
-    status,
     icon: '/icons/icon-192.png',
-    badge: '/icons/icon-192.png',
     url: '/',
   });
 
@@ -1192,11 +1189,13 @@ async function executeClaimedTask(task: ClaimedTask, budgetMs: number): Promise<
     console.error('[api/tasks] finish_task_run did not apply; the lease will expire and retry safely.');
   }
 
-  // Send Web Push notification after the outcome is persisted. The task_notifications table
-  // (UNIQUE on run_id) prevents duplicate sends if the function is retried.
-  sendPushNotifications(task, status, result, error).catch((pushError) => {
+  // Await push delivery so Vercel cannot freeze the invocation before the notification reaches
+  // the push service. The task_notifications table (UNIQUE on run_id) still prevents duplicates.
+  try {
+    await sendPushNotifications(task, status, result, error);
+  } catch (pushError) {
     console.error('[api/tasks] push notification error:', pushError instanceof Error ? pushError.message : 'unknown');
-  });
+  }
 
   return { status, error };
 }
