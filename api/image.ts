@@ -529,6 +529,82 @@ async function rotateAccounts(
   throw lastError ?? new UpstreamError(502, 'فشل التوليد من Cloudflare');
 }
 
+const GEMINI_IMAGE_MODEL = 'gemini-2.5-flash-image';
+const GEMINI_IMAGE_TIMEOUT_MS = 30_000;
+const POLLINATIONS_TIMEOUT_MS = 25_000;
+
+// ---------- Gemini Image (Nano Banana) ----------
+
+async function generateWithGemini(
+  prompt: string,
+  width: number,
+  height: number,
+): Promise<string> {
+  const key = readEnv('GEMINI_API_KEY');
+  if (!key) throw new UpstreamError(403, 'مفتاح Gemini غير مهيأ');
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_IMAGE_MODEL}:generateContent?key=${encodeURIComponent(key)}`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseModalities: ['IMAGE'],
+        responseMimeType: 'image/png',
+      },
+    }),
+    signal: AbortSignal.timeout(GEMINI_IMAGE_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    throw new UpstreamError(response.status || 502, text.slice(0, 300) || `HTTP ${response.status}`);
+  }
+  const data = (await response.json().catch(() => null)) as
+    | { candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { mimeType?: string; data?: string }; text?: string }> } }> }
+    | null;
+  for (const candidate of data?.candidates ?? []) {
+    for (const part of candidate?.content?.parts ?? []) {
+      if (part.inlineData?.data && part.inlineData?.mimeType?.startsWith('image/')) {
+        return `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`;
+      }
+    }
+  }
+  throw new UpstreamError(502, 'لم يُرجع Gemini صورة في الاستجابة');
+}
+
+// ---------- Pollinations (free fallback) ----------
+
+async function generateWithPollinations(
+  prompt: string,
+  width: number,
+  height: number,
+): Promise<string> {
+  const params = new URLSearchParams({
+    model: 'flux',
+    nologo: 'true',
+    enhance: 'true',
+    width: String(width),
+    height: String(height),
+    seed: String(Math.floor(Math.random() * 1_000_000)),
+  });
+  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?${params}`;
+  const response = await fetch(url, {
+    signal: AbortSignal.timeout(POLLINATIONS_TIMEOUT_MS),
+    redirect: 'follow',
+  });
+  if (!response.ok) {
+    throw new UpstreamError(response.status || 502, `Pollinations HTTP ${response.status}`);
+  }
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.startsWith('image/')) {
+    throw new UpstreamError(502, 'استجابة Pollinations ليست صورة');
+  }
+  const bytes = Buffer.from(await response.arrayBuffer()).toString('base64');
+  if (!bytes) throw new UpstreamError(502, 'وصلت صورة فارغة من Pollinations');
+  const mime = contentType.split(';')[0].trim() || 'image/jpeg';
+  return `data:${mime};base64,${bytes}`;
+}
+
 // ---------- handler ----------
 
 export default async function handler(req: any, res: any) {
@@ -560,9 +636,7 @@ export default async function handler(req: any, res: any) {
     }
 
     const accounts = cloudflareAccounts();
-    if (accounts.length === 0) {
-      return res.status(500).json({ error: 'مفاتيح Cloudflare غير مقروءة في Vercel' });
-    }
+    const geminiKey = readEnv('GEMINI_API_KEY');
 
     let body: any = {};
     try {
@@ -596,31 +670,104 @@ export default async function handler(req: any, res: any) {
     }
 
     const deadline = Date.now() + OVERALL_DEADLINE_MS;
+    const requestedModel = typeof body.model === 'string' ? body.model.trim().toLowerCase() : 'auto';
 
     if (sourceImage) {
       const width = snapDimension(body.width, EDIT_DEFAULT_SIZE);
       const height = snapDimension(body.height, EDIT_DEFAULT_SIZE);
       const editPrompt = `Keep the face, identity and proportions of the subject in image 0. Apply this edit: ${prompt}`.slice(0, 900);
+      if (accounts.length === 0) {
+        return res.status(500).json({ error: 'تعديل الصور يتطلب Cloudflare. المفاتيح غير مهيأة.' });
+      }
       const image = await rotateAccounts(
         accounts,
         deadline,
         (account) => editWithAccount(account, editPrompt, sourceImage.bytes, sourceImage.mime, width, height, deadline),
         'edit',
       );
-      // One copy only: repeating the data URL under image/imageUrl/url tripled the
-      // payload and made slow connections abort mid-download (shown as `{}`).
       return res.status(200).json({ success: true, image });
     }
 
     const width = snapDimension(body.width, GEN_DEFAULT_SIZE);
     const height = snapDimension(body.height, GEN_DEFAULT_SIZE);
-    const image = await rotateAccounts(
-      accounts,
-      deadline,
-      (account) => generateFromAccount(account, prompt, width, height, deadline),
-      'generate',
-    );
-    return res.status(200).json({ success: true, image });
+
+    const useGemini = requestedModel === 'nano-banana' || requestedModel === 'gemini';
+    const useFreeFlux = requestedModel === 'flux-free';
+
+    if (useGemini) {
+      if (!geminiKey) {
+        return res.status(403).json({ error: 'Nano Banana يتطلب مفتاح Gemini. أضفه في الإعدادات.' });
+      }
+      try {
+        const image = await generateWithGemini(prompt, width, height);
+        return res.status(200).json({ success: true, image });
+      } catch (err: unknown) {
+        const failure = toUpstreamError(err);
+        console.error('[api/image] Gemini failed:', failure.status, failure.message.slice(0, 200));
+        return res.status(failure.status === 403 ? 403 : failure.status === 504 ? 504 : 502).json({ error: publicImageError(failure) });
+      }
+    }
+
+    if (useFreeFlux) {
+      try {
+        if (accounts.length > 0) {
+          const image = await rotateAccounts(
+            accounts,
+            deadline,
+            (account) => generateFromAccount(account, prompt, width, height, deadline),
+            'generate',
+          );
+          return res.status(200).json({ success: true, image });
+        }
+        const image = await generateWithPollinations(prompt, width, height);
+        return res.status(200).json({ success: true, image });
+      } catch (err: unknown) {
+        const failure = toUpstreamError(err);
+        if (accounts.length > 0 && failure.status !== 504) {
+          try {
+            const image = await generateWithPollinations(prompt, width, height);
+            return res.status(200).json({ success: true, image });
+          } catch {
+            // fall through to error
+          }
+        }
+        console.error('[api/image] Flux free failed:', failure.status, failure.message.slice(0, 200));
+        return res.status(failure.status === 504 ? 504 : 502).json({ error: publicImageError(failure) });
+      }
+    }
+
+    // Auto mode: try Gemini first (if key available), then Cloudflare, then Pollinations
+    if (geminiKey) {
+      try {
+        const image = await generateWithGemini(prompt, width, height);
+        return res.status(200).json({ success: true, image });
+      } catch (err: unknown) {
+        console.warn('[api/image] Gemini auto failed, falling back:', (err as Error)?.message?.slice(0, 160));
+      }
+    }
+
+    if (accounts.length > 0) {
+      try {
+        const image = await rotateAccounts(
+          accounts,
+          deadline,
+          (account) => generateFromAccount(account, prompt, width, height, deadline),
+          'generate',
+        );
+        return res.status(200).json({ success: true, image });
+      } catch (err: unknown) {
+        console.warn('[api/image] Cloudflare auto failed, falling back to Pollinations:', (err as Error)?.message?.slice(0, 160));
+      }
+    }
+
+    try {
+      const image = await generateWithPollinations(prompt, width, height);
+      return res.status(200).json({ success: true, image });
+    } catch (err: unknown) {
+      const failure = toUpstreamError(err);
+      console.error('[api/image] All providers failed:', failure.status, failure.message.slice(0, 200));
+      return res.status(failure.status === 504 ? 504 : 502).json({ error: publicImageError(failure) });
+    }
   } catch (err: unknown) {
     const failure = toUpstreamError(err);
     console.error('[api/image] request failed:', failure.status, failure.message.slice(0, 200));

@@ -110,15 +110,22 @@ const THEMES: Array<{ id: ThemeMode; label: string; hint: string; icon: LucideIc
 
 const AR_IMAGE_STRONG = [
   'صوره', 'صور', 'صمم', 'تصميم', 'ارسم', 'رسم', 'تخيل', 'رسمه', 'لوحه', 'خلفيه',
-  'شعار', 'لوجو', 'بوستر', 'كرتون', 'انمي',
+  'شعار', 'لوجو', 'بوستر', 'كرتون', 'انمي', 'برومت', 'prompt',
+  'اولد', 'ولّد', 'ولد لي', 'صمّم', 'أرسم', 'إرسم',
 ];
 // Ambiguous words (e.g. "الولد", "حول الموضوع") are confirmed with the AI intent check first.
-const AR_IMAGE_WEAK = ['انشي', 'ولد', 'اعمل', 'سوي', 'حول'];
+const AR_IMAGE_WEAK = ['انشي', 'ولد', 'اعمل', 'سوي', 'حول', 'اعطني', 'أعطني'];
 const EN_IMAGE_STRONG = [
   '3d', '4k', 'illustration', 'render', 'lighting', 'masterpiece', 'draw', 'paint',
-  'sketch', 'portrait', 'realistic',
+  'sketch', 'portrait', 'realistic', 'generate image', 'create image', 'make an image',
+  'design a logo', 'create a poster', 'wallpaper', 'concept art', 'digital art',
+  'generate a picture', 'create a picture', 'make a picture',
 ];
-const EN_IMAGE_WEAK = ['generate'];
+const EN_IMAGE_WEAK = ['generate', 'create', 'design', 'make me', 'give me'];
+// Visual scene descriptors: when the text is primarily a visual scene description (colors,
+// composition, camera angles), treat it as an image request even without explicit verbs.
+const AR_VISUAL_SCENE = /(?:غروب|شروق|ضبابي|سينمائي|بانوراما|منظر طبيعي|جبال|شاطئ|غابه|مدينة في الليل|أضواء نيون|فضاء|كواكب|قصر|حصن)/i;
+const EN_VISUAL_SCENE = /(?:sunset|sunrise|foggy|cinematic|panorama|landscape|mountains?|beach|forest|city at night|neon lights?|space|planets?|castle|fortress|aerial view|bird'?s eye|close.?up|wide angle|bokeh|depth of field)/i;
 // Edit verbs: with an image attached they turn the request into image-to-image editing.
 const AR_IMAGE_EDIT = ['عدل', 'تعديل', 'اضف', 'اضافه', 'حط', 'ضع', 'شيل', 'ازل', 'احذف', 'امسح', 'غير', 'بدل', 'استبدل', 'اجعل', 'حول'];
 const EN_IMAGE_EDIT = ['edit', 'add', 'remove', 'delete', 'erase', 'change', 'replace', 'modify', 'convert', 'turn', 'insert', 'make'];
@@ -137,6 +144,12 @@ const IMAGE_SIZES: ImageSize[] = [
   { id: 'square', label: 'مربع 1:1', width: 1024, height: 1024 },
   { id: 'portrait', label: 'طولي 9:16', width: 720, height: 1280 },
   { id: 'landscape', label: 'عريض 16:9', width: 1280, height: 720 },
+];
+interface ImageModelOption { id: string; label: string; hint: string; }
+const IMAGE_MODELS: ImageModelOption[] = [
+  { id: 'auto', label: 'تلقائي', hint: 'أفضل مزوّد متاح' },
+  { id: 'flux-free', label: 'Flux مجاني', hint: 'بدون مفتاح' },
+  { id: 'nano-banana', label: 'Nano Banana', hint: 'Gemini 2.5 Flash Image' },
 ];
 
 interface Persona { id: string; label: string; icon: LucideIcon; instruction: string; }
@@ -1695,6 +1708,7 @@ export default function App() {
   const [imageMode, setImageMode] = useState(false);
   const [imageStyle, setImageStyle] = useState<string | null>(null);
   const [imageSize, setImageSize] = useState<string>('square');
+  const [imageModel, setImageModel] = useState<string>('auto');
   const [webSearch, setWebSearch] = useState<boolean>(() => safeStorageGet(WEB_SEARCH_KEY) !== '0');
   const [enhancing, setEnhancing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -2512,6 +2526,11 @@ export default function App() {
   const detectIntent = (text: string, forceImage = false): 'IMAGE' | 'CHAT' => {
     if (forceImage || imageMode) return 'IMAGE';
     if (hasStrongImageKeyword(text)) return 'IMAGE';
+    if (AR_VISUAL_SCENE.test(text) || EN_VISUAL_SCENE.test(text)) {
+      if (text.length < 200 && !/^(ما|كيف|لماذا|متى|هل|what|why|how|when|is|are|can|could)/i.test(text.trim())) {
+        return 'IMAGE';
+      }
+    }
     return hasWeakImageKeyword(text) ? 'IMAGE' : 'CHAT';
   };
 
@@ -2604,8 +2623,8 @@ export default function App() {
     // The image engine lives behind /api/image (Cloudflare Workers AI).
     // With a clean base64 image (max 768px side) the server switches to image-to-image editing.
     const payload = editSource
-      ? { prompt, image: editSource, width: size.width, height: size.height }
-      : { prompt, width: size.width, height: size.height };
+      ? { prompt, image: editSource, width: size.width, height: size.height, model: imageModel }
+      : { prompt, width: size.width, height: size.height, model: imageModel };
     const { ok, status, data } = await postJson<{
       image?: unknown;
       imageUrl?: unknown;
@@ -3579,6 +3598,24 @@ export default function App() {
                     }`}
                   >
                     {style.label}
+                  </button>
+                ))}
+                <span className="mx-1 h-4 w-px shrink-0 bg-[var(--border-color)]" />
+                <span className="inline-flex shrink-0 items-center gap-1 px-1 text-[11px] text-[var(--text-muted)]">
+                  <Sparkles className="h-3 w-3" /> المحرك
+                </span>
+                {IMAGE_MODELS.map((model) => (
+                  <button
+                    key={model.id}
+                    onClick={() => setImageModel(model.id)}
+                    title={model.hint}
+                    className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+                      imageModel === model.id
+                        ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-600 dark:text-emerald-300'
+                        : 'border-[var(--border-color)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
+                    }`}
+                  >
+                    {model.label}
                   </button>
                 ))}
               </div>
