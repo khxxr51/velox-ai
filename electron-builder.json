@@ -6,11 +6,11 @@
   },
   "files": [
     "desktop/**/*",
-    "public/icons/icon-192.png"
+    "public/icons/icon-512.png"
   ],
   "win": {
-    "target": "portable",
-    "icon": "public/icons/icon-192.png"
+    "target": ["portable"],
+    "icon": "public/icons/icon-512.png"
   },
   "portable": {
     "artifactName": "Velox-AI.exe"
