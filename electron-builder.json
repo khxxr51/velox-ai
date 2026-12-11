@@ -6,11 +6,13 @@
   },
   "files": [
     "desktop/**/*",
-    "public/icons/icon-512.png"
+    "public/icons/**/*",
+    "package.json"
   ],
   "win": {
-    "target": ["portable"],
-    "icon": "public/icons/icon-512.png"
+    "target": "portable",
+    "icon": "public/icons/icon-512.png",
+    "signAndEditExecutable": false
   },
   "portable": {
     "artifactName": "Velox-AI.exe"
