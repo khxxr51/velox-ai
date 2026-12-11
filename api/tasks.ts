@@ -24,7 +24,7 @@
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
-import { request as httpsRequest } from 'node:https';
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import type { GoogleGenAI } from '@google/genai';
 import * as webPush from 'web-push';
 
@@ -607,6 +607,29 @@ async function sendWebhook(task: ClaimedTask, status: string, result: string | n
 
 const PUSH_SEND_TIMEOUT_MS = 8_000;
 
+// Allowlist of push providers the browsers in use actually route through. Each pattern is
+// anchored at both ends so a look-alike domain (fcm.googleapis.com.attacker.example) is
+// refused, and subdomains are not implicitly trusted.
+const ALLOWED_PUSH_PROVIDERS = [
+  { host: 'fcm.googleapis.com', exact: true },
+  { host: 'updates.push.services.mozilla.com', exact: true },
+  { host: 'web.push.apple.com', exact: true },
+];
+
+function isValidPushEndpoint(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.protocol !== 'https:') return false;
+  if (url.username || url.password) return false;
+  if (url.port && url.port !== '443') return false;
+  const host = url.hostname.toLowerCase();
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.localhost')) return false;
+  if (host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.home.arpa')) return false;
+  if (/^[\d.]+$/.test(host) || host.includes(':')) return false;
+  return ALLOWED_PUSH_PROVIDERS.some((p) => (p.exact ? host === p.host : host.endsWith(`.${p.host}`)));
+}
+
 type PushSubscriptionRow = {
   id: string;
   endpoint: string;
@@ -614,9 +637,11 @@ type PushSubscriptionRow = {
   auth: string;
 };
 
-type PushSendOutcome = 'sent' | 'failed' | 'no_subscriptions';
+type PushSendOutcome = 'sent' | 'failed' | 'no_subscriptions' | 'not_configured';
 
-async function fetchUserSubscriptions(userId: string, serviceKey: string): Promise<PushSubscriptionRow[]> {
+type PushFetchResult = { ok: boolean; rows: PushSubscriptionRow[] };
+
+async function fetchUserSubscriptions(userId: string, serviceKey: string): Promise<PushFetchResult> {
   try {
     const response = await fetch(
       `${supabaseApiUrl()}/rest/v1/push_subscriptions?user_id=eq.${encodeURIComponent(userId)}&select=id,endpoint,p256dh,auth`,
@@ -630,17 +655,21 @@ async function fetchUserSubscriptions(userId: string, serviceKey: string): Promi
         signal: AbortSignal.timeout(REST_TIMEOUT_MS),
       },
     );
-    if (!response.ok) return [];
+    if (!response.ok) {
+      console.warn(`[api/tasks] fetchUserSubscriptions failed: HTTP ${response.status}`);
+      return { ok: false, rows: [] };
+    }
     const data = await readJson(response);
-    return Array.isArray(data) ? data : [];
-  } catch {
-    return [];
+    return { ok: true, rows: Array.isArray(data) ? data : [] };
+  } catch (error) {
+    console.warn(`[api/tasks] fetchUserSubscriptions network error: ${error instanceof Error ? error.message : 'unknown'}`);
+    return { ok: false, rows: [] };
   }
 }
 
 async function deleteSubscriptionRow(subId: string, serviceKey: string): Promise<void> {
   try {
-    await fetch(`${supabaseApiUrl()}/rest/v1/push_subscriptions?id=eq.${encodeURIComponent(subId)}`, {
+    const response = await fetch(`${supabaseApiUrl()}/rest/v1/push_subscriptions?id=eq.${encodeURIComponent(subId)}`, {
       method: 'DELETE',
       headers: {
         apikey: serviceKey,
@@ -648,8 +677,11 @@ async function deleteSubscriptionRow(subId: string, serviceKey: string): Promise
       },
       signal: AbortSignal.timeout(REST_TIMEOUT_MS),
     });
-  } catch {
-    // best-effort cleanup
+    if (!response.ok) {
+      console.warn(`[api/tasks] deleteSubscriptionRow failed: HTTP ${response.status}`);
+    }
+  } catch (error) {
+    console.warn(`[api/tasks] deleteSubscriptionRow network error: ${error instanceof Error ? error.message : 'unknown'}`);
   }
 }
 
@@ -660,7 +692,7 @@ async function recordTaskNotification(
   serviceKey: string,
 ): Promise<void> {
   try {
-    await fetch(`${supabaseApiUrl()}/rest/v1/task_notifications`, {
+    const response = await fetch(`${supabaseApiUrl()}/rest/v1/task_notifications`, {
       method: 'POST',
       headers: {
         apikey: serviceKey,
@@ -671,8 +703,11 @@ async function recordTaskNotification(
       body: JSON.stringify({ task_id: taskId, run_id: runId, status }),
       signal: AbortSignal.timeout(REST_TIMEOUT_MS),
     });
-  } catch {
-    // non-critical
+    if (!response.ok) {
+      console.warn(`[api/tasks] recordTaskNotification failed: HTTP ${response.status}`);
+    }
+  } catch (error) {
+    console.warn(`[api/tasks] recordTaskNotification network error: ${error instanceof Error ? error.message : 'unknown'}`);
   }
 }
 
@@ -688,11 +723,21 @@ async function sendPushNotifications(
   const vapidSubject = readEnv('VAPID_SUBJECT');
 
   if (!serviceKey || !vapidPublicKey || !vapidPrivateKey || !vapidSubject) {
-    return 'no_subscriptions';
+    if (!serviceKey) console.warn('[api/tasks] push notifications not configured: missing SUPABASE_SERVICE_ROLE_KEY');
+    if (serviceKey) await recordTaskNotification(task.id, task.run_id, 'not_configured', serviceKey);
+    return 'not_configured';
   }
 
-  const subscriptions = await fetchUserSubscriptions(task.user_id, serviceKey);
-  if (subscriptions.length === 0) return 'no_subscriptions';
+  const subResult = await fetchUserSubscriptions(task.user_id, serviceKey);
+  if (!subResult.ok) {
+    console.warn('[api/tasks] push subscription query failed; skipping push');
+    await recordTaskNotification(task.id, task.run_id, 'failed', serviceKey);
+    return 'failed';
+  }
+  if (subResult.rows.length === 0) {
+    await recordTaskNotification(task.id, task.run_id, 'no_subscriptions', serviceKey);
+    return 'no_subscriptions';
+  }
 
   webPush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
 
@@ -712,24 +757,38 @@ async function sendPushNotifications(
   let anySent = false;
   const staleIds: string[] = [];
 
-  for (const sub of subscriptions) {
+  for (const sub of subResult.rows) {
+    if (!isValidPushEndpoint(sub.endpoint)) continue;
+    const agent = new HttpsAgent({ keepAlive: false });
     try {
-      const sendResult = await webPush.sendNotification(
-        {
-          endpoint: sub.endpoint,
-          keys: { p256dh: sub.p256dh, auth: sub.auth },
-        },
-        payload,
-        { TTL: 86400, urgency: 'high' },
-      );
-      if (sendResult.statusCode >= 200 && sendResult.statusCode < 300) {
-        anySent = true;
+      let pushTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const sendResult = await Promise.race([
+          webPush.sendNotification(
+            {
+              endpoint: sub.endpoint,
+              keys: { p256dh: sub.p256dh, auth: sub.auth },
+            },
+            payload,
+            { TTL: 86400, urgency: 'high', timeout: PUSH_SEND_TIMEOUT_MS, agent },
+          ),
+          new Promise<never>((_, reject) => {
+            pushTimer = setTimeout(() => reject(new Error('PUSH_SEND_TIMEOUT')), PUSH_SEND_TIMEOUT_MS);
+          }),
+        ]);
+        if (sendResult.statusCode >= 200 && sendResult.statusCode < 300) {
+          anySent = true;
+        }
+      } finally {
+        clearTimeout(pushTimer);
       }
     } catch (sendError: unknown) {
       const statusCode = (sendError as { statusCode?: number })?.statusCode;
       if (statusCode === 410 || statusCode === 404) {
         staleIds.push(sub.id);
       }
+    } finally {
+      agent.destroy();
     }
   }
 

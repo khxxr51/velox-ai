@@ -22,6 +22,7 @@ import { build } from 'esbuild';
 const root = path.resolve(import.meta.dirname, '..');
 
 let passed = 0;
+let skipCount = 0;
 const failures = [];
 
 function check(name, ok, detail = '') {
@@ -74,6 +75,7 @@ let geminiMode = 'ok'; // 'ok' | 'fail' | 'fallback_then_hang'
 let cloudflareMode = 'ok'; // 'ok' | 'fail'
 globalThis.__veloxWebhookCalls = webhookCalls;
 globalThis.__veloxWebhookMode = 'ok'; // 'ok' | 'redirect'
+globalThis.__veloxTaskNotificationMode = 'ok'; // 'ok' | 'fail'
 
 // Deterministic DNS answers for the webhook SSRF checks (node:dns/promises is aliased to a
 // stub at bundle time, so no real resolver or network is involved).
@@ -82,8 +84,10 @@ globalThis.__veloxDnsResults = {
   'flip.example.com': [{ address: '93.184.216.34' }],
   'rebind.example.com': [{ address: '93.184.216.34' }, { address: '127.0.0.1' }],
   'private.example.com': [{ address: '10.0.0.5' }],
+  'example.com': [{ address: '93.184.216.34' }],
 };
 globalThis.__veloxDnsCalls = 0;
+globalThis.__veloxDnsDelayMs = 0;
 
 // 1x1 transparent PNG, enough for a data URL result.
 const SMALL_PNG_BASE64 =
@@ -333,6 +337,58 @@ globalThis.fetch = async (input, init = {}) => {
     return jsonResponse(200, true);
   }
 
+  // ---------- push_subscriptions REST ----------
+  if (parsed.pathname.startsWith('/rest/v1/push_subscriptions')) {
+    const method = (init.method || 'GET').toUpperCase();
+    const headers = new Headers(init.headers || {});
+    const token = (headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    const userId = (parsed.searchParams.get('user_id') || '').replace(/^eq\./, '');
+    const endpointFilter = (parsed.searchParams.get('endpoint') || '').replace(/^eq\./, '');
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+    const store = globalThis.__veloxPushSubscriptions || (globalThis.__veloxPushSubscriptions = []);
+
+    if (method === 'GET') {
+      if (globalThis.__veloxPushSubMode === 'fail') return jsonResponse(500, { message: 'db error' });
+      const rows = store.filter((row) => row.user_id === userId).map((row) => ({
+        id: row.id, endpoint: row.endpoint, p256dh: row.p256dh, auth: row.auth,
+        user_agent: row.user_agent, created_at: row.created_at,
+      }));
+      return jsonResponse(200, rows);
+    }
+    if (method === 'POST') {
+      if (!body) return jsonResponse(400, {});
+      const existing = store.findIndex((row) => row.user_id === body.user_id && row.endpoint === body.endpoint);
+      if (existing >= 0) { store[existing] = { ...store[existing], ...body }; return jsonResponse(200, [store[existing]]); }
+      const row = { id: crypto.randomUUID(), ...body, created_at: new Date().toISOString() };
+      store.push(row);
+      return jsonResponse(201, [row]);
+    }
+    if (method === 'DELETE') {
+      if (globalThis.__veloxPushDeleteMode === 'fail') return jsonResponse(500, { message: 'delete error' });
+      const idFilter = (parsed.searchParams.get('id') || '').replace(/^eq\./, '');
+      const before = store.length;
+      globalThis.__veloxPushSubscriptions = store.filter((row) => {
+        if (idFilter && row.id === idFilter) return false;
+        if (userId && row.user_id === userId && endpointFilter && row.endpoint === endpointFilter) return false;
+        return true;
+      });
+      return jsonResponse(200, before !== globalThis.__veloxPushSubscriptions.length ? [{}] : []);
+    }
+    return jsonResponse(405, {});
+  }
+
+  // ---------- task_notifications REST ----------
+  if (parsed.pathname === '/rest/v1/task_notifications') {
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+    const notifMode = globalThis.__veloxTaskNotificationMode || 'ok';
+    if (notifMode === 'fail') return jsonResponse(500, { message: 'db error' });
+    if (body) {
+      const notifications = globalThis.__veloxTaskNotifications || (globalThis.__veloxTaskNotifications = []);
+      notifications.push({ ...body, created_at: new Date().toISOString() });
+    }
+    return jsonResponse(201, {});
+  }
+
   return jsonResponse(404, {});
 };
 
@@ -385,6 +441,8 @@ function dnsStubPlugin() {
         loader: 'js',
         contents: `
 export async function lookup(hostname) {
+  const delay = globalThis.__veloxDnsDelayMs || 0;
+  if (delay > 0) await new Promise((r) => setTimeout(r, delay));
   const table = globalThis.__veloxDnsResults || {};
   const records = table[String(hostname || '').toLowerCase()];
   if (!records || !records.length) {
@@ -413,11 +471,16 @@ function httpsStubPlugin() {
         contents: `
 import { EventEmitter } from 'node:events';
 
+export class Agent {
+  constructor(options) { this.options = options || {}; this._destroyed = false; }
+  destroy() { this._destroyed = true; }
+}
+
 export function request(options, callback) {
   const req = new EventEmitter();
   let body = '';
   req.setTimeout = () => req;
-  req.destroy = () => { req.emit('error', new Error('destroyed')); };
+  req.destroy = (err) => { req.emit('error', err || new Error('destroyed')); };
   req.write = (chunk) => { body += String(chunk); return true; };
   req.end = () => {
     let pinnedAddress = null;
@@ -430,9 +493,34 @@ export function request(options, callback) {
       } catch {}
     }
     const mode = globalThis.__veloxWebhookMode || 'ok';
+    const articleMode = globalThis.__veloxArticleMode || 'ok';
     const response = new EventEmitter();
-    response.statusCode = mode === 'redirect' ? 302 : 200;
-    response.headers = mode === 'redirect' ? { location: 'http://127.0.0.1/private' } : {};
+    const isWebhook = String(options.path || '').includes('/velox') || String(options.path || '').includes('/redirect');
+    if (mode === 'redirect' && isWebhook) {
+      response.statusCode = 302;
+      response.headers = { location: 'http://127.0.0.1/private' };
+    } else if (articleMode === 'redirect' && !isWebhook) {
+      response.statusCode = 302;
+      response.headers = { location: 'https://example.com/redirected' };
+    } else if (articleMode === 'oversize' && !isWebhook) {
+      response.statusCode = 200;
+      response.headers = { 'content-type': 'text/html', 'content-length': '999999' };
+    } else if (articleMode === 'http500' && !isWebhook) {
+      response.statusCode = 500;
+      response.headers = { 'content-type': 'text/html' };
+    } else if (articleMode === 'http404' && !isWebhook) {
+      response.statusCode = 404;
+      response.headers = { 'content-type': 'text/html' };
+    } else if (articleMode === 'redirect-private' && !isWebhook) {
+      response.statusCode = 302;
+      response.headers = { location: 'http://127.0.0.1/private' };
+    } else if (articleMode === 'slow-drip' && !isWebhook) {
+      response.statusCode = 200;
+      response.headers = { 'content-type': 'text/html' };
+    } else {
+      response.statusCode = 200;
+      response.headers = isWebhook ? {} : { 'content-type': 'text/html' };
+    }
     response.resume = () => { setImmediate(() => response.emit('end')); };
     response.destroy = () => {};
     (globalThis.__veloxWebhookCalls || []).push({
@@ -447,11 +535,116 @@ export function request(options, callback) {
     });
     setImmediate(() => {
       try { callback(response); } catch {}
-      response.emit('data', Buffer.from('{"ok":true}'));
+      if (response.statusCode >= 300 && response.statusCode < 400) {
+        response.emit('end');
+      } else if (response.statusCode >= 400) {
+        // Error responses: body is discarded by response.resume() in the handler, never read.
+      } else if (articleMode === 'stream-over' && !isWebhook) {
+        const big = Buffer.alloc(900000, 'x');
+        response.emit('data', big);
+        response.emit('data', big);
+        response.emit('end');
+      } else if (articleMode === 'slow-drip' && !isWebhook) {
+        // Headers sent but body never arrives — tests the overall timeout
+      } else if (isWebhook) {
+        response.emit('data', Buffer.from('{"ok":true}'));
+        response.emit('end');
+      } else {
+        globalThis.__veloxArticleBodyRead = true;
+        response.emit('data', Buffer.from('<html><head><title>Test</title></head><body>' + 'A'.repeat(200) + '</body></html>'));
+        response.emit('end');
+      }
+    });
+  };
+  return req;
+}
+export default { request, Agent };
+`,
+      }));
+    },
+  };
+}
+
+function httpStubPlugin() {
+  return {
+    name: 'http-stub',
+    setup(build_) {
+      build_.onResolve({ filter: /^node:http$/ }, () => ({ path: 'http-stub', namespace: 'velox-http-stub' }));
+      build_.onLoad({ filter: /.*/, namespace: 'velox-http-stub' }, () => ({
+        loader: 'js',
+        contents: `
+import { EventEmitter } from 'node:events';
+export function request(options, callback) {
+  const req = new EventEmitter();
+  req.setTimeout = () => req;
+  req.destroy = (err) => { req.emit('error', err || new Error('destroyed')); };
+  req.end = () => {
+    const response = new EventEmitter();
+    response.statusCode = 200;
+    response.headers = { 'content-type': 'text/html' };
+    response.resume = () => { setImmediate(() => response.emit('end')); };
+    response.destroy = () => {};
+    setImmediate(() => {
+      try { callback(response); } catch {}
+      response.emit('data', Buffer.from('<html><body>test</body></html>'));
       response.emit('end');
     });
   };
   return req;
+}
+export default { request };
+`,
+      }));
+    },
+  };
+}
+
+function webPushStubPlugin() {
+  return {
+    name: 'web-push-stub',
+    setup(build_) {
+      build_.onResolve({ filter: /^web-push$/ }, () => ({ path: 'web-push-stub', namespace: 'velox-webpush-stub' }));
+      build_.onLoad({ filter: /.*/, namespace: 'velox-webpush-stub' }, () => ({
+        loader: 'js',
+        contents: `
+export function setVapidDetails() {}
+export async function sendNotification(sub, payload, options) {
+  const mode = globalThis.__veloxPushMode || 'ok';
+  const calls = globalThis.__veloxPushCalls || [];
+  const agentRef = options?.agent || null;
+  calls.push({
+    endpoint: sub.endpoint,
+    timeout: options?.timeout,
+    hasAgent: !!agentRef,
+    agentDestroyed: false,
+    agentRef,
+  });
+  if (mode === 'gone') {
+    const err = new Error('subscription gone');
+    err.statusCode = 410;
+    throw err;
+  }
+  if (mode === 'fail') {
+    const err = new Error('push failed');
+    err.statusCode = 500;
+    throw err;
+  }
+  if (mode === 'hang') {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ statusCode: 201 }), 60000);
+      if (agentRef) {
+        const origDestroy = typeof agentRef.destroy === 'function' ? agentRef.destroy.bind(agentRef) : null;
+        agentRef._hangTimer = timer;
+        agentRef.destroy = function(...args) {
+          const callEntry = (globalThis.__veloxPushCalls || []).find((c) => c.agentRef === agentRef);
+          if (callEntry) callEntry.agentDestroyed = true;
+          clearTimeout(timer);
+          if (origDestroy) return origDestroy(...args);
+        };
+      }
+    });
+  }
+  return { statusCode: 201 };
 }
 `,
       }));
@@ -509,6 +702,7 @@ await build({
     image: path.join(root, 'api/image.ts'),
     auth: path.join(root, 'api/auth.ts'),
     tasks: path.join(root, 'api/tasks.ts'),
+    pushSubscriptions: path.join(root, 'api/push-subscriptions.ts'),
     vault: path.join(root, 'src/lib/cryptoStorage.ts'),
   },
   bundle: true,
@@ -517,13 +711,14 @@ await build({
   target: 'node20',
   outdir: bundleDir,
   logLevel: 'silent',
-  plugins: [dnsStubPlugin(), httpsStubPlugin(), genaiStubPlugin()],
+  plugins: [dnsStubPlugin(), httpsStubPlugin(), httpStubPlugin(), webPushStubPlugin(), genaiStubPlugin()],
 });
 
 const chatHandler = (await import(pathToFileURL(path.join(bundleDir, 'chat.js')).href)).default;
 const imageHandler = (await import(pathToFileURL(path.join(bundleDir, 'image.js')).href)).default;
 const authHandler = (await import(pathToFileURL(path.join(bundleDir, 'auth.js')).href)).default;
 const tasksHandler = (await import(pathToFileURL(path.join(bundleDir, 'tasks.js')).href)).default;
+const pushSubscriptionsHandler = (await import(pathToFileURL(path.join(bundleDir, 'pushSubscriptions.js')).href)).default;
 const vault = await import(pathToFileURL(path.join(bundleDir, 'vault.js')).href);
 
 // A second, independent copy of /api/chat with its own in-memory buckets. It shares the mocked
@@ -1615,13 +1810,16 @@ const ownerFilter = `user_id=eq.${encodeURIComponent(rls.id)}`;
 const ownerSelect = `${rest}?${ownerFilter}&select=user_id,chats_data,updated_at`;
 
 if (!rls.url || !rls.anonKey || !rls.id || !rls.token) {
+  skipCount++;
   console.log(
     'SKIP  live RLS isolation test — no separate Supabase test project configured ' +
       '(set SUPABASE_TEST_URL, SUPABASE_TEST_ANON_KEY and SUPABASE_TEST_USER_ID/TOKEN to run it).',
   );
 } else if (!rlsHost) {
+  skipCount++;
   console.log('SKIP  live RLS isolation test — SUPABASE_TEST_URL is not a valid URL.');
 } else if (productionHost && rlsHost === productionHost) {
+  skipCount++;
   console.log(
     'SKIP  live RLS isolation test — SUPABASE_TEST_URL points at the production project; ' +
       'refusing to write to live user data.',
@@ -1721,6 +1919,486 @@ if (!rls.url || !rls.anonKey || !rls.id || !rls.token) {
   }
 }
 
+// ===================== Push endpoint validation (/api/push-subscriptions) =====================
+
+const PUSH_TOKEN = makeJwt({ sub: 'push-test-user', exp: nowSec + 3600 });
+const pushAs = (token) => ({ authorization: `Bearer ${token}` });
+
+const validEndpoints = [
+  'https://fcm.googleapis.com/fcm/send/test-sub-id',
+  'https://updates.push.services.mozilla.com/wpush/v2/test',
+  'https://web.push.apple.com/api/push/test-subscription',
+];
+for (const endpoint of validEndpoints) {
+  const result = await callHandler(pushSubscriptionsHandler, {
+    method: 'POST',
+    headers: pushAs(PUSH_TOKEN),
+    body: { subscription: { endpoint, keys: { p256dh: 'test-p256dh', auth: 'test-auth' } } },
+  });
+  check(`push-subscriptions accepts valid endpoint: ${new URL(endpoint).hostname}`, result.statusCode === 201, `got ${result.statusCode}`);
+}
+
+const rejectedEndpoints = [
+  'http://fcm.googleapis.com/fcm/send/test',
+  'https://127.0.0.1/push',
+  'https://10.0.0.1/push',
+  'https://169.254.169.254/latest/meta-data',
+  'https://localhost/push',
+  'https://fcm.googleapis.com.attacker.example/fcm/send/test',
+  'https://evil-fcm.googleapis.com/fcm/send/test',
+  'https://fcm.googleapis.com:8443/fcm/send/test',
+  'https://user:pass@fcm.googleapis.com/fcm/send/test',
+  'not-a-url',
+  '',
+];
+for (const endpoint of rejectedEndpoints) {
+  const result = await callHandler(pushSubscriptionsHandler, {
+    method: 'POST',
+    headers: pushAs(PUSH_TOKEN),
+    body: { subscription: { endpoint, keys: { p256dh: 'test-p256dh', auth: 'test-auth' } } },
+  });
+  check(`push-subscriptions rejects: ${endpoint || '(empty)'}`, result.statusCode === 400, `got ${result.statusCode}`);
+}
+
+// ===================== Push SSRF at send time + timeout + notification logging =====================
+
+globalThis.__veloxPushCalls = [];
+globalThis.__veloxTaskNotifications = [];
+globalThis.__veloxPushSubscriptions = [];
+globalThis.__veloxPushMode = 'ok';
+
+const PUSH_CRON_USER = '88888888-8888-4888-8888-888888888888';
+const pushCronToken = makeJwt({ sub: PUSH_CRON_USER, exp: nowSec + 3600 });
+
+// Set VAPID env for push tests
+const savedVapidPub = process.env.VAPID_PUBLIC_KEY;
+const savedVapidPriv = process.env.VAPID_PRIVATE_KEY;
+const savedVapidSub = process.env.VAPID_SUBJECT;
+process.env.VAPID_PUBLIC_KEY = 'test-vapid-public';
+process.env.VAPID_PRIVATE_KEY = 'test-vapid-private';
+process.env.VAPID_SUBJECT = 'mailto:test@example.com';
+
+// Create a task for push testing
+const pushTask = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(pushCronToken),
+  body: taskBody({ title: 'مهمة Push اختبارية' }),
+});
+const pushTaskId = pushTask.payload?.task?.id;
+
+// Test 1: No subscriptions → no_subscriptions logged
+globalThis.__veloxPushSubscriptions = [];
+globalThis.__veloxTaskNotifications = [];
+globalThis.__veloxPushMode = 'ok';
+await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(pushCronToken),
+  query: { action: 'run', id: pushTaskId },
+  url: `/api/tasks?action=run&id=${pushTaskId}`,
+});
+check(
+  'no_subscriptions is logged when user has no push subscriptions',
+  globalThis.__veloxTaskNotifications.some((n) => n.status === 'no_subscriptions' && n.task_id === pushTaskId),
+);
+
+// Test 2: Valid subscription → sent logged with timeout
+globalThis.__veloxPushSubscriptions = [{
+  id: 'sub-1', user_id: PUSH_CRON_USER, endpoint: 'https://fcm.googleapis.com/fcm/send/test',
+  p256dh: 'test-p256dh', auth: 'test-auth',
+}];
+globalThis.__veloxTaskNotifications = [];
+globalThis.__veloxPushCalls = [];
+globalThis.__veloxPushMode = 'ok';
+await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(pushCronToken),
+  query: { action: 'run', id: pushTaskId },
+  url: `/api/tasks?action=run&id=${pushTaskId}`,
+});
+check(
+  'sent is logged when push notification succeeds',
+  globalThis.__veloxTaskNotifications.some((n) => n.status === 'sent' && n.task_id === pushTaskId),
+);
+check(
+  'push sendNotification receives the timeout option',
+  globalThis.__veloxPushCalls.some((c) => c.timeout === 8000),
+  JSON.stringify(globalThis.__veloxPushCalls),
+);
+check(
+  'push sendNotification targets the correct endpoint',
+  globalThis.__veloxPushCalls.some((c) => c.endpoint === 'https://fcm.googleapis.com/fcm/send/test'),
+);
+
+// Test 3: Invalid endpoint in DB is skipped (SSRF prevention at send time)
+globalThis.__veloxPushSubscriptions = [{
+  id: 'sub-bad', user_id: PUSH_CRON_USER, endpoint: 'https://169.254.169.254/metadata',
+  p256dh: 'test-p256dh', auth: 'test-auth',
+}];
+globalThis.__veloxTaskNotifications = [];
+globalThis.__veloxPushCalls = [];
+await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(pushCronToken),
+  query: { action: 'run', id: pushTaskId },
+  url: `/api/tasks?action=run&id=${pushTaskId}`,
+});
+check(
+  'invalid push endpoint in DB is skipped at send time (SSRF prevention)',
+  !globalThis.__veloxPushCalls.some((c) => c.endpoint === 'https://169.254.169.254/metadata'),
+);
+check(
+  'failed is logged when all subscriptions are invalid',
+  globalThis.__veloxTaskNotifications.some((n) => n.status === 'failed'),
+);
+
+// Test 4: Push failure → failed logged
+globalThis.__veloxPushSubscriptions = [{
+  id: 'sub-fail', user_id: PUSH_CRON_USER, endpoint: 'https://fcm.googleapis.com/fcm/send/test',
+  p256dh: 'test-p256dh', auth: 'test-auth',
+}];
+globalThis.__veloxTaskNotifications = [];
+globalThis.__veloxPushMode = 'fail';
+await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(pushCronToken),
+  query: { action: 'run', id: pushTaskId },
+  url: `/api/tasks?action=run&id=${pushTaskId}`,
+});
+check(
+  'failed is logged when push sendNotification throws',
+  globalThis.__veloxTaskNotifications.some((n) => n.status === 'failed' && n.task_id === pushTaskId),
+);
+
+// Test 5: Stale subscription (410) is cleaned up
+globalThis.__veloxPushSubscriptions = [{
+  id: 'sub-gone', user_id: PUSH_CRON_USER, endpoint: 'https://fcm.googleapis.com/fcm/send/stale',
+  p256dh: 'test-p256dh', auth: 'test-auth',
+}];
+globalThis.__veloxTaskNotifications = [];
+globalThis.__veloxPushMode = 'gone';
+await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(pushCronToken),
+  query: { action: 'run', id: pushTaskId },
+  url: `/api/tasks?action=run&id=${pushTaskId}`,
+});
+check(
+  'stale subscription (410) is removed from the store',
+  !globalThis.__veloxPushSubscriptions.some((s) => s.id === 'sub-gone'),
+);
+
+// Test 6: not_configured when VAPID is missing
+delete process.env.VAPID_PUBLIC_KEY;
+globalThis.__veloxTaskNotifications = [];
+await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(pushCronToken),
+  query: { action: 'run', id: pushTaskId },
+  url: `/api/tasks?action=run&id=${pushTaskId}`,
+});
+check(
+  'not_configured is logged when VAPID keys are missing',
+  globalThis.__veloxTaskNotifications.some((n) => n.status === 'not_configured'),
+);
+process.env.VAPID_PUBLIC_KEY = savedVapidPub;
+process.env.VAPID_PRIVATE_KEY = savedVapidPriv;
+process.env.VAPID_SUBJECT = savedVapidSub;
+
+// Test 7: One failed push does not block others
+globalThis.__veloxPushSubscriptions = [
+  { id: 'sub-1', user_id: PUSH_CRON_USER, endpoint: 'https://fcm.googleapis.com/fcm/send/ok1', p256dh: 'k', auth: 'a' },
+  { id: 'sub-bad', user_id: PUSH_CRON_USER, endpoint: 'https://evil.example/push', p256dh: 'k', auth: 'a' },
+  { id: 'sub-2', user_id: PUSH_CRON_USER, endpoint: 'https://fcm.googleapis.com/fcm/send/ok2', p256dh: 'k', auth: 'a' },
+];
+globalThis.__veloxTaskNotifications = [];
+globalThis.__veloxPushCalls = [];
+globalThis.__veloxPushMode = 'ok';
+await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(pushCronToken),
+  query: { action: 'run', id: pushTaskId },
+  url: `/api/tasks?action=run&id=${pushTaskId}`,
+});
+check(
+  'valid subscriptions are sent even when an invalid one is in the list',
+  globalThis.__veloxPushCalls.length === 2 &&
+    globalThis.__veloxPushCalls.every((c) => c.endpoint.includes('fcm.googleapis.com')),
+  JSON.stringify(globalThis.__veloxPushCalls.map((c) => c.endpoint)),
+);
+
+// Test 8: DB failure in fetchUserSubscriptions is distinguished from empty results
+globalThis.__veloxPushSubMode = 'fail';
+globalThis.__veloxPushSubscriptions = [];
+globalThis.__veloxTaskNotifications = [];
+globalThis.__veloxPushMode = 'ok';
+process.env.VAPID_PUBLIC_KEY = 'test-vapid-public';
+process.env.VAPID_PRIVATE_KEY = 'test-vapid-private';
+process.env.VAPID_SUBJECT = 'mailto:test@example.com';
+await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(pushCronToken),
+  query: { action: 'run', id: pushTaskId },
+  url: `/api/tasks?action=run&id=${pushTaskId}`,
+});
+check(
+  'fetchUserSubscriptions DB failure logs "failed" (not "no_subscriptions")',
+  globalThis.__veloxTaskNotifications.some((n) => n.status === 'failed' && n.task_id === pushTaskId) &&
+    !globalThis.__veloxTaskNotifications.some((n) => n.status === 'no_subscriptions' && n.task_id === pushTaskId),
+);
+globalThis.__veloxPushSubMode = 'ok';
+
+// ===================== fetchArticle DNS pinning + stream limits + behavioral tests =====================
+
+globalThis.__veloxWebhookCalls = [];
+globalThis.__veloxArticleMode = 'ok';
+globalThis.__veloxDnsDelayMs = 0;
+
+// Test 1: fetchArticle uses pinned DNS — the https stub records the pinnedAddress from the
+// lookup callback, proving the connection target came from our validated DNS, not a second resolution.
+globalThis.__veloxWebhookCalls = [];
+globalThis.__veloxArticleMode = 'ok';
+const chatArticlePin = await callHandler(chatHandler, {
+  body: { messages: [{ role: 'user', content: 'اقرأ هذا الرابط https://example.com/article' }] },
+  headers: { authorization: `Bearer ${VALID_TOKEN}` },
+});
+const articleCall = globalThis.__veloxWebhookCalls.find(
+  (c) => c.hostname === 'example.com' && c.pinnedAddress === '93.184.216.34',
+);
+check(
+  'fetchArticle passes the pinned IP (93.184.216.34) to the lookup callback',
+  !!articleCall,
+  JSON.stringify(globalThis.__veloxWebhookCalls.map((c) => ({ hostname: c.hostname, pinnedAddress: c.pinnedAddress }))),
+);
+
+// Test 2: Oversize Content-Length is rejected before reading the body
+globalThis.__veloxArticleMode = 'oversize';
+globalThis.__veloxWebhookCalls = [];
+const chatArticleOversize = await callHandler(chatHandler, {
+  body: { messages: [{ role: 'user', content: 'اقرأ هذا الرابط https://example.com/big-article' }] },
+  headers: { authorization: `Bearer ${VALID_TOKEN}` },
+});
+check(
+  'fetchArticle rejects responses with Content-Length exceeding the limit',
+  chatArticleOversize.statusCode === 200 &&
+    !(chatArticleOversize.payload?.text || '').includes('[نهاية محتوى الرابط]'),
+  `got ${chatArticleOversize.statusCode}`,
+);
+
+// Test 3: Stream that exceeds byte limit during reading is aborted
+globalThis.__veloxArticleMode = 'stream-over';
+globalThis.__veloxWebhookCalls = [];
+const chatArticleStreamOver = await callHandler(chatHandler, {
+  body: { messages: [{ role: 'user', content: 'اقرأ هذا الرابط https://example.com/huge-page' }] },
+  headers: { authorization: `Bearer ${VALID_TOKEN}` },
+});
+check(
+  'fetchArticle aborts when the stream exceeds the byte limit',
+  chatArticleStreamOver.statusCode === 200 &&
+    !(chatArticleStreamOver.payload?.text || '').includes('[نهاية محتوى الرابط]'),
+  `got ${chatArticleStreamOver.statusCode}`,
+);
+
+// Test 4: fetchArticle rejects HTTP 404 without reading the body
+globalThis.__veloxArticleMode = 'http404';
+globalThis.__veloxWebhookCalls = [];
+globalThis.__veloxArticleBodyRead = false;
+const chatArticleHttp404 = await callHandler(chatHandler, {
+  body: { messages: [{ role: 'user', content: 'اقرأ هذا الرابط https://example.com/missing' }] },
+  headers: { authorization: `Bearer ${VALID_TOKEN}` },
+});
+check(
+  'fetchArticle rejects HTTP 404 responses (does not read body)',
+  chatArticleHttp404.statusCode === 200 &&
+    !(chatArticleHttp404.payload?.text || '').includes('[نهاية محتوى الرابط]') &&
+    globalThis.__veloxArticleBodyRead === false,
+  `got ${chatArticleHttp404.statusCode}, bodyRead=${globalThis.__veloxArticleBodyRead}`,
+);
+
+// Test 5: fetchArticle rejects HTTP 500 without reading the body
+globalThis.__veloxArticleMode = 'http500';
+globalThis.__veloxWebhookCalls = [];
+globalThis.__veloxArticleBodyRead = false;
+const chatArticleHttp500 = await callHandler(chatHandler, {
+  body: { messages: [{ role: 'user', content: 'اقرأ هذا الرابط https://example.com/error-page' }] },
+  headers: { authorization: `Bearer ${VALID_TOKEN}` },
+});
+check(
+  'fetchArticle rejects HTTP 500 error responses (does not read body)',
+  chatArticleHttp500.statusCode === 200 &&
+    !(chatArticleHttp500.payload?.text || '').includes('[نهاية محتوى الرابط]') &&
+    !(chatArticleHttp500.payload?.text || '').includes('SECRET_ERROR_BODY_SHOULD_NOT_BE_READ') &&
+    globalThis.__veloxArticleBodyRead === false,
+  `got ${chatArticleHttp500.statusCode}, bodyRead=${globalThis.__veloxArticleBodyRead}`,
+);
+
+// Test 6: fetchArticle rejects redirect to a private address (127.0.0.1) before connecting
+globalThis.__veloxArticleMode = 'redirect-private';
+globalThis.__veloxWebhookCalls = [];
+const chatArticleRedirPrivate = await callHandler(chatHandler, {
+  body: { messages: [{ role: 'user', content: 'اقرأ هذا الرابط https://example.com/redirect' }] },
+  headers: { authorization: `Bearer ${VALID_TOKEN}` },
+});
+const privateCall = globalThis.__veloxWebhookCalls.find((c) => c.hostname === '127.0.0.1');
+check(
+  'fetchArticle rejects redirect to private address (127.0.0.1) before connecting',
+  chatArticleRedirPrivate.statusCode === 200 &&
+    !(chatArticleRedirPrivate.payload?.text || '').includes('[نهاية محتوى الرابط]') &&
+    !privateCall,
+  `got ${chatArticleRedirPrivate.statusCode}, privateCall=${!!privateCall}`,
+);
+
+// Test 7: fetchArticle overall timeout covers slow-drip (headers arrive, body never does)
+globalThis.__veloxArticleMode = 'slow-drip';
+globalThis.__veloxWebhookCalls = [];
+const slowStart = Date.now();
+const chatArticleSlow = await callHandler(chatHandler, {
+  body: { messages: [{ role: 'user', content: 'اقرأ هذا الرابط https://example.com/slow-page' }] },
+  headers: { authorization: `Bearer ${VALID_TOKEN}` },
+});
+const slowElapsed = Date.now() - slowStart;
+check(
+  'fetchArticle overall timeout aborts slow-drip responses (request destroyed)',
+  chatArticleSlow.statusCode === 200 &&
+    slowElapsed < 10_000 &&
+    !(chatArticleSlow.payload?.text || '').includes('[نهاية محتوى الرابط]'),
+  `got ${chatArticleSlow.statusCode} in ${slowElapsed}ms`,
+);
+
+// Test 8: Slow DNS — lookup takes longer than ARTICLE_TIMEOUT_MS, fetchArticle aborts
+// before creating any HTTP request.
+globalThis.__veloxArticleMode = 'ok';
+globalThis.__veloxDnsDelayMs = 10_000;
+globalThis.__veloxWebhookCalls = [];
+const slowDnsStart = Date.now();
+const chatArticleSlowDns = await callHandler(chatHandler, {
+  body: { messages: [{ role: 'user', content: 'اقرأ هذا الرابط https://example.com/slow-dns' }] },
+  headers: { authorization: `Bearer ${VALID_TOKEN}` },
+});
+const slowDnsElapsed = Date.now() - slowDnsStart;
+globalThis.__veloxDnsDelayMs = 0;
+const articleCallAfterSlowDns = globalThis.__veloxWebhookCalls.find((c) => c.hostname === 'example.com');
+check(
+  'fetchArticle aborts when DNS lookup exceeds ARTICLE_TIMEOUT_MS (no request created)',
+  chatArticleSlowDns.statusCode === 200 &&
+    slowDnsElapsed >= 3500 && slowDnsElapsed < 5500 &&
+    !articleCallAfterSlowDns &&
+    !(chatArticleSlowDns.payload?.text || '').includes('[نهاية محتوى الرابط]'),
+  `got ${chatArticleSlowDns.statusCode} in ${slowDnsElapsed}ms, requestCreated=${!!articleCallAfterSlowDns}`,
+);
+
+// Reset article mode
+globalThis.__veloxArticleMode = 'ok';
+
+// ===================== Push hang timeout + DB error resilience =====================
+
+// Test 9: Push send with __veloxPushMode = 'hang' completes within PUSH_SEND_TIMEOUT_MS
+// thanks to the Promise.race in api/tasks.ts wrapping sendNotification.
+// Additionally verify: agent is passed to sendNotification AND agent.destroy() is called
+// in the finally block to close any pending TCP/TLS socket.
+process.env.VAPID_PUBLIC_KEY = 'test-vapid-public';
+process.env.VAPID_PRIVATE_KEY = 'test-vapid-private';
+process.env.VAPID_SUBJECT = 'mailto:test@example.com';
+globalThis.__veloxPushSubscriptions = [{
+  id: 'sub-hang', user_id: PUSH_CRON_USER, endpoint: 'https://fcm.googleapis.com/fcm/send/hang',
+  p256dh: 'test-p256dh', auth: 'test-auth',
+}];
+globalThis.__veloxTaskNotifications = [];
+globalThis.__veloxPushCalls = [];
+globalThis.__veloxPushMode = 'hang';
+const hangStart = Date.now();
+await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(pushCronToken),
+  query: { action: 'run', id: pushTaskId },
+  url: `/api/tasks?action=run&id=${pushTaskId}`,
+});
+const hangElapsed = Date.now() - hangStart;
+check(
+  'push send with hang mode completes within PUSH_SEND_TIMEOUT_MS (Promise.race)',
+  hangElapsed < 15_000,
+  `elapsed=${hangElapsed}ms`,
+);
+check(
+  'push sendNotification receives an https.Agent instance (for socket-level cleanup)',
+  globalThis.__veloxPushCalls.length >= 1 && globalThis.__veloxPushCalls.every((c) => c.hasAgent === true),
+  JSON.stringify(globalThis.__veloxPushCalls.map((c) => ({ endpoint: c.endpoint, hasAgent: c.hasAgent }))),
+);
+check(
+  'agent.destroy() is called after timeout to close pending TCP/TLS sockets',
+  globalThis.__veloxPushCalls.length >= 1 && globalThis.__veloxPushCalls.every((c) => c.agentDestroyed === true),
+  JSON.stringify(globalThis.__veloxPushCalls.map((c) => ({ endpoint: c.endpoint, agentDestroyed: c.agentDestroyed }))),
+);
+globalThis.__veloxPushMode = 'ok';
+
+// Test 10: recordTaskNotification HTTP 500 does not break task execution
+globalThis.__veloxTaskNotificationMode = 'fail';
+globalThis.__veloxPushSubscriptions = [{
+  id: 'sub-notif-fail', user_id: PUSH_CRON_USER, endpoint: 'https://fcm.googleapis.com/fcm/send/test',
+  p256dh: 'test-p256dh', auth: 'test-auth',
+}];
+globalThis.__veloxTaskNotifications = [];
+globalThis.__veloxPushCalls = [];
+globalThis.__veloxPushMode = 'ok';
+const notifFailResult = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(pushCronToken),
+  query: { action: 'run', id: pushTaskId },
+  url: `/api/tasks?action=run&id=${pushTaskId}`,
+});
+check(
+  'recordTaskNotification HTTP 500 does not break task execution',
+  globalThis.__veloxPushCalls.length === 1 &&
+    notifFailResult.payload?.status === 'completed',
+  `pushCalls=${globalThis.__veloxPushCalls.length}, status=${notifFailResult.payload?.status}`,
+);
+globalThis.__veloxTaskNotificationMode = 'ok';
+
+// Test 11: deleteSubscriptionRow HTTP 500 (stale sub cleanup) does not break execution
+globalThis.__veloxPushSubscriptions = [{
+  id: 'sub-gone-500', user_id: PUSH_CRON_USER, endpoint: 'https://fcm.googleapis.com/fcm/send/stale-500',
+  p256dh: 'test-p256dh', auth: 'test-auth',
+}];
+globalThis.__veloxTaskNotifications = [];
+globalThis.__veloxPushCalls = [];
+globalThis.__veloxPushMode = 'gone';
+globalThis.__veloxPushSubMode = 'ok';
+globalThis.__veloxPushDeleteMode = 'fail';
+const deleteFailResult = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(pushCronToken),
+  query: { action: 'run', id: pushTaskId },
+  url: `/api/tasks?action=run&id=${pushTaskId}`,
+});
+check(
+  'deleteSubscriptionRow HTTP 500 on stale cleanup does not break execution',
+  globalThis.__veloxPushCalls.length === 1 &&
+    globalThis.__veloxTaskNotifications.some((n) => n.status === 'failed') &&
+    deleteFailResult.payload?.status === 'completed',
+  `pushCalls=${globalThis.__veloxPushCalls.length}, notifications=${JSON.stringify(globalThis.__veloxTaskNotifications.map((n) => n.status))}, status=${deleteFailResult.payload?.status}`,
+);
+globalThis.__veloxPushMode = 'ok';
+globalThis.__veloxPushDeleteMode = undefined;
+
+// Test 12: Missing SUPABASE_SERVICE_ROLE_KEY → not_configured, no recordTaskNotification with empty key
+const savedServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+globalThis.__veloxTaskNotifications = [];
+globalThis.__veloxPushCalls = [];
+const notConfiguredResult = await callHandler(tasksHandler, {
+  method: 'POST',
+  headers: asToken(pushCronToken),
+  query: { action: 'run', id: pushTaskId },
+  url: `/api/tasks?action=run&id=${pushTaskId}`,
+});
+check(
+  'missing SUPABASE_SERVICE_ROLE_KEY prevents task run (503 from rate-limit gate) and no push calls are made',
+  globalThis.__veloxTaskNotifications.length === 0 &&
+    globalThis.__veloxPushCalls.length === 0 &&
+    notConfiguredResult.statusCode === 503,
+  `notifications=${globalThis.__veloxTaskNotifications.length}, pushCalls=${globalThis.__veloxPushCalls.length}, status=${notConfiguredResult.statusCode}`,
+);
+process.env.SUPABASE_SERVICE_ROLE_KEY = savedServiceKey;
+
 // ===================== static scans =====================
 
 async function readIfExists(relativePath) {
@@ -1789,6 +2467,46 @@ check(
   `p_key: rateKey( occurrences: ${rateKeyCalls}`,
 );
 
+// Push endpoint validation: both push-subscriptions.ts and tasks.ts must have the allowlist.
+const pushSubSource = (await readIfExists('api/push-subscriptions.ts')) || '';
+const tasksSource = (await readIfExists('api/tasks.ts')) || '';
+const chatSource = (await readIfExists('api/chat.ts')) || '';
+check(
+  'push-subscriptions.ts validates endpoints against an allowlist',
+  pushSubSource.includes('isValidPushEndpoint') && pushSubSource.includes('ALLOWED_PUSH_PROVIDERS'),
+);
+check(
+  'tasks.ts validates push endpoints before sending',
+  tasksSource.includes('isValidPushEndpoint') && tasksSource.includes('ALLOWED_PUSH_PROVIDERS'),
+);
+check(
+  'PUSH_SEND_TIMEOUT_MS is used in sendNotification options (not dead code)',
+  tasksSource.includes('timeout: PUSH_SEND_TIMEOUT_MS'),
+);
+check(
+  'an https.Agent is created per push send and passed to sendNotification for socket cleanup',
+  tasksSource.includes('new HttpsAgent({ keepAlive: false })') &&
+    tasksSource.includes('agent }') &&
+    tasksSource.includes('agent.destroy()'),
+);
+check(
+  'fetchArticle uses pinned DNS via https.request with a lookup callback and overall timeout',
+  chatSource.includes('httpsRequest') && chatSource.includes('lookup:') && chatSource.includes('pinnedAddress') &&
+    chatSource.includes('OVERALL_TIMEOUT'),
+);
+check(
+  'fetchArticle reads the body as a byte-limited stream (not response.text())',
+  chatSource.includes('readStreamLimited') && chatSource.includes('readStreamLimited(response, ARTICLE_MAX_BYTES)'),
+);
+check(
+  'PushSendOutcome includes not_configured for missing VAPID setup',
+  tasksSource.includes("'not_configured'") && tasksSource.includes("return 'not_configured'"),
+);
+check(
+  'sendPushNotifications returns not_configured directly when SUPABASE_SERVICE_ROLE_KEY is missing (before any fetch)',
+  /if\s*\(\s*!serviceKey\s*\|\|[^)]*\)\s*\{[\s\S]*?if\s*\(\s*!serviceKey\s*\)[\s\S]*?recordTaskNotification[\s\S]*?return\s+'not_configured'/.test(tasksSource),
+);
+
 const rateLimitSql = (await readIfExists('supabase/migrations/20261209235500_global_rate_limit.sql')) || '';
 check('check_rate_limit rejects p_key longer than 120 characters', rateLimitSql.includes('length(p_key) > 120'));
 
@@ -1847,13 +2565,14 @@ check(
 );
 
 const publicSw = (await readIfExists('public/sw.js')) || '';
-check("public/sw.js cache name is 'velox-v65'", /CACHE_NAME\s*=\s*'velox-v65'/.test(publicSw));
+check("public/sw.js cache name is 'velox-v67'", /CACHE_NAME\s*=\s*'velox-v67'/.test(publicSw));
 
 const androidSwPath = 'android/app/src/main/assets/public/sw.js';
 const androidSw = await readIfExists(androidSwPath);
 if (androidSw !== null) {
-  check('android web assets were synced from the velox-v65 build', /CACHE_NAME\s*=\s*'velox-v65'/.test(androidSw));
+  check('android web assets match public/sw.js cache version (velox-v67)', /CACHE_NAME\s*=\s*'velox-v67'/.test(androidSw));
 } else {
+  skipCount++;
   console.log('SKIP  Android web assets not present in this checkout (android assets/public/sw.js missing).');
 }
 
@@ -1861,6 +2580,8 @@ if (androidSw !== null) {
 
 if (failures.length > 0) {
   console.error(`\n${failures.length} security check(s) failed.`);
+  console.log(`Summary: ${passed} PASS, ${failures.length} FAIL, ${skipCount} SKIP`);
   process.exit(1);
 }
-console.log(`\nAll ${passed} security checks passed.`);
+console.log(`Summary: ${passed} PASS, 0 FAIL, ${skipCount} SKIP`);
+console.log(`All ${passed} security checks passed.`);

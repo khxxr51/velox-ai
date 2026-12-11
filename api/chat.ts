@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
+import { request as httpsRequest } from 'node:https';
+import { request as httpRequest } from 'node:http';
 import type { GoogleGenAI } from '@google/genai';
 
 // No relative imports on purpose: Vercel runs this file as native ESM (package.json type=module),
@@ -668,44 +670,155 @@ interface ArticleContent {
 
 const ARTICLE_MAX_REDIRECTS = 3;
 
+// Reads a response body as a byte-limited stream. Rejects the promise and destroys the
+// source stream the moment the accumulated bytes exceed maxBytes, so a multi-megabyte
+// response is never fully buffered in memory.
+function readStreamLimited(
+  stream: import('node:http').IncomingMessage,
+  maxBytes: number,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    stream.on('data', (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        stream.destroy();
+        reject(new Error('STREAM_LIMIT'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    stream.on('error', reject);
+  });
+}
+
 async function fetchArticle(url: string): Promise<ArticleContent | null> {
-  // Direct URL reader: fetches the page the user pasted, strips scripts/styles/tags and keeps
-  // the first 6000 readable characters so Gemini can summarize or answer questions about it.
-  // Redirects are followed manually so every hop is re-validated: a public URL can otherwise
-  // redirect straight into localhost or the cloud metadata service (SSRF). The whole read is
-  // capped at 4 seconds.
+  // Fetches the page the user pasted, strips scripts/styles/tags and keeps the first 6000
+  // readable characters so Gemini can summarize or answer questions about it.
+  //
+  // Redirects are followed manually so every hop is re-validated (a public URL can redirect
+  // into localhost or a metadata service). The connection is pinned to the IP that was just
+  // validated through dns.lookup: the lookup callback forces the socket to connect to that
+  // exact address, so a second DNS resolution cannot rebind to a private IP between the
+  // check and the TCP handshake. The body is read as a byte-limited stream — a 50 MB
+  // response is never fully buffered in memory.
+  let overallTimer: ReturnType<typeof setTimeout> | undefined;
+  let aborted = false;
+  let req: import('node:http').ClientRequest | undefined;
   try {
     const deadline = Date.now() + ARTICLE_TIMEOUT_MS;
+    overallTimer = setTimeout(() => {
+      aborted = true;
+      req?.destroy(new Error('OVERALL_TIMEOUT'));
+    }, ARTICLE_TIMEOUT_MS);
     let current = new URL(url);
-    let response: Response | null = null;
+    let raw = '';
 
     for (let hop = 0; hop <= ARTICLE_MAX_REDIRECTS; hop++) {
       if (!isAllowedArticleUrl(current)) return null;
-      if (await resolvesToPrivateAddress(current.hostname)) return null;
+
+      const dnsRemaining = deadline - Date.now();
+      if (dnsRemaining < 300 || aborted) return null;
+      let dnsTimer: ReturnType<typeof setTimeout> | undefined;
+      let records: Awaited<ReturnType<typeof lookup>>;
+      try {
+        records = await Promise.race([
+          lookup(current.hostname, { all: true, verbatim: true }),
+          new Promise<never>((_, reject) => {
+            dnsTimer = setTimeout(() => reject(new Error('DNS_TIMEOUT')), dnsRemaining);
+          }),
+        ]);
+      } finally {
+        clearTimeout(dnsTimer);
+      }
+      if (aborted) return null;
+      if (!records.length) return null;
+      for (const record of records) {
+        if (isPrivateAddress(record.address)) return null;
+      }
+      const pinnedAddress = records[0].address;
+
       const remaining = deadline - Date.now();
-      if (remaining < 300) return null;
-      response = await fetch(current, {
-        signal: AbortSignal.timeout(remaining),
-        redirect: 'manual',
+      if (remaining < 300 || aborted) return null;
+
+      const isHttps = current.protocol === 'https:';
+      const host = current.hostname.replace(/^\[|\]$/g, '');
+      const isIpLiteral = host.includes(':') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+      const family = pinnedAddress.includes(':') ? 6 : 4;
+
+      const requestOptions = {
+        protocol: current.protocol,
+        hostname: host,
+        port: current.port || undefined,
+        path: `${current.pathname}${current.search}`,
+        method: 'GET',
+        agent: false,
+        servername: isIpLiteral ? undefined : host,
         headers: {
+          'Host': current.host,
           'User-Agent': BROWSER_UA,
-          Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
+          'Accept': 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
           'Accept-Language': 'ar,en;q=0.8',
         },
+        lookup: (_hostname: string, _options: unknown, callback: (err: unknown, address: string, family: number) => void) => {
+          callback(null, pinnedAddress, family);
+        },
+      };
+
+      raw = await new Promise<string>((resolve, reject) => {
+        const makeRequest = isHttps ? httpsRequest : httpRequest;
+        req = makeRequest(requestOptions, (response) => {
+          const statusCode = response.statusCode || 0;
+
+          if (statusCode >= 300 && statusCode < 400) {
+            response.resume();
+            const location = response.headers.location;
+            if (!location) { reject(new Error('NO_LOCATION')); return; }
+            let redirectUrl: URL;
+            try { redirectUrl = new URL(location, current); }
+            catch { reject(new Error('BAD_REDIRECT')); return; }
+            if (!isAllowedArticleUrl(redirectUrl)) { reject(new Error('BLOCKED_REDIRECT')); return; }
+            current = redirectUrl;
+            resolve('');
+            return;
+          }
+
+          if (statusCode < 200 || statusCode >= 300) {
+            response.resume();
+            reject(new Error('HTTP_ERROR'));
+            return;
+          }
+
+          const contentType = (response.headers['content-type'] || '').toLowerCase();
+          if (contentType && !/text\/|application\/(xhtml\+xml|xml|json)/.test(contentType)) {
+            response.destroy();
+            reject(new Error('BAD_CONTENT_TYPE'));
+            return;
+          }
+
+          const contentLength = Number(response.headers['content-length']);
+          if (Number.isFinite(contentLength) && contentLength > ARTICLE_MAX_BYTES) {
+            response.destroy();
+            reject(new Error('TOO_LARGE'));
+            return;
+          }
+
+          readStreamLimited(response, ARTICLE_MAX_BYTES).then(resolve, reject);
+        });
+
+        req.on('error', reject);
+        req.setTimeout(Math.max(1, remaining), () => { req.destroy(new Error('TIMEOUT')); });
+        req.end();
       });
-      if (response.status >= 300 && response.status < 400) {
-        const location = response.headers.get('location');
-        if (!location) return null;
-        current = new URL(location, current);
-        continue;
-      }
+
+      if (raw === '') continue;
       break;
     }
 
-    if (!response || !response.ok) return null;
-    const type = (response.headers.get('content-type') || '').toLowerCase();
-    if (type && !/text\/|application\/(xhtml\+xml|xml|json)/.test(type)) return null;
-    const raw = (await response.text()).slice(0, ARTICLE_MAX_BYTES);
+    if (!raw) return null;
+
     const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     const title = titleMatch ? stripHtml(titleMatch[1]).slice(0, 140) : '';
     const cleaned = decodeEntities(
@@ -726,6 +839,9 @@ async function fetchArticle(url: string): Promise<ArticleContent | null> {
     };
   } catch {
     return null;
+  } finally {
+    clearTimeout(overallTimer);
+    req?.destroy();
   }
 }
 

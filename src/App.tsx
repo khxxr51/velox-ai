@@ -86,6 +86,11 @@ const ACTIVE_USER_KEY = 'velox_ai_active_user_v2';
 const AUTH_SESSION_KEY = 'velox_ai_auth_session_v1';
 const LOGIN_GUARD_KEY = 'velox_ai_login_guard_v1';
 const VAULT_META_KEY = 'velox_ai_vault_meta_v1';
+const PIN_GUARD_KEY = 'velox_ai_pin_guard_v1';
+const PIN_LOCK_SEEN_KEY = 'velox_ai_pin_lock_seen_v1';
+const PIN_LOCK_SESSION_KEY = 'velox_ai_pin_lock_session_v1';
+const PIN_GUARD_SIG_SALT = 'velox-pin-guard-integrity::v1';
+const ESCALATING_LOCK_MS = [60_000, 120_000, 300_000, 600_000] as const;
 const THEME_KEY = 'velox_ai_theme';
 const HASH_PREFIX = 'sha256';
 const PBKDF2_PREFIX = 'pbkdf2-sha512';
@@ -410,6 +415,7 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 // Kept in sync by the auth proxy flows below so every /api call can attach the live
 // access token without threading the session through every component.
 let authAccessToken: string | null = null;
+let vaultEpochRef = 0;
 
 function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -558,22 +564,22 @@ function writeVaultMeta(meta: VaultMeta) {
 // Encrypts the whole local profile (chats, settings and PIN hash) with AES-GCM 256 before it
 // reaches localStorage, and on QuotaExceededError drops the oldest stored images one by one
 // and retries until the write fits. The returned snapshot is what actually reached storage.
-async function persistAccounts(accounts: UserAccount[], pin: string): Promise<UserAccount[]> {
+async function persistAccounts(accounts: UserAccount[], pin: string): Promise<{ ok: boolean; snapshot: UserAccount[] }> {
   let snapshot = accounts;
   for (;;) {
     try {
       const sealed = await encryptJson(snapshot, pin);
       localStorage.setItem(STORAGE_KEY, sealed);
-      return snapshot;
+      return { ok: true, snapshot };
     } catch (error) {
       if (!isQuotaError(error)) {
         console.warn('[storage] account save failed', error);
-        return snapshot;
+        return { ok: false, snapshot };
       }
       const pruned = removeOldestImage(snapshot);
       if (!pruned.removed) {
         console.warn('[storage] quota exceeded and no images are left to drop');
-        return snapshot;
+        return { ok: false, snapshot };
       }
       snapshot = pruned.accounts;
     }
@@ -776,6 +782,73 @@ function readLoginGuard(): Record<string, LoginGuardEntry> {
 
 function writeLoginGuard(guard: Record<string, LoginGuardEntry>) {
   try { localStorage.setItem(LOGIN_GUARD_KEY, JSON.stringify(guard)); } catch {}
+}
+
+interface PinGuardEntry { count: number; lockUntil: number; totalLocks: number; sig: string; }
+
+async function computePinGuardSig(count: number, lockUntil: number, totalLocks: number): Promise<string> {
+  const data = new TextEncoder().encode(`${PIN_GUARD_SIG_SALT}:${count}:${lockUntil}:${totalLocks}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return bytesToHex(new Uint8Array(digest));
+}
+
+async function readPinGuard(): Promise<PinGuardEntry | null> {
+  try {
+    const raw = localStorage.getItem(PIN_GUARD_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PinGuardEntry>;
+    if (
+      typeof parsed.count !== 'number' || !Number.isInteger(parsed.count) || parsed.count < 0 || parsed.count > 1000 ||
+      typeof parsed.lockUntil !== 'number' || !Number.isInteger(parsed.lockUntil) || parsed.lockUntil < 0 ||
+      typeof parsed.totalLocks !== 'number' || !Number.isInteger(parsed.totalLocks) || parsed.totalLocks < 0 ||
+      typeof parsed.sig !== 'string' || !/^[a-f0-9]{64}$/i.test(parsed.sig)
+    ) return null;
+    const expected = await computePinGuardSig(parsed.count, parsed.lockUntil, parsed.totalLocks);
+    if (expected !== parsed.sig) return null;
+    return { count: parsed.count, lockUntil: parsed.lockUntil, totalLocks: parsed.totalLocks, sig: parsed.sig };
+  } catch {
+    return null;
+  }
+}
+
+async function writePinGuard(count: number, lockUntil: number, totalLocks: number): Promise<void> {
+  const sig = await computePinGuardSig(count, lockUntil, totalLocks);
+  try {
+    localStorage.setItem(PIN_GUARD_KEY, JSON.stringify({ count, lockUntil, totalLocks, sig }));
+  } catch {}
+}
+
+// Companion lock marker kept in sessionStorage. sessionStorage is a separate store from
+// localStorage and survives a page reload within the same tab session, so manually deleting
+// PIN_GUARD_KEY from localStorage no longer resets the attempt counter by itself: at boot the
+// missing guard is cross-checked against this marker (and the legacy local marker) and the
+// escalated lock is re-imposed. Honest limit: someone who can open DevTools can also clear
+// sessionStorage or close the tab, so in a browser this only raises the bar against the
+// casual "delete the guard key" bypass — it is not a secret-bound signature.
+function markPinLockSession(): void {
+  try { sessionStorage.setItem(PIN_LOCK_SESSION_KEY, '1'); } catch {}
+}
+
+function clearPinLockSession(): void {
+  try { sessionStorage.removeItem(PIN_LOCK_SESSION_KEY); } catch {}
+}
+
+function hasPinLockMarker(): boolean {
+  try {
+    return sessionStorage.getItem(PIN_LOCK_SESSION_KEY) === '1' || safeStorageGet(PIN_LOCK_SEEN_KEY) === '1';
+  } catch {
+    return safeStorageGet(PIN_LOCK_SEEN_KEY) === '1';
+  }
+}
+
+async function clearPinGuard(): Promise<void> {
+  await writePinGuard(0, 0, 0);
+  try { localStorage.removeItem(PIN_LOCK_SEEN_KEY); } catch {}
+  clearPinLockSession();
+}
+
+function escalatingLockMs(totalLocks: number): number {
+  return ESCALATING_LOCK_MS[Math.min(totalLocks, ESCALATING_LOCK_MS.length - 1)];
 }
 
 let sessionCache: StoredSession | null = null;
@@ -1728,6 +1801,7 @@ export default function App() {
   const [promptLibOpen, setPromptLibOpen] = useState(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
   const [taskAlerts, setTaskAlerts] = useState<Array<{ id: string; title: string; status: 'completed' | 'failed'; result: string | null }>>([]);
+  const [saveError, setSaveError] = useState('');
 
   const endRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLElement>(null);
@@ -1748,6 +1822,9 @@ export default function App() {
   const cloudLoadedRef = useRef<Set<string>>(new Set());
   const cloudReadyRef = useRef<Set<string>>(new Set());
   const syncTimerRef = useRef<number | null>(null);
+  const authTimerRef = useRef<number | null>(null);
+  const taskPollRef = useRef<number | null>(null);
+  const startTaskPollTimer = useRef<(() => void) | null>(null);
   const vaultPinRef = useRef('');
   const pendingSessionRef = useRef<StoredSession | null>(null);
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -1766,12 +1843,20 @@ export default function App() {
     writeVaultMeta({ pinRequired: pin !== '' });
     writeQueueRef.current = writeQueueRef.current
       .then(async () => {
-        const persisted = await persistAccounts(snapshot, pin);
-        if (persisted !== snapshot) {
-          setAccounts((prev) => (prev === snapshot ? persisted : prev));
+        const result = await persistAccounts(snapshot, pin);
+        if (!result.ok) {
+          setSaveError('تعذّر حفظ البيانات محلياً. تحقق من مساحة التخزين.');
+        } else {
+          setSaveError('');
+        }
+        if (result.snapshot !== snapshot) {
+          setAccounts((prev) => (prev === snapshot ? result.snapshot : prev));
         }
       })
-      .catch((error) => console.warn('[storage] secure save failed', error));
+      .catch((error) => {
+        console.warn('[storage] secure save failed', error);
+        setSaveError('تعذّر حفظ البيانات محلياً.');
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accounts, vaultReady, vaultLocked, isUnlocked, vaultPin]);
   useEffect(() => {
@@ -1827,7 +1912,12 @@ export default function App() {
       }
     };
     void checkTaskResults();
-    const interval = window.setInterval(() => void checkTaskResults(), 15_000);
+    startTaskPollTimer.current = () => {
+      if (taskPollRef.current !== null) window.clearInterval(taskPollRef.current);
+      taskPollRef.current = window.setInterval(() => void checkTaskResults(), 15_000);
+    };
+    startTaskPollTimer.current();
+    const interval = taskPollRef.current;
     return () => window.clearInterval(interval);
   }, []);
   useEffect(() => { try { localStorage.setItem(PERSONA_KEY, personaId); } catch {} }, [personaId]);
@@ -1990,6 +2080,7 @@ export default function App() {
   };
 
   const loadCloudChats = async (userId: string) => {
+    const startEpoch = vaultEpochRef;
     if (cloudLoadedRef.current.has(userId)) return;
     cloudLoadedRef.current.add(userId);
     try {
@@ -2002,6 +2093,7 @@ export default function App() {
         console.warn('[auth-proxy] chats fetch failed:', typeof data?.error === 'string' ? data.error : 'unknown');
       } else {
         const cloudSessions = normalizeCloudSessions(data?.chats);
+        if (startEpoch !== vaultEpochRef) return;
         if (cloudSessions && cloudSessions.length > 0) {
           setAccounts((prev) =>
             prev.map((account) =>
@@ -2094,6 +2186,17 @@ export default function App() {
       // Only an actually sealed payload is worth locking. A stale flag with cleared or legacy
       // plaintext storage must never trap the user behind a PIN that cannot decrypt anything.
       if (meta.pinRequired && raw && isEncrypted(raw)) {
+        const guard = await readPinGuard();
+        if (guard) {
+          setPinLockUntil(guard.lockUntil);
+          setPinFails(guard.count);
+        } else {
+          const rawGuard = safeStorageGet(PIN_GUARD_KEY);
+          if (rawGuard || hasPinLockMarker()) {
+            setPinLockUntil(Date.now() + ESCALATING_LOCK_MS[ESCALATING_LOCK_MS.length - 1]);
+            setVaultError('تم اكتشاف تعديل في بيانات الحماية — قفل مؤقت.');
+          }
+        }
         setVaultLocked(true);
         setVaultReady(true);
         return;
@@ -2129,12 +2232,20 @@ export default function App() {
       const raw = safeStorageGet(STORAGE_KEY);
       const decoded = raw ? await decryptJson<UserAccount[]>(raw, pin) : null;
       if (!Array.isArray(decoded)) {
-        const next = pinFails + 1;
+        const guard = await readPinGuard();
+        const currentCount = guard?.count ?? 0;
+        const totalLocks = guard?.totalLocks ?? 0;
+        const next = currentCount + 1;
         if (next >= MAX_LOGIN_ATTEMPTS) {
+          const newTotal = totalLocks + 1;
+          const lockMs = escalatingLockMs(newTotal);
+          await writePinGuard(0, Date.now() + lockMs, newTotal);
+          markPinLockSession();
           setPinFails(0);
-          setPinLockUntil(Date.now() + LOCK_MS);
-          setVaultError('تم قفل الإدخال مؤقتاً بعد 5 محاولات خاطئة.');
+          setPinLockUntil(Date.now() + lockMs);
+          setVaultError(`تم قفل الإدخال مؤقتاً — انتظر ${Math.ceil(lockMs / 1000)} ثانية.`);
         } else {
+          await writePinGuard(next, 0, totalLocks);
           setPinFails(next);
           setVaultError(`رمز خاطئ. المحاولات المتبقية: ${MAX_LOGIN_ATTEMPTS - next}`);
         }
@@ -2142,13 +2253,16 @@ export default function App() {
         setTick(Date.now());
         return;
       }
-      // PIN confirmed: migrate old envelopes to AndroidKeyStore with the correct key.
       await migrateStoredEnvelope(STORAGE_KEY, pin);
       await migrateStoredEnvelope(AUTH_SESSION_KEY, pin);
+      await clearPinGuard();
       setAccounts(decoded);
       setVaultPin(pin);
       vaultPinRef.current = pin;
       setIsUnlocked(true);
+      vaultEpochRef++;
+      startAuthTimer();
+      startTaskPollTimer.current?.();
       setVaultLocked(false);
       setPinFails(0);
       setPinLockUntil(0);
@@ -2159,9 +2273,9 @@ export default function App() {
     }
   };
 
-  // Access tokens last about an hour; refresh early so API calls never hit a 401.
-  useEffect(() => {
-    const timer = window.setInterval(() => {
+  const startAuthTimer = () => {
+    if (authTimerRef.current !== null) window.clearInterval(authTimerRef.current);
+    authTimerRef.current = window.setInterval(() => {
       void (async () => {
         const pin = vaultPinRef.current;
         const stored = await readStoredSession(pin);
@@ -2175,6 +2289,12 @@ export default function App() {
         }
       })();
     }, 60_000);
+  };
+
+  // Access tokens last about an hour; refresh early so API calls never hit a 401.
+  useEffect(() => {
+    startAuthTimer();
+    const timer = authTimerRef.current;
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -2315,17 +2435,78 @@ export default function App() {
     }
   };
 
+  const lockVault = () => {
+    vaultEpochRef++;
+    if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    if (authTimerRef.current !== null) window.clearInterval(authTimerRef.current);
+    if (taskPollRef.current !== null) window.clearInterval(taskPollRef.current);
+    Object.values(typerRef.current).forEach((timer) => window.clearInterval(timer));
+    typerRef.current = {};
+    try { dictationRef.current?.stop(); } catch {}
+    dictationRef.current = null;
+    sendLockRef.current = false;
+    enhanceLockRef.current = false;
+    authAccessToken = null;
+    vaultPinRef.current = '';
+    sessionCache = null;
+    sessionCacheLoaded = false;
+    pendingSessionRef.current = null;
+    cloudLoadedRef.current.clear();
+    cloudReadyRef.current.clear();
+    setAccounts([]);
+    setVaultPin('');
+    setIsUnlocked(false);
+    setVaultLocked(true);
+    setActiveSessionId(null);
+    setIsTempChat(false);
+    setTempMessages([]);
+    setInput('');
+    setAttachment(null);
+    setAttachmentBusy(false);
+    setSearch('');
+    setSaveError('');
+    setLiveOpen(false);
+    setTasksOpen(false);
+    setGalleryOpen(false);
+    setSettingsOpen(false);
+    setPrivacyOpen(false);
+    setPromptLibOpen(false);
+    setRevealCounts({});
+    setRevealingId(null);
+    setSpeakingId(null);
+    setCopiedId(null);
+    setPinInput('');
+    setPinDraft('');
+    setPassInput('');
+    setEnhancing(false);
+    setDictating(false);
+    setTaskAlerts([]);
+    setStatusText('');
+    try { localStorage.setItem(PIN_LOCK_SEEN_KEY, '1'); } catch {}
+    markPinLockSession();
+    try { const g = { count: 0, lockUntil: 0, totalLocks: 0, sig: '' }; void writePinGuard(g.count, g.lockUntil, g.totalLocks); } catch {}
+    stopSpeaking();
+  };
+
   const handlePinSubmit = async () => {
     if (!currentUser || pinLockRemaining > 0) return;
     const entered = pinInput.trim();
     const ok = await verifySecret(entered, currentUser.settings.pinCode);
     if (!ok) {
-      const next = pinFails + 1;
+      const guard = await readPinGuard();
+      const currentCount = guard?.count ?? 0;
+      const totalLocks = guard?.totalLocks ?? 0;
+      const next = currentCount + 1;
       if (next >= MAX_LOGIN_ATTEMPTS) {
+        const newTotal = totalLocks + 1;
+        const lockMs = escalatingLockMs(newTotal);
+        await writePinGuard(0, Date.now() + lockMs, newTotal);
+        markPinLockSession();
         setPinFails(0);
-        setPinLockUntil(Date.now() + LOCK_MS);
-        alert('تم قفل الإدخال لمدة 30 ثانية بعد 5 محاولات خاطئة.');
+        setPinLockUntil(Date.now() + lockMs);
+        alert(`تم قفل الإدخال مؤقتاً — انتظر ${Math.ceil(lockMs / 1000)} ثانية.`);
       } else {
+        await writePinGuard(next, 0, totalLocks);
         setPinFails(next);
         alert(`رمز خاطئ. المحاولات المتبقية: ${MAX_LOGIN_ATTEMPTS - next}`);
       }
@@ -2337,19 +2518,21 @@ export default function App() {
       const hashed = await hashSecret(entered);
       updateCurrentUser((u) => ({ ...u, settings: { ...u.settings, pinCode: hashed } }));
     }
-    // From here on the vault key includes the PIN, so the profile and tokens are re-sealed
-    // with it (the persistence effect re-encrypts the whole blob on this key change).
     setVaultPin(entered);
     vaultPinRef.current = entered;
     writeVaultMeta({ pinRequired: true });
+    await clearPinGuard();
     setPinFails(0);
     setPinLockUntil(0);
     setPinInput('');
     setIsUnlocked(true);
+    startAuthTimer();
+    startTaskPollTimer.current?.();
     const pending = pendingSessionRef.current;
     pendingSessionRef.current = null;
     if (pending) await writeStoredSession(pending, entered);
     else if (sessionCache) await writeStoredSession(sessionCache, entered);
+    else await restoreSessionFromStorage(entered);
   };
 
   const readFileAsDataUrl = (file: File) =>
@@ -3381,7 +3564,7 @@ export default function App() {
             <FileDown className="h-4 w-4" />
           </button>
           {currentUser.settings.pinCode ? (
-            <button onClick={() => setIsUnlocked(false)} title="قفل الشاشة" className="rounded-lg px-2 py-1.5 text-[var(--text-soft)] hover:bg-[var(--bg-elev)]">
+            <button onClick={lockVault} title="قفل الشاشة" className="rounded-lg px-2 py-1.5 text-[var(--text-soft)] hover:bg-[var(--bg-elev)]">
               <Lock className="h-4 w-4" />
             </button>
           ) : (
@@ -4045,6 +4228,18 @@ export default function App() {
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {saveError && (
+        <div className="fixed bottom-4 left-1/2 z-[70] w-full max-w-lg -translate-x-1/2 px-4">
+          <div className="flex items-center gap-2 rounded-xl border border-red-400/50 bg-red-900/90 p-3 text-xs text-red-100 backdrop-blur-md">
+            <XCircle className="h-4 w-4 shrink-0" />
+            <span className="flex-1">{saveError}</span>
+            <button onClick={() => setSaveError('')} className="shrink-0 rounded p-0.5 opacity-60 hover:opacity-100">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       )}
 

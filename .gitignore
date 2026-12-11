@@ -18,3 +18,9 @@ desktop-dist/
 # release keystore export for CI secrets
 *.b64
 *.base64
+
+# Duplicate project folder — never commit
+1e5e8945/
+
+# Local Supabase test scripts — never commit
+supabase/tests/

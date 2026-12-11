@@ -193,6 +193,29 @@ function upstreamError(res: VercelResponse) {
   return res.status(503).json({ error: 'خدمة الإشعارات غير متاحة حالياً. أعد المحاولة بعد لحظات.' });
 }
 
+// Allowlist of push providers the browsers in use actually route through. Each pattern is
+// anchored at both ends so a look-alike domain (fcm.googleapis.com.attacker.example) is
+// refused, and subdomains are not implicitly trusted.
+const ALLOWED_PUSH_PROVIDERS = [
+  { host: 'fcm.googleapis.com', exact: true },
+  { host: 'updates.push.services.mozilla.com', exact: true },
+  { host: 'web.push.apple.com', exact: true },
+];
+
+function isValidPushEndpoint(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.protocol !== 'https:') return false;
+  if (url.username || url.password) return false;
+  if (url.port && url.port !== '443') return false;
+  const host = url.hostname.toLowerCase();
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.localhost')) return false;
+  if (host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.home.arpa')) return false;
+  if (/^[\d.]+$/.test(host) || host.includes(':')) return false;
+  return ALLOWED_PUSH_PROVIDERS.some((p) => (p.exact ? host === p.host : host.endsWith(`.${p.host}`)));
+}
+
 // ---------- handlers ----------
 
 async function handleGet(req: VercelRequest, res: VercelResponse, userId: string) {
@@ -245,6 +268,9 @@ async function handlePost(req: VercelRequest, res: VercelResponse, userId: strin
   }
   if (endpoint.length > 2048 || p256dh.length > 512 || auth.length > 512) {
     return res.status(400).json({ error: 'بيانات الاشتراك أطول من الحد المسموح.' });
+  }
+  if (!isValidPushEndpoint(endpoint)) {
+    return res.status(400).json({ error: 'عنوان Push غير مدعوم.' });
   }
 
   const userAgent = typeof body.userAgent === 'string' ? body.userAgent.slice(0, 1024) : null;
