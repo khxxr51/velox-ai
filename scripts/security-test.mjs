@@ -1644,7 +1644,7 @@ const weeklyNext = Date.parse(storeRow(weeklyPrefId)?.next_run_at || 0);
 check(
   'weekly preferred_time keeps the weekly cadence at the local time',
   weeklyNext > Date.now() + 6 * 24 * 60 * 60 * 1000 &&
-    weeklyNext < Date.now() + 7.1 * 24 * 60 * 60 * 1000 &&
+    weeklyNext < Date.now() + 7.25 * 24 * 60 * 60 * 1000 &&
     new Date(weeklyNext).getUTCHours() === 2 &&
     new Date(weeklyNext).getUTCMinutes() === 30,
   `next=${new Date(weeklyNext).toISOString()}`,

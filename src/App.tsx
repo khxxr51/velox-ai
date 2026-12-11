@@ -1037,6 +1037,29 @@ const TASK_SCHEDULE_LABELS: Record<ScheduledTask['schedule'], string> = {
 };
 const TASK_MAX_INSTRUCTIONS = 1500;
 
+const PROD_API_ORIGIN = 'https://velox-ai-five.vercel.app';
+
+function isDesktopEnv(): boolean {
+  try {
+    if (typeof window !== 'undefined' && (window as any).veloxDesktop) return true;
+  } catch {}
+  try {
+    if (typeof navigator !== 'undefined' && /electron/i.test(navigator.userAgent)) return true;
+  } catch {}
+  return false;
+}
+
+function apiUrl(path: string): string {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  if (!isDesktopEnv()) return cleanPath;
+  try {
+    if (typeof window !== 'undefined' && window.location?.protocol === 'file:') {
+      return `${PROD_API_ORIGIN}${cleanPath}`;
+    }
+  } catch {}
+  return cleanPath;
+}
+
 async function tasksRequest<T>(
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   query: string,
@@ -1046,7 +1069,7 @@ async function tasksRequest<T>(
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`/api/tasks${query}`, {
+    const res = await fetch(apiUrl(`/api/tasks${query}`), {
       method,
       headers: {
         'Content-Type': 'application/json',
@@ -1132,6 +1155,47 @@ function playNotificationBeep() {
   } catch {}
 }
 
+const IS_ELECTRON = typeof window !== 'undefined' && (
+  !!(window as any).veloxDesktop || /electron/i.test(navigator.userAgent)
+);
+
+const DESKTOP_NOTIFY_KEY = 'velox-desktop-notifications';
+
+function isDesktopNotificationsEnabled(): boolean {
+  try {
+    return localStorage.getItem(DESKTOP_NOTIFY_KEY) === 'enabled';
+  } catch {
+    return false;
+  }
+}
+
+function showDesktopNotification(title: string, body: string): boolean {
+  try {
+    const bridge = (window as any).veloxDesktop;
+    if (!bridge) return false;
+    if (typeof bridge.showNotification === 'function') {
+      bridge.showNotification({ title, body });
+      return true;
+    }
+    if (typeof bridge.notify === 'function') {
+      bridge.notify(title, body);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_resolve, reject) => {
+      window.setTimeout(() => reject(new Error('timeout')), ms);
+    }),
+  ]);
+}
+
 function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
   const [browserTimezone] = useState(() => {
     try {
@@ -1164,16 +1228,34 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
   const [pushLoading, setPushLoading] = useState(false);
 
   useEffect(() => {
+    if (IS_ELECTRON) {
+      setPushSubscribed(isDesktopNotificationsEnabled());
+      return;
+    }
     if (typeof Notification === 'undefined') return;
     setPushPermission(Notification.permission);
     if (Notification.permission === 'granted' && 'serviceWorker' in navigator) {
-      navigator.serviceWorker.ready.then((reg) => {
-        reg.pushManager.getSubscription().then((sub) => setPushSubscribed(sub !== null));
-      }).catch(() => {});
+      withTimeout(navigator.serviceWorker.ready, 5000)
+        .then((reg) => reg.pushManager.getSubscription())
+        .then((sub) => setPushSubscribed(sub !== null))
+        .catch(() => {});
     }
   }, []);
 
   const subscribePush = async () => {
+    if (IS_ELECTRON) {
+      // Local desktop notifications only: never call pushManager.subscribe() here —
+      // in Electron it can hang forever and freeze the button on "جارٍ…".
+      setError('');
+      try {
+        localStorage.setItem(DESKTOP_NOTIFY_KEY, 'enabled');
+      } catch {}
+      setPushSubscribed(true);
+      setPushPermission('granted');
+      setNotice('تم تفعيل إشعارات سطح المكتب. ستصلك تنبيهات عند اكتمال أو فشل المهام.');
+      showDesktopNotification('Velox AI', 'تم تفعيل إشعارات سطح المكتب بنجاح');
+      return;
+    }
     if (typeof Notification === 'undefined' || !('serviceWorker' in navigator)) {
       setError('المتصفح لا يدعم الإشعارات.');
       return;
@@ -1183,7 +1265,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
     try {
       let permission = Notification.permission;
       if (permission === 'default') {
-        permission = await Notification.requestPermission();
+        permission = await withTimeout(Notification.requestPermission(), 15_000);
       }
       setPushPermission(permission);
       if (permission !== 'granted') {
@@ -1192,8 +1274,9 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
         return;
       }
 
-      const keyRes = await fetch('/api/push-subscriptions', {
+      const keyRes = await fetch(apiUrl('/api/push-subscriptions'), {
         headers: authAccessToken ? { Authorization: `Bearer ${authAccessToken}` } : {},
+        signal: AbortSignal.timeout(10_000),
       });
       const keyData = await keyRes.json().catch(() => null);
       const publicKey = keyData?.publicKey;
@@ -1203,18 +1286,21 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
         return;
       }
 
-      const reg = await navigator.serviceWorker.ready;
-      const existingSub = await reg.pushManager.getSubscription();
+      const reg = await withTimeout(navigator.serviceWorker.ready, 10_000);
+      const existingSub = await withTimeout(reg.pushManager.getSubscription(), 10_000);
       if (existingSub) {
-        await existingSub.unsubscribe();
+        await withTimeout(existingSub.unsubscribe(), 10_000);
       }
 
-      const subscription = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: publicKey,
-      });
+      const subscription = await withTimeout(
+        reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: publicKey,
+        }),
+        15_000,
+      );
 
-      const saveRes = await fetch('/api/push-subscriptions', {
+      const saveRes = await fetch(apiUrl('/api/push-subscriptions'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1224,6 +1310,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
           subscription: subscription.toJSON(),
           userAgent: navigator.userAgent.slice(0, 1024),
         }),
+        signal: AbortSignal.timeout(10_000),
       });
 
       if (saveRes.ok) {
@@ -1239,18 +1326,27 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
   };
 
   const unsubscribePush = async () => {
+    if (IS_ELECTRON) {
+      try {
+        localStorage.removeItem(DESKTOP_NOTIFY_KEY);
+      } catch {}
+      setPushSubscribed(false);
+      setNotice('تم إيقاف إشعارات سطح المكتب.');
+      return;
+    }
     if (!('serviceWorker' in navigator)) return;
     setPushLoading(true);
     try {
-      const reg = await navigator.serviceWorker.ready;
-      const sub = await reg.pushManager.getSubscription();
+      const reg = await withTimeout(navigator.serviceWorker.ready, 10_000);
+      const sub = await withTimeout(reg.pushManager.getSubscription(), 10_000);
       if (sub) {
         const endpoint = sub.endpoint;
-        await sub.unsubscribe();
-        await fetch(`/api/push-subscriptions?endpoint=${encodeURIComponent(endpoint)}`, {
+        await withTimeout(sub.unsubscribe(), 10_000);
+        await fetch(apiUrl(`/api/push-subscriptions?endpoint=${encodeURIComponent(endpoint)}`), {
           method: 'DELETE',
           headers: authAccessToken ? { Authorization: `Bearer ${authAccessToken}` } : {},
-        });
+          signal: AbortSignal.timeout(10_000),
+        }).catch(() => {});
       }
       setPushSubscribed(false);
       setNotice('تم إيقاف الإشعارات.');
@@ -1348,10 +1444,16 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
     const status = res.data?.status;
     if (status === 'completed') {
       setNotice('اكتملت المهمة بنجاح. حُدّثت النتيجة أدناه.');
+      if (IS_ELECTRON && isDesktopNotificationsEnabled()) {
+        showDesktopNotification(task.title, 'اكتملت المهمة بنجاح ✓');
+      }
     } else if (status === 'timeout') {
       setError('انتهت مهلة التنفيذ وحُرِّر القفل تلقائياً دون فقدان المهمة. أعد المحاولة بعد قليل.');
     } else if (res.ok || status === 'failed') {
       setError(res.data?.error || 'فشل تنفيذ المهمة. راجع التعليمات ثم أعد المحاولة.');
+      if (IS_ELECTRON && isDesktopNotificationsEnabled()) {
+        showDesktopNotification(task.title, 'فشل تنفيذ المهمة ✗');
+      }
     } else {
       setError(res.data?.error || `تعذّر تشغيل المهمة (HTTP ${res.status}).`);
     }
@@ -1473,17 +1575,19 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                 إشعارات المهام
               </span>
               <span className="text-[10px] text-[var(--text-dim)]">
-                {pushPermission === 'granted' && pushSubscribed
-                  ? 'مفعّلة'
-                  : pushPermission === 'denied'
-                    ? 'محظورة من المتصفح'
-                    : 'معطّلة'}
+                {IS_ELECTRON && pushSubscribed
+                  ? 'مفعّلة (محلية)'
+                  : pushPermission === 'granted' && pushSubscribed
+                    ? 'مفعّلة'
+                    : pushPermission === 'denied'
+                      ? IS_ELECTRON ? 'محظورة من النظام' : 'محظورة من المتصفح'
+                      : 'معطّلة'}
               </span>
             </div>
             <button
               type="button"
               onClick={() => void (pushSubscribed ? unsubscribePush() : subscribePush())}
-              disabled={pushLoading || pushPermission === 'denied'}
+              disabled={pushLoading || (!IS_ELECTRON && pushPermission === 'denied')}
               className={`rounded-lg px-3 py-1.5 text-[11px] font-medium transition-colors disabled:opacity-60 ${
                 pushSubscribed
                   ? 'border border-red-500/30 text-red-500 hover:bg-red-500/10'
@@ -1888,19 +1992,14 @@ export default function App() {
               result: task.last_result || null,
             };
             playNotificationBeep();
-            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            const doneBody = status === 'completed' ? 'اكتملت المهمة بنجاح ✓' : 'فشل تنفيذ المهمة ✗';
+            if (IS_ELECTRON) {
+              if (isDesktopNotificationsEnabled()) {
+                showDesktopNotification(task.title, doneBody);
+              }
+            } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
               try {
-                new Notification(task.title, {
-                  body: status === 'completed' ? 'اكتملت المهمة بنجاح' : 'فشل تنفيذ المهمة',
-                });
-              } catch {}
-            }
-            if ((window as any).veloxDesktop?.notify) {
-              try {
-                (window as any).veloxDesktop.notify(
-                  task.title,
-                  status === 'completed' ? 'اكتملت المهمة بنجاح ✓' : 'فشل تنفيذ المهمة ✗',
-                );
+                new Notification(task.title, { body: doneBody });
               } catch {}
             }
             setTaskAlerts((prev) => [...prev, alert]);
