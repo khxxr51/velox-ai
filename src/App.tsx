@@ -1155,9 +1155,13 @@ function playNotificationBeep() {
   } catch {}
 }
 
-const IS_ELECTRON = typeof window !== 'undefined' && (
-  !!(window as any).veloxDesktop || /electron/i.test(navigator.userAgent)
-);
+function isElectronEnv(): boolean {
+  return typeof window !== 'undefined' && (
+    !!(window as any).veloxDesktop || /electron/i.test(navigator.userAgent)
+  );
+}
+
+const IS_ELECTRON = isElectronEnv();
 
 const DESKTOP_NOTIFY_KEY = 'velox-desktop-notifications';
 
@@ -1243,9 +1247,9 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
   }, []);
 
   const subscribePush = async () => {
-    if (IS_ELECTRON) {
-      // Local desktop notifications only: never call pushManager.subscribe() here —
-      // in Electron it can hang forever and freeze the button on "جارٍ…".
+    // Check the environment first, before touching ServiceWorker/PushManager:
+    // in Electron those promises may never settle and freeze the button on "جارٍ…".
+    if (isElectronEnv()) {
       setError('');
       try {
         localStorage.setItem(DESKTOP_NOTIFY_KEY, 'enabled');
@@ -1256,13 +1260,13 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       showDesktopNotification('Velox AI', 'تم تفعيل إشعارات سطح المكتب بنجاح');
       return;
     }
-    if (typeof Notification === 'undefined' || !('serviceWorker' in navigator)) {
-      setError('المتصفح لا يدعم الإشعارات.');
-      return;
-    }
     setPushLoading(true);
     setError('');
     try {
+      if (typeof Notification === 'undefined' || !('serviceWorker' in navigator)) {
+        setError('المتصفح لا يدعم الإشعارات.');
+        return;
+      }
       let permission = Notification.permission;
       if (permission === 'default') {
         permission = await withTimeout(Notification.requestPermission(), 15_000);
@@ -1270,7 +1274,6 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       setPushPermission(permission);
       if (permission !== 'granted') {
         setError('تم رفض إذن الإشعارات. فعّله من إعدادات المتصفح.');
-        setPushLoading(false);
         return;
       }
 
@@ -1282,7 +1285,6 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       const publicKey = keyData?.publicKey;
       if (!publicKey) {
         setError('المفتاح العام للإشعارات غير مهيأ على الخادم.');
-        setPushLoading(false);
         return;
       }
 
@@ -1321,17 +1323,19 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       }
     } catch {
       setError('تعذّر تفعيل الإشعارات. تأكد من دعم المتصفح ثم أعد المحاولة.');
+    } finally {
+      setPushLoading(false);
     }
-    setPushLoading(false);
   };
 
   const unsubscribePush = async () => {
-    if (IS_ELECTRON) {
+    if (isElectronEnv()) {
       try {
         localStorage.removeItem(DESKTOP_NOTIFY_KEY);
       } catch {}
       setPushSubscribed(false);
       setNotice('تم إيقاف إشعارات سطح المكتب.');
+      setPushLoading(false);
       return;
     }
     if (!('serviceWorker' in navigator)) return;
@@ -1352,8 +1356,9 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       setNotice('تم إيقاف الإشعارات.');
     } catch {
       setError('تعذّر إيقاف الإشعارات.');
+    } finally {
+      setPushLoading(false);
     }
-    setPushLoading(false);
   };
 
   const load = async (silent = false) => {
