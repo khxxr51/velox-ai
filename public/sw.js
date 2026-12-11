@@ -82,6 +82,9 @@ self.addEventListener('push', (event) => {
     dir: 'rtl',
     lang: 'ar',
     vibrate: [100, 50, 100],
+    tag: 'velox-task-' + (payload.taskId || Date.now()),
+    renotify: true,
+    requireInteraction: true,
   };
   event.waitUntil(self.registration.showNotification(title, options));
 });
