@@ -1,12 +1,12 @@
 const CACHE_NAME = 'velox-v67';
 const PRECACHE = [
   '/',
-  '/index.html',
-  '/init.js',
-  '/manifest.json',
-  '/favicon.ico',
-  '/icons/icon-192.png',
-  '/icons/icon-512.png',
+  './index.html',
+  './init.js',
+  './manifest.json',
+  './favicon.ico',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
 ];
 const OFFLINE = () =>
   new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });

@@ -6,6 +6,9 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    // Relative asset paths so the Electron shell can load dist/index.html via file://
+    // (an absolute "/assets/..." URL would resolve outside the app folder on disk).
+    base: './',
     plugins: [
       react(),
       tailwindcss(),

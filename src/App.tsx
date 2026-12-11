@@ -1363,14 +1363,19 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
 
   const load = async (silent = false) => {
     if (!silent) setLoading(true);
-    const res = await tasksRequest<{ tasks: ScheduledTask[]; error?: string }>('GET', '');
-    if (res.ok && res.data && Array.isArray(res.data.tasks)) {
-      setTasks(res.data.tasks);
-      setError('');
-    } else if (!silent) {
-      setError(res.data?.error || `تعذّر تحميل المهام (HTTP ${res.status}).`);
+    try {
+      const res = await tasksRequest<{ tasks: ScheduledTask[]; error?: string }>('GET', '');
+      if (res.ok && res.data && Array.isArray(res.data.tasks)) {
+        setTasks(res.data.tasks);
+        setError('');
+      } else if (!silent) {
+        setError(res.data?.error || `تعذّر تحميل المهام (HTTP ${res.status}).`);
+      }
+    } catch {
+      if (!silent) setError('تعذّر تحميل المهام. تحقق من الاتصال ثم أعد المحاولة.');
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   useEffect(() => {
@@ -1409,61 +1414,60 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
     setSaving(true);
     setError('');
     setNotice('');
-    const res = await tasksRequest<{ task: ScheduledTask; error?: string }>('POST', '', {
-      title: cleanTitleValue,
-      instructions: cleanInstructions,
-      task_type: taskType,
-      schedule,
-      timezone: browserTimezone,
-      preferred_time: preferredTime || null,
-      webhook_url: webhook.trim() || null,
-    });
-    setSaving(false);
-    if (!res.ok) {
-      setError(res.data?.error || `تعذّر إنشاء المهمة (HTTP ${res.status}).`);
-      return;
+    try {
+      const res = await tasksRequest<{ task: ScheduledTask; error?: string }>('POST', '', {
+        title: cleanTitleValue,
+        instructions: cleanInstructions,
+        task_type: taskType,
+        schedule,
+        timezone: browserTimezone,
+        preferred_time: preferredTime || null,
+        webhook_url: webhook.trim() || null,
+      });
+      if (!res.ok) {
+        setError(res.data?.error || `تعذّر إنشاء المهمة (HTTP ${res.status}).`);
+        return;
+      }
+      setFormOpen(false);
+      setTitle('');
+      setInstructions('');
+      setWebhook('');
+      setTaskType('text');
+      setSchedule('daily');
+      setPreferredTime('');
+      setNotice('تم إنشاء المهمة. ستعمل في الخلفية حسب الجدول حتى لو أغلقت التطبيق.');
+      await load();
+    } finally {
+      setSaving(false);
     }
-    setFormOpen(false);
-    setTitle('');
-    setInstructions('');
-    setWebhook('');
-    setTaskType('text');
-    setSchedule('daily');
-    setPreferredTime('');
-    setNotice('تم إنشاء المهمة. ستعمل في الخلفية حسب الجدول حتى لو أغلقت التطبيق.');
-    await load();
   };
 
   const runNow = async (task: ScheduledTask) => {
     setBusyId(task.id);
     setError('');
     setNotice('');
-    // The run may hold the function for up to ~50s; the client waits longer than the server.
-    const res = await tasksRequest<{ ok?: boolean; status?: string; error?: string }>(
-      'POST',
-      `?action=run&id=${encodeURIComponent(task.id)}`,
-      undefined,
-      75_000,
-    );
-    setBusyId(null);
-    const status = res.data?.status;
-    if (status === 'completed') {
-      setNotice('اكتملت المهمة بنجاح. حُدّثت النتيجة أدناه.');
-      if (IS_ELECTRON && isDesktopNotificationsEnabled()) {
-        showDesktopNotification(task.title, 'اكتملت المهمة بنجاح ✓');
+    try {
+      const res = await tasksRequest<{ ok?: boolean; status?: string; error?: string }>(
+        'POST',
+        `?action=run&id=${encodeURIComponent(task.id)}`,
+        undefined,
+        75_000,
+      );
+      const status = res.data?.status;
+      if (status === 'completed') {
+        setNotice('اكتملت المهمة بنجاح. حُدّثت النتيجة أدناه.');
+      } else if (status === 'timeout') {
+        setError('انتهت مهلة التنفيذ وحُرِّر القفل تلقائياً دون فقدان المهمة. أعد المحاولة بعد قليل.');
+      } else if (res.ok || status === 'failed') {
+        setError(res.data?.error || 'فشل تنفيذ المهمة. راجع التعليمات ثم أعد المحاولة.');
+      } else {
+        setError(res.data?.error || `تعذّر تشغيل المهمة (HTTP ${res.status}).`);
       }
-    } else if (status === 'timeout') {
-      setError('انتهت مهلة التنفيذ وحُرِّر القفل تلقائياً دون فقدان المهمة. أعد المحاولة بعد قليل.');
-    } else if (res.ok || status === 'failed') {
-      setError(res.data?.error || 'فشل تنفيذ المهمة. راجع التعليمات ثم أعد المحاولة.');
-      if (IS_ELECTRON && isDesktopNotificationsEnabled()) {
-        showDesktopNotification(task.title, 'فشل تنفيذ المهمة ✗');
-      }
-    } else {
-      setError(res.data?.error || `تعذّر تشغيل المهمة (HTTP ${res.status}).`);
+      await load();
+      if (task.task_type === 'text_image') await loadDetail(task.id);
+    } finally {
+      setBusyId(null);
     }
-    await load();
-    if (task.task_type === 'text_image') await loadDetail(task.id);
   };
 
   const toggleActive = async (task: ScheduledTask) => {

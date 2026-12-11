@@ -1,4 +1,12 @@
 const { packager } = require('@electron/packager');
+const fs = require('fs');
+const path = require('path');
+
+const distDir = path.join(__dirname, '..', 'dist');
+if (!fs.existsSync(path.join(distDir, 'index.html'))) {
+  console.error('dist/index.html is missing. Run "npm run build" first so the desktop shell bundles the local UI.');
+  process.exit(1);
+}
 
 packager({
   dir: '.',
@@ -7,5 +15,16 @@ packager({
   arch: 'x64',
   out: 'desktop-dist',
   overwrite: true,
-  ignore: [/^\/src/, /^\/android/, /^\/node_modules\/@capacitor/, /^\/\.git/]
+  prune: false,
+  icon: path.join(__dirname, 'icon.ico'),
+  ignore: [
+    /^\/src(?:\/|$)/,
+    /^\/android(?:\/|$)/,
+    /^\/node_modules(?:\/|$)/,
+    /^\/\.git(?:\/|$)/,
+    /^\/desktop-dist(?:\/|$)/,
+    /^\/scripts(?:\/|$)/,
+    /^\/api(?:\/|$)/,
+    /^\/supabase(?:\/|$)/,
+  ]
 }).then(() => console.log('Build done')).catch((err) => { console.error(err); process.exit(1); });

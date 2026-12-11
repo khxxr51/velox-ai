@@ -7,7 +7,11 @@ if (process.platform === 'win32') {
 }
 
 const PROD_URL = 'https://velox-ai-five.vercel.app';
-const ICON_PATH = path.join(__dirname, '..', 'public', 'icons', 'icon-192.png');
+// Same icon the desktop shortcut (Velox AI.lnk -> Velox-AI.exe,0) displays:
+// the dark circular atom logo embedded in Velox-AI.exe. Shipped as a real
+// multi-size .ico next to this file (favicon.ico is a JPEG in disguise and
+// public/icons/icon-512.png is different green artwork, so neither is used).
+const ICON_PATH = path.join(__dirname, 'icon.ico');
 
 let mainWindow = null;
 let tray = null;
@@ -16,6 +20,11 @@ let isQuitting = false;
 function appIcon() {
   try {
     if (fs.existsSync(ICON_PATH)) return nativeImage.createFromPath(ICON_PATH);
+  } catch {}
+  // Packaged fallback: the icon embedded in the executable itself.
+  try {
+    const exeIcon = nativeImage.createFromPath(process.execPath);
+    if (!exeIcon.isEmpty()) return exeIcon;
   } catch {}
   return nativeImage.createEmpty();
 }
@@ -53,6 +62,7 @@ function createWindow() {
     },
   });
 
+  mainWindow.setIcon(appIcon());
   mainWindow.once('ready-to-show', () => mainWindow?.show());
 
   // Prefer the locally bundled build so window.veloxDesktop is always present;
