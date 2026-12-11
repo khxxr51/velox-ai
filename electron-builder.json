@@ -1,0 +1,18 @@
+{
+  "appId": "app.velox.desktop",
+  "productName": "Velox AI",
+  "directories": {
+    "output": "desktop-dist"
+  },
+  "files": [
+    "desktop/**/*",
+    "public/icons/icon-192.png"
+  ],
+  "win": {
+    "target": "portable",
+    "icon": "public/icons/icon-192.png"
+  },
+  "portable": {
+    "artifactName": "Velox-AI.exe"
+  }
+}

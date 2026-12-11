@@ -12,6 +12,9 @@ coverage/
 *.keystore
 android/keystore.properties
 
+# Electron portable build output
+desktop-dist/
+
 # release keystore export for CI secrets
 *.b64
 *.base64

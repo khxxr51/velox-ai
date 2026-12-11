@@ -1796,6 +1796,14 @@ export default function App() {
                 });
               } catch {}
             }
+            if ((window as any).veloxDesktop?.notify) {
+              try {
+                (window as any).veloxDesktop.notify(
+                  task.title,
+                  status === 'completed' ? 'اكتملت المهمة بنجاح ✓' : 'فشل تنفيذ المهمة ✗',
+                );
+              } catch {}
+            }
             setTaskAlerts((prev) => [...prev, alert]);
             window.setTimeout(() => {
               setTaskAlerts((prev) => prev.filter((a) => a.id !== alert.id));
