@@ -1012,7 +1012,7 @@ function formatTaskTime(iso: string | null | undefined): string {
   }
 }
 
-function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
+function ScheduledTasksModal({ onClose, onTaskStatusChange }: { onClose: () => void; onTaskStatusChange?: (completed: number, failed: number) => void }) {
   const [browserTimezone] = useState(() => {
     try {
       return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -1042,6 +1042,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
   );
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushLoading, setPushLoading] = useState(false);
+  const prevTasksRef = useRef<ScheduledTask[]>([]);
 
   useEffect(() => {
     if (typeof Notification === 'undefined') return;
@@ -1144,8 +1145,22 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
     if (!silent) setLoading(true);
     const res = await tasksRequest<{ tasks: ScheduledTask[]; error?: string }>('GET', '');
     if (res.ok && res.data && Array.isArray(res.data.tasks)) {
-      setTasks(res.data.tasks);
+      const newTasks = res.data.tasks;
+      const prevTasks = prevTasksRef.current;
+      setTasks(newTasks);
       setError('');
+      if (prevTasks.length > 0 && onTaskStatusChange) {
+        let completedCount = 0;
+        let failedCount = 0;
+        for (const newTask of newTasks) {
+          const prev = prevTasks.find((t) => t.id === newTask.id);
+          if (!prev || prev.last_status === newTask.last_status) continue;
+          if (newTask.last_status === 'completed') completedCount++;
+          else if (newTask.last_status === 'failed' || newTask.last_status === 'timeout') failedCount++;
+        }
+        if (completedCount > 0 || failedCount > 0) onTaskStatusChange(completedCount, failedCount);
+      }
+      prevTasksRef.current = newTasks;
     } else if (!silent) {
       setError(res.data?.error || `تعذّر تحميل المهام (HTTP ${res.status}).`);
     }
@@ -1679,6 +1694,8 @@ export default function App() {
   const [tasksOpen, setTasksOpen] = useState(false);
   const [promptLibOpen, setPromptLibOpen] = useState(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
+  const [taskToast, setTaskToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+  const taskToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const endRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLElement>(null);
@@ -3706,7 +3723,18 @@ export default function App() {
         </div>
       )}
 
-      {tasksOpen && <ScheduledTasksModal onClose={() => setTasksOpen(false)} />}
+      {tasksOpen && <ScheduledTasksModal onClose={() => setTasksOpen(false)} onTaskStatusChange={(completed, failed) => {
+        if (tasksOpen) return;
+        if (taskToastTimerRef.current) clearTimeout(taskToastTimerRef.current);
+        if (completed > 0 && failed > 0) {
+          setTaskToast({ message: `اكتملت ${completed} مهمة وفشل${failed > 1 ? 'ت' : ''} ${failed}`, type: 'success' });
+        } else if (completed > 0) {
+          setTaskToast({ message: `اكتملت ${completed === 1 ? 'المهمة' : completed + ' مهام'}`, type: 'success' });
+        } else if (failed > 0) {
+          setTaskToast({ message: `فشل${failed > 1 ? 'ت' : ''} ${failed === 1 ? 'المهمة' : failed + ' مهام'}`, type: 'error' });
+        }
+        taskToastTimerRef.current = setTimeout(() => setTaskToast(null), 6000);
+      }} />}
 
       {settingsOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
@@ -3882,6 +3910,26 @@ export default function App() {
 
       {liveOpen && (
         <LiveVoiceModal onClose={() => setLiveOpen(false)} onSend={(text) => sendMessage(text, null)} />
+      )}
+
+      {taskToast && (
+        <div
+          className={`fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 rounded-xl border px-4 py-2.5 text-sm shadow-lg backdrop-blur-sm transition-all ${
+            taskToast.type === 'success'
+              ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+              : 'border-red-500/30 bg-red-500/15 text-red-300'
+          }`}
+          onClick={() => setTaskToast(null)}
+        >
+          <div className="flex items-center gap-2">
+            {taskToast.type === 'success' ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            ) : (
+              <XCircle className="h-4 w-4 shrink-0" />
+            )}
+            <span>{taskToast.message}</span>
+          </div>
+        </div>
       )}
 
 
