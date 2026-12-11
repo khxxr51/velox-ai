@@ -11,7 +11,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test:security": "node scripts/security-test.mjs",
-    "desktop:build": "electron-builder --config electron-builder.json --win portable",
+    "desktop:build": "electron-builder --config electron-builder.json",
     "desktop:dev": "electron desktop/main.cjs"
   },
   "dependencies": {
