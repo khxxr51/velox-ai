@@ -2907,6 +2907,33 @@ check(
   'defaultConfig assigns targetSdkVersion explicitly from rootProject.ext',
   appGradle.includes('targetSdkVersion rootProject.ext.targetSdkVersion'),
 );
+// Regression guard: the android-37 platform is preview-channel only, so any
+// drift back to compileSdk 37 (or to an androidx.core line that demands it)
+// breaks CI on the stable channel before the build even starts.
+const apkWorkflowSdk = (await readIfExists('.github/workflows/build-apk.yml')) || '';
+check(
+  'CI installs the stable android-36 platform and build-tools 36.0.0',
+  apkWorkflowSdk.includes('platforms;android-36') && apkWorkflowSdk.includes('build-tools;36.0.0'),
+);
+check(
+  'no android-37 platform or build-tools 37 install remains in the build config',
+  // Executable pins only: a comment may still explain why 37 is avoided.
+  !/compileSdkVersion\s*=\s*37/.test(variablesGradle) &&
+    !/"platforms;android-37"|"build-tools;37/.test(apkWorkflowSdk) &&
+    !/platforms;android-37/.test(apkWorkflowSdk),
+);
+check(
+  'compileSdkPlatform is pinned to 36 alongside compileSdkVersion',
+  /compileSdkPlatform\s*=\s*36/.test(variablesGradle),
+);
+check(
+  'androidx.core is pinned to the SDK-36-compatible 1.18.0 line',
+  /androidxCoreVersion\s*=\s*'1\.18\.0'/.test(variablesGradle),
+);
+check(
+  'app build.gradle forces androidx.core/core-ktx 1.18.0 so no transitive 1.19.x slips in',
+  appGradle.includes("force 'androidx.core:core:1.18.0', 'androidx.core:core-ktx:1.18.0'"),
+);
 
 const keystorePlugin = (await readIfExists('android/app/src/main/java/com/veloxai/app/VeloxKeystorePlugin.java')) || '';
 check(

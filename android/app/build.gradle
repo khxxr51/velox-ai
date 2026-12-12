@@ -54,6 +54,17 @@ android {
     }
 }
 
+// Pin androidx.core to the newest stable line that compiles against SDK 36.
+// core 1.19.x declares minCompileSdk=37 in its AAR metadata, which would fail
+// the AAR metadata check with compileSdk=36; 1.18.0 declares minCompileSdk=36.
+// The pin lives here (not only in variables.gradle) so no transitive request
+// for a newer core can slip past it.
+configurations.all {
+    resolutionStrategy {
+        force 'androidx.core:core:1.18.0', 'androidx.core:core-ktx:1.18.0'
+    }
+}
+
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"

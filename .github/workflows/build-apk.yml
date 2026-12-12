@@ -62,13 +62,15 @@ jobs:
           SDKMANAGER=$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")
           yes | "$SDKMANAGER" --licenses > /dev/null || true
 
-      - name: Install Android SDK platform 37 (compileSdk)
+      - name: Install Android SDK platform 36 (compileSdk)
         run: |
           SDKMANAGER=$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")
-          # compileSdkVersion=37 in android/variables.gradle requires the
-          # android-37 platform package; install it explicitly so the build
+          # compileSdkVersion=36 in android/variables.gradle requires the
+          # android-36 platform package; install it explicitly so the build
           # never depends on whatever the runner image happens to preload.
-          "$SDKMANAGER" "platforms;android-37" "build-tools;37.0.0"
+          # (android-37 is preview-channel only and is not available to
+          # sdkmanager on the stable channel.)
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Restore release upload keystore (fail closed without secrets)
         run: |
