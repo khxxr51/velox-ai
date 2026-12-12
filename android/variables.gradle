@@ -1,21 +1,21 @@
 ext {
     minSdkVersion = 26
     compileSdkVersion = 36
-    # Minimum platform the runner must have installed (android-36). Keep in
-    # sync with the "Install Android SDK platform 36" step in
-    # .github/workflows/build-apk.yml so CI never compiles against a missing
-    # platform. The android-37 platform is preview-channel only, so
-    # compileSdk stays at 36 (the stable channel). targetSdkVersion is also
-    # 36, which satisfies the Google Play target API requirement.
+    // Minimum platform the runner must have installed (android-36). Keep in
+    // sync with the "Install Android SDK platform 36" step in
+    // .github/workflows/build-apk.yml so CI never compiles against a missing
+    // platform. The android-37 platform is preview-channel only, so
+    // compileSdk stays at 36 (the stable channel). targetSdkVersion is also
+    // 36, which satisfies the Google Play target API requirement.
     compileSdkPlatform = 36
     targetSdkVersion = 36
     androidxActivityVersion = '1.13.0'
     androidxAppCompatVersion = '1.8.0'
     androidxCoordinatorLayoutVersion = '1.3.0'
-    # 1.19.x declares minCompileSdk=37 in its AAR metadata, so it cannot be
-    # consumed with compileSdk 36. 1.18.0 is the newest stable line that
-    # keeps minCompileSdk=36 (see the resolutionStrategy pin in
-    # android/app/build.gradle).
+    // 1.19.x declares minCompileSdk=37 in its AAR metadata, so it cannot be
+    // consumed with compileSdk 36. 1.18.0 is the newest stable line that
+    // keeps minCompileSdk=36 (see the resolutionStrategy pin in
+    // android/app/build.gradle).
     androidxCoreVersion = '1.18.0'
     androidxFragmentVersion = '1.9.1'
     coreSplashScreenVersion = '1.2.0'
