@@ -1,8 +1,8 @@
 [{
-      "relation": ["delegate_permission/common.handle_all_urls"],
-      "target": {
-        "namespace": "android_app",
-        "package_name": "app.vercel.velox_ai_five.twa",
-        "sha256_cert_fingerprints": ["BB:1F:60:4A:94:E8:C5:DB:78:19:55:46:D2:FE:DE:F5:FD:54:6F:0F:4A:A7:22:2E:C0:C7:CC:AA:4C:AA:AA:24"]
-      }
-    }]
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "com.veloxai.app",
+    "sha256_cert_fingerprints": ["D8:A3:3B:43:C9:20:8B:16:3B:1E:06:11:F7:B0:52:AA:F7:83:F9:74:62:D8:39:AA:1E:2C:4E:9F:60:C3:C0:E2"]
+  }
+}]

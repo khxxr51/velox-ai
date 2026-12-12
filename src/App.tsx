@@ -41,6 +41,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Flag,
   Search,
   SendHorizontal,
   Settings,
@@ -650,9 +651,20 @@ function sanitizeText(value: string): string {
 
 // "khaled" becomes "khaled@veloxai.app"; real addresses pass through untouched.
 function normalizeAuthEmail(raw: string): string {
-  const value = sanitizeText(raw).trim().toLowerCase();
+  const value = sanitizeText(raw)
+    .replace(/[\u00A0\u2000-\u200B\uFEFF]/g, ' ')
+    .trim()
+    .toLowerCase()
+    .slice(0, 254);
   if (!value) return '';
-  return value.includes('@') ? value : `${value}@${AUTH_EMAIL_DOMAIN}`;
+  if (!value.includes('@')) {
+    const username = value.replace(/\s+/g, '');
+    return username ? `${username}@${AUTH_EMAIL_DOMAIN}` : '';
+  }
+  const at = value.indexOf('@');
+  const local = value.slice(0, at).trim().replace(/\s+/g, '');
+  const domain = value.slice(at + 1).trim();
+  return domain ? `${local}@${domain}` : local;
 }
 
 function displayNameFromInput(raw: string): string {
@@ -1883,9 +1895,20 @@ export default function App() {
   const [passInput, setPassInput] = useState('');
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
+  const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
+  const [externalEmail, setExternalEmail] = useState<string | null>(null);
+  const [emailVerifiedAt, setEmailVerifiedAt] = useState<string | null>(null);
+  const [pendingEmail, setPendingEmail] = useState<string | null>(null);
+  const [emailLinkInput, setEmailLinkInput] = useState('');
+  const [emailLinkPassword, setEmailLinkPassword] = useState('');
+  const [emailLinkBusy, setEmailLinkBusy] = useState(false);
+  const [emailLinkMsg, setEmailLinkMsg] = useState('');
+  const [emailLinkOk, setEmailLinkOk] = useState(false);
   const [cloudEpoch, setCloudEpoch] = useState(0);
   const [tick, setTick] = useState(Date.now());
 
+  // Startup always opens an empty new chat (null); saved chats are loaded into the sidebar
+  // but are never auto-selected. Only a manual sidebar click may set this to a saved id.
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [isTempChat, setIsTempChat] = useState(false);
   const [tempMessages, setTempMessages] = useState<Message[]>([]);
@@ -1908,6 +1931,8 @@ export default function App() {
   const [renameValue, setRenameValue] = useState('');
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [reportTarget, setReportTarget] = useState<Message | null>(null);
+  const [reportedIds, setReportedIds] = useState<Set<string>>(new Set());
   const [dictating, setDictating] = useState(false);
   const [liveOpen, setLiveOpen] = useState(false);
   const [revealCounts, setRevealCounts] = useState<Record<string, number>>({});
@@ -1989,8 +2014,10 @@ export default function App() {
 
   useEffect(() => {
     const checkTaskResults = async () => {
+      const startEpoch = vaultEpochRef;
       if (!authAccessToken) return;
       const res = await tasksRequest<{ tasks: ScheduledTask[] }>('GET', '');
+      if (startEpoch !== vaultEpochRef) return;
       if (!res.ok || !res.data?.tasks) return;
       const seen = getSeenRuns();
       for (const task of res.data.tasks) {
@@ -2092,7 +2119,8 @@ export default function App() {
     .sort((a, b) => b.timestamp - a.timestamp);
 
   const guard = readLoginGuard();
-  const pendingGuard = guard[sanitizeText(nameInput).trim().toLowerCase()];
+  // Keyed by normalizeAuthEmail so the lock matches handleAuth's guard key exactly.
+  const pendingGuard = guard[normalizeAuthEmail(nameInput)];
   const loginLockRemaining = pendingGuard && pendingGuard.lockUntil > tick ? Math.ceil((pendingGuard.lockUntil - tick) / 1000) : 0;
   const pinLockRemaining = pinLockUntil > tick ? Math.ceil((pinLockUntil - tick) / 1000) : 0;
 
@@ -2225,6 +2253,7 @@ export default function App() {
   };
 
   const pushChatsToCloud = async (user: UserAccount) => {
+    const startEpoch = vaultEpochRef;
     if (!authAccessToken) return;
     let sessions = user.sessions;
     let payload = JSON.stringify(sessions);
@@ -2249,6 +2278,7 @@ export default function App() {
       },
       30_000,
     );
+    if (startEpoch !== vaultEpochRef) return;
     if (!ok) console.warn('[auth-proxy] chats save failed:', typeof data?.error === 'string' ? data.error : 'unknown');
   };
 
@@ -2262,21 +2292,118 @@ export default function App() {
         : [...prev, { id: user.id, name: displayName, settings: { ...DEFAULT_SETTINGS }, sessions: [] }],
     );
     setActiveUserId(user.id);
+    // Always land on an empty new chat at startup: loading local/cloud chats must never
+    // auto-select a saved session. Manual sidebar selection stays the only way back in.
+    setActiveSessionId(null);
+    setIsTempChat(false);
     if (unlock) setIsUnlocked(true);
     void loadCloudChats(user.id);
   };
 
+  // Parity with lockVault: bump the epoch so in-flight cloud loads/pushes are dropped,
+  // stop every poll/timer, and clear in-memory temp state before signing out.
   const handleSignOut = () => {
+    vaultEpochRef++;
+    if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    if (authTimerRef.current !== null) window.clearInterval(authTimerRef.current);
+    if (taskPollRef.current !== null) window.clearInterval(taskPollRef.current);
+    Object.values(typerRef.current).forEach((timer) => window.clearInterval(timer));
+    typerRef.current = {};
+    try { dictationRef.current?.stop(); } catch {}
+    dictationRef.current = null;
+    sendLockRef.current = false;
+    enhanceLockRef.current = false;
+    // Clear in-memory auth state first, then the persisted session, so no stale token
+    // or cache can resurrect the signed-out account on the next read.
+    authAccessToken = null;
+    sessionCache = null;
+    sessionCacheLoaded = false;
+    vaultPinRef.current = '';
     void writeStoredSession(null, vaultPinRef.current);
     pendingSessionRef.current = null;
     cloudLoadedRef.current.clear();
     cloudReadyRef.current.clear();
-    setActiveUserId(null);
+    setAccounts([]);
     setIsUnlocked(false);
     setActiveSessionId(null);
     setIsTempChat(false);
-    stopSpeaking();
+    setTempMessages([]);
+    setInput('');
+    setAttachment(null);
+    setAttachmentBusy(false);
+    setSearch('');
+    setSaveError('');
+    setLiveOpen(false);
+    setTasksOpen(false);
+    setGalleryOpen(false);
+    setSettingsOpen(false);
+    setPrivacyOpen(false);
+    setReportTarget(null);
+    setDeleteAccountOpen(false);
+    setPromptLibOpen(false);
+    setRevealCounts({});
+    setRevealingId(null);
     setSpeakingId(null);
+    setCopiedId(null);
+    setVaultPin('');
+    setPinInput('');
+    setPinDraft('');
+    setPassInput('');
+    setEnhancing(false);
+    setDictating(false);
+    setTaskAlerts([]);
+    setStatusText('');
+    setActiveUserId(null);
+    stopSpeaking();
+  };
+
+  // Permanent account deletion: server re-checks the password with the verified token,
+  // deletes auth.users via service_role (cascades remove chats/tasks/push/reports),
+  // then the local encrypted profile is wiped from this device.
+  const handleDeleteAccount = async (password: string): Promise<void> => {
+    const res = await fetch(apiUrl('/api/delete-account'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authAccessToken ? { Authorization: `Bearer ${authAccessToken}` } : {}),
+      },
+      body: JSON.stringify({ password, confirm: 'DELETE' }),
+    });
+    const data = (await res.json().catch(() => null)) as { error?: string; ok?: boolean } | null;
+    if (!res.ok) throw new Error(data?.error || friendlyStatusMessage(res.status));
+
+    vaultEpochRef++;
+    if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    if (authTimerRef.current !== null) window.clearInterval(authTimerRef.current);
+    if (taskPollRef.current !== null) window.clearInterval(taskPollRef.current);
+    void writeStoredSession(null, vaultPinRef.current);
+    sessionCache = null;
+    sessionCacheLoaded = false;
+    authAccessToken = null;
+    pendingSessionRef.current = null;
+    cloudLoadedRef.current.clear();
+    cloudReadyRef.current.clear();
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(AUTH_SESSION_KEY);
+      localStorage.removeItem(ACTIVE_USER_KEY);
+      localStorage.removeItem(VAULT_META_KEY);
+      writeVaultMeta({ pinRequired: false });
+    } catch {}
+    setAccounts([]);
+    setActiveUserId(null);
+    setIsUnlocked(false);
+    setVaultLocked(false);
+    setVaultPin('');
+    vaultPinRef.current = '';
+    setActiveSessionId(null);
+    setIsTempChat(false);
+    setTempMessages([]);
+    setSettingsOpen(false);
+    setDeleteAccountOpen(false);
+    setReportTarget(null);
+    setTaskAlerts([]);
+    stopSpeaking();
   };
 
   const restoreSessionFromStorage = async (pin: string) => {
@@ -2311,6 +2438,9 @@ export default function App() {
         }
         setVaultLocked(true);
         setVaultReady(true);
+        // Cold start stays on an empty new chat; chats load into the sidebar but are
+        // never auto-selected. Only a manual sidebar click sets activeSessionId.
+        setActiveSessionId(null);
         return;
       }
       if (meta.pinRequired) writeVaultMeta({ pinRequired: false });
@@ -2372,6 +2502,8 @@ export default function App() {
       setVaultPin(pin);
       vaultPinRef.current = pin;
       setIsUnlocked(true);
+      // Vault unlock must not restore the last viewed chat: stay on an empty new chat.
+      setActiveSessionId(null);
       vaultEpochRef++;
       startAuthTimer();
       startTaskPollTimer.current?.();
@@ -2451,6 +2583,23 @@ export default function App() {
 
   // A locally PIN-protected account keeps its Supabase tokens sealed until the PIN is
   // entered; accounts without a PIN get their session stored right away with the vault key.
+  useEffect(() => {
+    if (!settingsOpen || !authAccessToken) return;
+    let cancelled = false;
+    fetch(apiUrl('/api/profile'), {
+      headers: { Authorization: `Bearer ${authAccessToken}`, Accept: 'application/json' },
+    })
+      .then((r) => r.json().catch(() => ({})))
+      .then((data) => {
+        if (cancelled) return;
+        setExternalEmail(typeof data.external_email === 'string' ? data.external_email : null);
+        setEmailVerifiedAt(typeof data.email_verified_at === 'string' ? data.email_verified_at : null);
+        setPendingEmail(typeof data.pending_email === 'string' ? data.pending_email : null);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [settingsOpen]);
+
   const completeAuthentication = async (user: AuthUserInfo, session: StoredSession) => {
     const localAccount = accounts.find((account) => account.id === user.id);
     const needsPin = Boolean(localAccount?.settings.pinCode);
@@ -2469,7 +2618,9 @@ export default function App() {
     e.preventDefault();
     setAuthError('');
     if (authBusy) return;
-    const cleanName = sanitizeText(nameInput).trim();
+    // Trim + lowercase before normalizeAuthEmail appends @veloxai.app, so signup and login
+    // always resolve to the same identity regardless of keyboard case/trailing spaces.
+    const cleanName = sanitizeText(nameInput).trim().toLowerCase();
     const password = passInput;
     if (!cleanName || !password) return setAuthError('يرجى إدخال الاسم وكلمة المرور');
     if (password.length < 6) return setAuthError('كلمة المرور يجب أن تكون 6 أحرف على الأقل.');
@@ -2582,6 +2733,8 @@ export default function App() {
     setGalleryOpen(false);
     setSettingsOpen(false);
     setPrivacyOpen(false);
+    setReportTarget(null);
+    setDeleteAccountOpen(false);
     setPromptLibOpen(false);
     setRevealCounts({});
     setRevealingId(null);
@@ -3147,6 +3300,28 @@ export default function App() {
     }
   };
 
+  // Google Play AI-content policy: every AI-generated message/image gets a report action
+  // wired to /api/report, which stores the flag (message id, reason, user, timestamp)
+  // in ai_content_reports for moderator review.
+  const submitContentReport = async (messageId: string, reason: string, details: string) => {
+    const res = await fetch(apiUrl('/api/report'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authAccessToken ? { Authorization: `Bearer ${authAccessToken}` } : {}),
+      },
+      body: JSON.stringify({
+        messageId,
+        sessionId: isTempChat ? null : activeSessionId,
+        contentType: reportTarget?.image ? 'image' : 'text',
+        reason,
+        details: details || undefined,
+      }),
+    });
+    const data = (await res.json().catch(() => null)) as { error?: string } | null;
+    if (!res.ok) throw new Error(data?.error || friendlyStatusMessage(res.status));
+  };
+
   const copyMessage = async (m: Message) => {
     try {
       await navigator.clipboard.writeText(m.image ? m.imagePrompt || m.content : m.content);
@@ -3424,6 +3599,9 @@ export default function App() {
               placeholder="اسم المستخدم"
               value={nameInput}
               onChange={(e) => setNameInput(e.target.value)}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-4 py-2.5 text-sm text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
             />
             <input
@@ -3431,9 +3609,15 @@ export default function App() {
               placeholder="كلمة المرور"
               value={passInput}
               onChange={(e) => setPassInput(e.target.value)}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-4 py-2.5 text-sm text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
             />
             {authError && <p className="text-xs text-red-500 dark:text-red-400">{authError}</p>}
+            {authMode === 'login' && (
+              <a href="/delete-account" className="block text-left text-xs text-emerald-600/70 hover:text-emerald-500 dark:text-emerald-400/70 dark:hover:text-emerald-300">نسيت كلمة المرور؟</a>
+            )}
             {loginLockRemaining > 0 && (
               <p className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
                 <Lock className="h-3.5 w-3.5" /> الدخول مقفل — انتظر {loginLockRemaining} ثانية.
@@ -3793,6 +3977,12 @@ export default function App() {
                           </MsgAction>
                           <MsgAction onClick={() => regenerate(m.id)} title="إعادة التوليد">
                             <RotateCcw className="h-3.5 w-3.5" /> إعادة
+                          </MsgAction>
+                          <MsgAction
+                            onClick={() => { if (!reportedIds.has(m.id)) setReportTarget(m); }}
+                            title={reportedIds.has(m.id) ? 'تم الإبلاغ عن هذا المحتوى' : 'إبلاغ عن محتوى مسيء'}
+                          >
+                            <Flag className="h-3.5 w-3.5" /> {reportedIds.has(m.id) ? 'بُلّغ عنه' : 'إبلاغ'}
                           </MsgAction>
                         </div>
                       </div>
@@ -4232,8 +4422,84 @@ export default function App() {
               </button>
               <button onClick={() => setSettingsOpen(false)} className="mr-auto rounded-lg bg-emerald-600 px-4 py-1.5 text-xs text-white hover:bg-emerald-500">تم</button>
             </div>
+            <div className="border-t border-[var(--border-color)] pt-3">
+              <label className="mb-1 block text-xs font-semibold text-[var(--text-strong)]">
+                <Mail className="inline h-3.5 w-3.5" /> البريد الخارجي (اختياري)
+              </label>
+              <p className="mb-2 text-[10px] text-[var(--text-muted)]">
+                {externalEmail
+                  ? <>البريد المرتبط: <span className="text-emerald-600 dark:text-emerald-300">{externalEmail}</span> {emailVerifiedAt && <span className="opacity-60">(موثّق)</span>}</>
+                  : 'لم تربط بريداً خارجياً بعد. الربط يتيح استعادة كلمة المرور وحذف الحساب بدون تسجيل الدخول.'}
+                {pendingEmail && <span className="block text-amber-500">بانتظار التوثيق: {pendingEmail}</span>}
+              </p>
+              <input
+                type="email"
+                value={emailLinkInput}
+                onChange={(e) => setEmailLinkInput(e.target.value)}
+                placeholder="بريدك الخارجي (مثل: user@gmail.com)"
+                dir="ltr"
+                className="mb-1 w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
+              />
+              <input
+                type="password"
+                value={emailLinkPassword}
+                onChange={(e) => setEmailLinkPassword(e.target.value)}
+                placeholder="كلمة المرور الحالية للتأكيد"
+                autoComplete="current-password"
+                className="mb-1 w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
+              />
+              {emailLinkMsg && <p className={`mb-1 text-[10px] ${emailLinkOk ? 'text-emerald-500' : 'text-red-500'}`}>{emailLinkMsg}</p>}
+              <button
+                disabled={emailLinkBusy}
+                onClick={async () => {
+                  if (!emailLinkInput.trim() || !emailLinkPassword) { setEmailLinkMsg('أدخل البريد وكلمة المرور.'); setEmailLinkOk(false); return; }
+                  if (!authAccessToken) { setEmailLinkMsg('انتهت الجلسة. سجّل الدخول من جديد.'); setEmailLinkOk(false); return; }
+                  setEmailLinkBusy(true); setEmailLinkMsg('');
+                  try {
+                    const action = externalEmail ? 'change_email' : 'link_email';
+                    const res = await fetch(apiUrl('/api/profile'), {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authAccessToken}` },
+                      body: JSON.stringify({ action, email: emailLinkInput.trim().toLowerCase(), password: emailLinkPassword }),
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (res.ok && data.ok) {
+                      setPendingEmail(emailLinkInput.trim().toLowerCase());
+                      setEmailLinkMsg('تم إرسال رمز التحقق إلى البريد الجديد. تحقق من صندوق الوارد.', true);
+                      setEmailLinkOk(true);
+                      setEmailLinkInput(''); setEmailLinkPassword('');
+                    } else {
+                      setEmailLinkMsg(data.error || 'تعذّر إرسال رمز التحقق.'); setEmailLinkOk(false);
+                    }
+                  } catch { setEmailLinkMsg('تعذّر الاتصال بالخادم.'); setEmailLinkOk(false); }
+                  setEmailLinkBusy(false);
+                }}
+                className="w-full rounded-lg bg-emerald-600 py-1.5 text-xs text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                {emailLinkBusy ? 'جارٍ الإرسال...' : externalEmail ? 'تغيير البريد' : 'ربط البريد'}
+              </button>
+            </div>
+            <div className="border-t border-red-500/30 pt-3">
+              <button
+                onClick={() => setDeleteAccountOpen(true)}
+                className="flex w-full items-center gap-2 rounded-xl border border-red-500/40 bg-red-600/10 px-3 py-2.5 text-right text-xs text-red-600 transition-colors hover:bg-red-600/20 dark:text-red-300"
+              >
+                <Trash2 className="h-4 w-4 shrink-0" />
+                <span className="flex-1">
+                  <span className="block font-semibold">حذف الحساب نهائياً</span>
+                  <span className="block text-[10px] opacity-70">يحذف حسابك وكل بياناتك المرتبطة ولا يمكن التراجع عنه</span>
+                </span>
+              </button>
+            </div>
           </div>
         </div>
+      )}
+
+      {deleteAccountOpen && (
+        <DeleteAccountModal
+          onClose={() => setDeleteAccountOpen(false)}
+          onDelete={handleDeleteAccount}
+        />
       )}
 
       {privacyOpen && (
@@ -4269,21 +4535,40 @@ export default function App() {
               </div>
               <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] p-3">
                 <p className="mb-1 inline-flex items-center gap-1.5 font-semibold text-[var(--text-strong)]">
-                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> لا مشاركة مع أي طرف ثالث
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> لا بيع ولا إعلانات — ومعالجات تقنية موضحة
                 </p>
                 <p className="text-[var(--text-muted)]">
-                  لا نبيع بياناتك ولا نشارك محادثاتك أو معلوماتك مع أي طرف ثالث لأغراض تسويقية أو تجارية على الإطلاق. تُستخدم بياناتك فقط لتقديم خدمة المساعد الذكي لك.
+                  لا نبيع بياناتك ولا نستخدمها للإعلانات ولا نشاركها لأغراض تسويقية. لتقديم الخدمة فقط، تُرسل محادثاتك ومستنداتك وصورك إلى معالجات تقنية: Google Gemini للردود، وCloudflare لتوليد الصور، وPollinations كبديل احتياطي عند تعثّر الأساسي، وSupabase للمصادقة والتخزين، وVercel للاستضافة. عند تفعيل بحث الويب تُرسل استعلامات البحث فقط إلى DuckDuckGo وWikipedia وOpen-Meteo، وإذا ضبطت Webhook تُرسل نتيجة المهمة إلى رابطك أنت.
+                </p>
+              </div>
+              <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] p-3">
+                <p className="mb-1 inline-flex items-center gap-1.5 font-semibold text-[var(--text-strong)]">
+                  <Lock className="h-3.5 w-3.5 text-emerald-500" /> حفظ محلي وسحابي — وحذف بيدك
+                </p>
+                <p className="text-[var(--text-muted)]">
+                  تُحفظ محادثاتك محلياً في قبو مشفّر على جهازك، وتُزامَن سحابياً (بدون الصور الكبيرة) للوصول إليها من أجهزتك الأخرى. يمكنك حذف السجل محلياً من الإعدادات، أو حذف حسابك وكل بياناته المرتبطة نهائياً من «حذف الحساب نهائياً» هنا أو من صفحة حذف الحساب العامة. السياسة الكاملة: ‏<a href="/privacy" className="text-emerald-600 underline dark:text-emerald-300">‏/privacy</a>‏.
                 </p>
               </div>
             </div>
             <p className="text-[10px] leading-relaxed text-[var(--text-muted)]">
-              تُحفظ محادثاتك محلياً على جهازك، ويمكنك حذف سجلها بالكامل في أي وقت من هذا القسم. باستخدامك التطبيق فإنك توافق على هذه السياسة.
+              تُحفظ محادثاتك محلياً مشفّرة، وتُزامَن نصوصها سحابياً لراحتك، ويمكنك حذف سجلها أو حسابك بالكامل في أي وقت من هذا القسم. باستخدامك التطبيق فإنك توافق على هذه السياسة.
             </p>
             <div className="flex justify-end border-t border-[var(--border-color)] pt-2">
               <button onClick={() => setPrivacyOpen(false)} className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs text-white hover:bg-emerald-500">فهمت</button>
             </div>
           </div>
         </div>
+      )}
+
+      {reportTarget && (
+        <ReportContentModal
+          message={reportTarget}
+          onClose={() => setReportTarget(null)}
+          onSubmit={async (reason, details) => {
+            await submitContentReport(reportTarget.id, reason, details);
+            setReportedIds((prev) => new Set(prev).add(reportTarget.id));
+          }}
+        />
       )}
 
       {promptLibOpen && (
@@ -4360,6 +4645,186 @@ export default function App() {
       )}
 
 
+    </div>
+  );
+}
+
+function DeleteAccountModal({
+  onClose,
+  onDelete,
+}: {
+  onClose: () => void;
+  onDelete: (password: string) => Promise<void>;
+}) {
+  const [password, setPassword] = useState('');
+  const [confirmText, setConfirmText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleDelete = async () => {
+    if (busy) return;
+    if (confirmText.trim() !== 'DELETE') {
+      setError('اكتب DELETE كما هي للتأكيد.');
+      return;
+    }
+    if (!confirm('حذف الحساب نهائياً؟ لا يمكن التراجع وستُمحى كل محادثاتك وبياناتك.')) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onDelete(password);
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : 'تعذّر حذف الحساب الآن. أعد المحاولة.');
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[65] flex items-center justify-center bg-black/60 p-4">
+      <div className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl border border-red-500/40 bg-[var(--bg-panel)] p-5 text-sm text-[var(--text-main)]">
+        <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2">
+          <h2 className="inline-flex items-center gap-2 text-base font-bold text-red-500">
+            <Trash2 className="h-4 w-4" /> حذف الحساب نهائياً
+          </h2>
+          <button onClick={onClose} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+          سيُحذف حسابك وجميع بياناته المرتبطة (المحادثات السحابية، المهام، الاشتراكات، البلاغات) نهائياً من الخادم ومن هذا الجهاز. لا يمكن استرجاع الحساب بعد الحذف.
+        </p>
+        <div>
+          <label className="mb-1 block text-xs text-[var(--text-muted)]">أعد إدخال كلمة المرور للتأكيد:</label>
+          <input
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-xs text-[var(--text-muted)]">اكتب DELETE للتأكيد:</label>
+          <input
+            type="text"
+            value={confirmText}
+            onChange={(e) => setConfirmText(e.target.value)}
+            placeholder="DELETE"
+            dir="ltr"
+            className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-left text-xs text-[var(--text-main)] focus:outline-none"
+          />
+        </div>
+        {error && <p className="text-xs text-red-500 dark:text-red-300">{error}</p>}
+        <div className="flex justify-end gap-2 border-t border-[var(--border-color)] pt-2">
+          <button onClick={onClose} disabled={busy} className="rounded-lg bg-[var(--bg-elev)] px-3 py-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-main)]">إلغاء</button>
+          <button
+            onClick={() => void handleDelete()}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50"
+          >
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} حذف نهائي
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const REPORT_REASONS: Array<{ id: string; label: string }> = [
+  { id: 'offensive', label: 'محتوى مسيء أو فظ' },
+  { id: 'hateful', label: 'كراهية أو تمييز' },
+  { id: 'sexual', label: 'محتوى جنسي غير لائق' },
+  { id: 'violent', label: 'عنف أو محتوى صادم' },
+  { id: 'misinformation', label: 'معلومات مضللة' },
+  { id: 'spam', label: 'محتوى مزعج أو دعائي' },
+  { id: 'privacy', label: 'ينتهك الخصوصية' },
+  { id: 'copyright', label: 'حقوق نشر' },
+  { id: 'other', label: 'سبب آخر' },
+];
+
+function ReportContentModal({
+  message,
+  onClose,
+  onSubmit,
+}: {
+  message: Message;
+  onClose: () => void;
+  onSubmit: (reason: string, details: string) => Promise<void>;
+}) {
+  const [reason, setReason] = useState('offensive');
+  const [details, setDetails] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSubmit = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onSubmit(reason, details.trim());
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : 'تعذّر إرسال البلاغ الآن. أعد المحاولة.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[65] flex items-center justify-center bg-black/60 p-4">
+      <div className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-5 text-sm text-[var(--text-main)]">
+        <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2">
+          <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--text-strong)]">
+            <Flag className="h-4 w-4 text-red-500" /> إبلاغ عن محتوى مسيء
+          </h2>
+          <button onClick={onClose} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+          سيراجع فريقنا هذا المحتوى المولّد ويتخذ الإجراء المناسب. لا حاجة لذكر اسمك.
+        </p>
+        <div>
+          <label className="mb-1 block text-xs text-[var(--text-muted)]">سبب البلاغ:</label>
+          <div className="grid grid-cols-2 gap-1.5">
+            {REPORT_REASONS.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => setReason(r.id)}
+                aria-pressed={reason === r.id}
+                className={`rounded-lg border px-2.5 py-1.5 text-right text-[11px] transition-colors ${
+                  reason === r.id
+                    ? 'border-red-500/50 bg-red-500/15 text-red-600 dark:text-red-300'
+                    : 'border-[var(--border-color)] bg-[var(--bg-elev)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
+                }`}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div>
+          <label className="mb-1 block text-xs text-[var(--text-muted)]">تفاصيل إضافية (اختياري):</label>
+          <textarea
+            rows={3}
+            value={details}
+            onChange={(e) => setDetails(e.target.value.slice(0, 1000))}
+            placeholder="اشرح باختصار لماذا هذا المحتوى مسيء…"
+            className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
+          />
+        </div>
+        {error && <p className="text-xs text-red-500 dark:text-red-300">{error}</p>}
+        <div className="flex justify-end gap-2 border-t border-[var(--border-color)] pt-2">
+          <button onClick={onClose} className="rounded-lg bg-[var(--bg-elev)] px-3 py-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-main)]">إلغاء</button>
+          <button
+            onClick={() => void handleSubmit()}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50"
+          >
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} إرسال البلاغ
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

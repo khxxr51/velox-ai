@@ -23,9 +23,6 @@ type ProxyResult = { status: number; payload: Record<string, unknown> };
 
 type UpstreamResult = { ok: boolean; status: number; data: any; text: string };
 
-const FALLBACK_SUPABASE_URL = 'https://bzuffzoguoknpkfygbuf.supabase.co';
-const FALLBACK_SUPABASE_ANON_KEY =
-  'استبدل_هذا_بمفتاح_anon_الطويل_من_متغيرات_البيئة';
 const UPSTREAM_TIMEOUT_MS = 15_000;
 
 function cleanEnvValue(value: string | undefined): string {
@@ -37,7 +34,7 @@ function cleanEnvValue(value: string | undefined): string {
 // 200 HTML, which used to surface as "no session". Normalize back to the API host.
 function resolveSupabaseUrl(): string {
   const raw = cleanEnvValue(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
-  if (!raw) return FALLBACK_SUPABASE_URL;
+  if (!raw) return '';
 
   const bareRef = raw.match(/^[a-z0-9]{20}$/i);
   if (bareRef) return `https://${bareRef[0].toLowerCase()}.supabase.co`;
@@ -57,13 +54,13 @@ function resolveSupabaseUrl(): string {
   }
 
   console.warn('[api/auth] Ignoring unusable SUPABASE_URL:', raw);
-  return FALLBACK_SUPABASE_URL;
+  return '';
 }
 
 function resolveSupabaseKey(): string {
   const raw = cleanEnvValue(process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY);
   if (raw && raw.length >= 20 && !/\s/.test(raw) && !raw.startsWith('استبدل')) return raw;
-  return FALLBACK_SUPABASE_ANON_KEY;
+  return '';
 }
 
 // Server-only secret. check_rate_limit is restricted to service_role, so this key is the
@@ -78,7 +75,7 @@ const SUPABASE_SERVICE_ROLE_KEY = resolveServiceRoleKey();
 
 const SUPABASE_URL = resolveSupabaseUrl();
 const SUPABASE_ANON_KEY = resolveSupabaseKey();
-const SUPABASE_KEY_IS_PLACEHOLDER = SUPABASE_ANON_KEY.startsWith('استبدل');
+const SUPABASE_NOT_CONFIGURED = !SUPABASE_URL || !SUPABASE_ANON_KEY;
 
 const PROXY_CONFIG: ProxyConfig = { url: SUPABASE_URL, key: SUPABASE_ANON_KEY };
 
@@ -181,6 +178,31 @@ function clientIp(headers: Record<string, unknown> | undefined, fallback?: strin
   return fallback || 'unknown';
 }
 
+const AUTH_EMAIL_DOMAIN = 'veloxai.app';
+const EMAIL_NOT_CONFIRMED_CODE = 'email_not_confirmed';
+const EMAIL_NOT_CONFIRMED_ERROR =
+  'البريد الإلكتروني غير مؤكد بعد. فعّل بريدك من رسالة التأكيد ثم سجّل الدخول من جديد.';
+const SIGNUP_PENDING_CONFIRMATION_ERROR =
+  'تم إنشاء الحساب. فعّل بريدك الإلكتروني من رسالة التأكيد ثم سجّل الدخول.';
+
+// Bare usernames ("khaled") become "khaled@veloxai.app" exactly like the frontend mapping.
+// Trimming before suffixing is what stops keyboard trailing spaces / case differences from
+// creating a different account identity at signup vs login. Full addresses keep their domain.
+function normalizeAuthEmail(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const value = raw.replace(/[\u00A0\u2000-\u200B\uFEFF]/g, ' ').trim().toLowerCase().slice(0, 254);
+  if (!value) return '';
+  if (!value.includes('@')) {
+    // Explicit trim+lowercase at the merge point so the suffixed identity matches signup/login.
+    const username = value.trim().toLowerCase().replace(/\s+/g, '');
+    return username ? `${username}@${AUTH_EMAIL_DOMAIN}` : '';
+  }
+  const at = value.indexOf('@');
+  const local = value.slice(0, at).trim().replace(/\s+/g, '');
+  const domain = value.slice(at + 1).trim();
+  return domain ? `${local}@${domain}` : local;
+}
+
 const EMAIL_PATTERN = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,63}$/;
 
 function isValidEmail(value: string): boolean {
@@ -197,7 +219,18 @@ function isBoundedToken(value: string, max = 4096): boolean {
 
 // Public errors never echo Supabase's raw body (which can reveal whether an email exists,
 // rate-limit internals or project configuration). The exact cause is logged server-side.
-function publicAuthError(kind: 'login' | 'signup' | 'refresh' | 'chats', status: number): string {
+function isEmailNotConfirmed(result: UpstreamResult): boolean {
+  const code = String(result.data?.code || result.data?.error_code || '').toLowerCase();
+  const message = String(result.data?.msg || result.data?.message || result.data?.error || result.text || '').toLowerCase();
+  return code === EMAIL_NOT_CONFIRMED_CODE || message.includes('email not confirmed');
+}
+
+function publicAuthError(
+  kind: 'login' | 'signup' | 'refresh' | 'chats',
+  status: number,
+  upstream?: UpstreamResult,
+): string {
+  if (upstream && isEmailNotConfirmed(upstream)) return EMAIL_NOT_CONFIRMED_ERROR;
   if (status === 429) return 'محاولات كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.';
   if (status === 400 || status === 401 || status === 403 || status === 422) {
     if (kind === 'login') return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
@@ -303,8 +336,8 @@ async function loginWithPassword(config: ProxyConfig, email: string, password: s
   });
   if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى خدمة المصادقة حالياً. أعد المحاولة.' } };
   if (!result.ok) {
-    console.warn('[api/auth] login failed upstream:', describeUpstream(result).slice(0, 500));
-    return { status: result.status, payload: { error: publicAuthError('login', result.status) } };
+    console.warn('[api/auth] login failed upstream:', isEmailNotConfirmed(result) ? EMAIL_NOT_CONFIRMED_CODE : describeUpstream(result).slice(0, 500));
+    return { status: result.status, payload: { error: publicAuthError('login', result.status, result) } };
   }
   const payload = sessionPayload(result.data);
   if (!payload) return { status: 502, payload: { error: 'تعذّر إكمال تسجيل الدخول الآن. أعد المحاولة.' } };
@@ -320,8 +353,8 @@ async function signupWithPassword(config: ProxyConfig, email: string, password: 
   if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى خدمة المصادقة حالياً. أعد المحاولة.' } };
 
   if (!result.ok) {
-    console.warn('[api/auth] signup failed upstream:', describeUpstream(result).slice(0, 500));
-    return { status: result.status, payload: { error: publicAuthError('signup', result.status) } };
+    console.warn('[api/auth] signup failed upstream:', isEmailNotConfirmed(result) ? EMAIL_NOT_CONFIRMED_CODE : describeUpstream(result).slice(0, 500));
+    return { status: result.status, payload: { error: publicAuthError('signup', result.status, result) } };
   }
 
   const direct = sessionPayload(result.data);
@@ -331,7 +364,10 @@ async function signupWithPassword(config: ProxyConfig, email: string, password: 
   // credentials so the user still gets a session immediately if the account is active.
   const loginResult = await loginWithPassword(config, email, password);
   if (loginResult.status === 200) return loginResult;
-  return { status: 502, payload: { error: 'تم إنشاء الحساب. سجّل الدخول الآن للمتابعة.' } };
+  if (String((loginResult.payload as { error?: string }).error || '') === EMAIL_NOT_CONFIRMED_ERROR) {
+    return { status: loginResult.status, payload: loginResult.payload };
+  }
+  return { status: 502, payload: { error: SIGNUP_PENDING_CONFIRMATION_ERROR } };
 }
 
 // Local expiry gate before the Supabase round-trip. Supabase access tokens are always JWTs;
@@ -422,17 +458,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader?.('Cache-Control', 'no-store');
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  if (SUPABASE_KEY_IS_PLACEHOLDER) {
-    return res.status(500).json({
+  if (SUPABASE_NOT_CONFIGURED) {
+    return res.status(503).json({
       error:
-        'مفتاح Supabase غير مضبوط: أضف SUPABASE_ANON_KEY أو VITE_SUPABASE_ANON_KEY في متغيرات Vercel ثم أعد النشر.',
+        'خدمة المصادقة غير مهيأة: أضف SUPABASE_URL وSUPABASE_ANON_KEY في متغيرات Vercel ثم أعد النشر.',
     });
   }
 
   const config = PROXY_CONFIG;
   const body = parseBody(req.body);
   const action = typeof body.action === 'string' ? body.action.slice(0, 32) : '';
-  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 254) : '';
+  const email = normalizeAuthEmail(body.email);
   const password = typeof body.password === 'string' ? body.password : '';
   const accessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
   const userId = typeof body.userId === 'string' ? body.userId.trim() : '';

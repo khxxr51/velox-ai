@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android AAB + APK
 
 on:
   push:
@@ -8,14 +8,24 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-apk-${{ github.ref }}
+  group: android-aab-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-apk:
+  build-aab:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      # Upload-key secrets (Settings -> Secrets and variables -> Actions).
+      # The release build FAILS CLOSED when these are missing: a throwaway
+      # key signed once can never be updated, so it must never sign a
+      # candidate Play build. See docs/GOOGLE_PLAY_MANUAL_STEPS.md.
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      # Legacy names still accepted so existing repo secrets keep working
+      # during migration; remove them once the canonical names above are set.
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -52,43 +62,51 @@ jobs:
           SDKMANAGER=$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")
           yes | "$SDKMANAGER" --licenses > /dev/null || true
 
-      - name: Restore or generate release keystore
+      - name: Restore release upload keystore (fail closed without secrets)
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/velox-release.jks
-            STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
-            KEY_ALIAS="$ANDROID_KEY_ALIAS"
-            KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
-            STORE_TYPE="PKCS12"
-          else
-            # No secrets configured: auto-generate a throwaway release key so
-            # the release build is always signed on the GitHub runner.
-            STORE_PASSWORD="velox-ci-release"
-            KEY_ALIAS="velox"
-            KEY_PASSWORD="velox-ci-release"
-            STORE_TYPE="PKCS12"
-            keytool -genkeypair -keystore android/app/velox-release.jks -storetype PKCS12 \
-              -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" -alias "$KEY_ALIAS" \
-              -keyalg RSA -keysize 4096 -validity 10950 \
-              -dname "CN=Velox AI, O=VeloxAI, C=SA"
+          KS_B64="${KEYSTORE_BASE64:-$ANDROID_KEYSTORE_BASE64}"
+          if [ -z "$KS_B64" ]; then
+            echo "::error::Release signing secrets are not configured (KEYSTORE_BASE64 or ANDROID_KEYSTORE_BASE64). A throwaway per-run key must never sign a Play candidate — add the upload keystore secrets first (see docs/GOOGLE_PLAY_MANUAL_STEPS.md)."
+            exit 1
           fi
-          printf 'storeFile=velox-release.jks\nstoreType=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
-            "$STORE_TYPE" "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/keystore.properties
+          echo "$KS_B64" | base64 -d > android/app/velox-release.jks
+          STORE_PASSWORD="${KEYSTORE_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+          KEY_ALIAS_VALUE="${KEY_ALIAS:-$ANDROID_KEY_ALIAS}"
+          KEY_PASSWORD_VALUE="${KEY_PASSWORD:-$ANDROID_KEY_PASSWORD}"
+          if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS_VALUE" ] || [ -z "$KEY_PASSWORD_VALUE" ]; then
+            echo "::error::KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD (or the ANDROID_KEY_* equivalents) are incomplete."
+            exit 1
+          fi
+          printf 'storeFile=velox-release.jks\nstoreType=PKCS12\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$STORE_PASSWORD" "$KEY_ALIAS_VALUE" "$KEY_PASSWORD_VALUE" > android/keystore.properties
 
-      - name: Build signed release APK
+      - name: Build signed release AAB and APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew bundleRelease assembleRelease --no-daemon
 
-      - name: Verify release APK signature
+      - name: Verify AAB targetSdk and signing identity
         working-directory: android
         run: |
           BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
           "$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs \
             app/build/outputs/apk/release/app-release.apk
+          AAB=app/build/outputs/bundle/release/app-release.aab
+          test -s "$AAB" || { echo "::error::AAB was not produced at $AAB"; exit 1; }
+          MANIFEST=$(unzip -p "$AAB" base/manifest/AndroidManifest.xml | strings | grep -o 'targetSdkVersion[^0-9]*[0-9]*' | head -1 || true)
+          echo "AAB manifest: $MANIFEST"
+          # The authoritative proof is bundletool on the .aab (see manual
+          # steps); apksigner above proves the APK shares the upload key.
 
-      - name: Upload signed release APK
+      - name: Upload signed release AAB (Google Play artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: VeloxAI-release-aab
+          path: android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+
+      - name: Upload signed release APK (local install / testing)
         uses: actions/upload-artifact@v4
         with:
           name: VeloxAI-release-apk

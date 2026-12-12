@@ -26,7 +26,6 @@ type VercelResponse = {
   setHeader?: (name: string, value: string) => void;
 };
 
-const FALLBACK_SUPABASE_URL = 'https://bzuffzoguoknpkfygbuf.supabase.co';
 const TOKEN_VERIFY_TIMEOUT_MS = 4_000;
 const REST_TIMEOUT_MS = 10_000;
 
@@ -48,7 +47,8 @@ function readEnv(...names: string[]): string {
 }
 
 function supabaseApiUrl(): string {
-  const raw = readEnv('SUPABASE_URL', 'VITE_SUPABASE_URL') || FALLBACK_SUPABASE_URL;
+  const raw = readEnv('SUPABASE_URL', 'VITE_SUPABASE_URL');
+  if (!raw) return '';
   const bareRef = raw.match(/^[a-z0-9]{20}$/i);
   if (bareRef) return `https://${bareRef[0].toLowerCase()}.supabase.co`;
   try {
@@ -61,7 +61,7 @@ function supabaseApiUrl(): string {
   } catch {
     // fall through to the known project URL
   }
-  return FALLBACK_SUPABASE_URL;
+  return '';
 }
 
 function bearerToken(get: HeaderGetter): string | null {
@@ -332,6 +332,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader?.('Cache-Control', 'no-store');
 
   try {
+    if (!supabaseApiUrl()) {
+      return res.status(503).json({ error: 'خدمة الإشعارات غير مهيأة على الخادم.' });
+    }
+
     const method = (req.method || 'GET').toUpperCase();
     const userId = await authenticate(headerGetter(req.headers));
     if (!userId) return sessionError(res);

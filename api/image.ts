@@ -35,7 +35,6 @@ const ARABIC_RANGE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE7
 
 type HeaderGetter = (name: string) => string | null;
 
-const FALLBACK_SUPABASE_URL = 'https://bzuffzoguoknpkfygbuf.supabase.co';
 const TOKEN_VERIFY_TIMEOUT_MS = 4_000;
 
 function headerGetter(headers?: Record<string, unknown>): HeaderGetter {
@@ -56,7 +55,8 @@ function readEnv(...names: string[]): string {
 }
 
 function supabaseApiUrl(): string {
-  const raw = readEnv('SUPABASE_URL', 'VITE_SUPABASE_URL') || FALLBACK_SUPABASE_URL;
+  const raw = readEnv('SUPABASE_URL', 'VITE_SUPABASE_URL');
+  if (!raw) return '';
   const bareRef = raw.match(/^[a-z0-9]{20}$/i);
   if (bareRef) return `https://${bareRef[0].toLowerCase()}.supabase.co`;
   try {
@@ -69,7 +69,7 @@ function supabaseApiUrl(): string {
   } catch {
     // fall through to the known project URL
   }
-  return FALLBACK_SUPABASE_URL;
+  return '';
 }
 
 function bearerToken(get: HeaderGetter): string | null {
@@ -612,6 +612,10 @@ export default async function handler(req: any, res: any) {
     if (req?.method && req.method !== 'POST') {
       if (typeof res.setHeader === 'function') res.setHeader('Allow', 'POST');
       return res.status(405).json({ error: 'طريقة الطلب غير مدعومة.' });
+    }
+
+    if (!supabaseApiUrl()) {
+      return res.status(503).json({ error: 'خدمة إنشاء الصور غير مهيأة على الخادم.' });
     }
 
     const get = headerGetter(req?.headers);

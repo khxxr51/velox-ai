@@ -8,7 +8,6 @@ import type { GoogleGenAI } from '@google/genai';
 // and extensionless helper imports crash the function at load (FUNCTION_INVOCATION_FAILED).
 type HeaderGetter = (name: string) => string | null;
 
-const FALLBACK_SUPABASE_URL = 'https://bzuffzoguoknpkfygbuf.supabase.co';
 const TOKEN_VERIFY_TIMEOUT_MS = 4_000;
 
 function headerGetter(headers?: Record<string, unknown>): HeaderGetter {
@@ -29,7 +28,8 @@ function readEnv(...names: string[]): string {
 }
 
 function supabaseApiUrl(): string {
-  const raw = readEnv('SUPABASE_URL', 'VITE_SUPABASE_URL') || FALLBACK_SUPABASE_URL;
+  const raw = readEnv('SUPABASE_URL', 'VITE_SUPABASE_URL');
+  if (!raw) return '';
   const bareRef = raw.match(/^[a-z0-9]{20}$/i);
   if (bareRef) return `https://${bareRef[0].toLowerCase()}.supabase.co`;
   try {
@@ -42,7 +42,7 @@ function supabaseApiUrl(): string {
   } catch {
     // fall through to the known project URL
   }
-  return FALLBACK_SUPABASE_URL;
+  return '';
 }
 
 function bearerToken(get: HeaderGetter): string | null {
@@ -1266,6 +1266,10 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   if (req.method !== 'POST') {
     res.setHeader?.('Allow', 'POST');
     return res.status(405).json({ error: 'طريقة الطلب غير مدعومة.' });
+  }
+
+  if (!supabaseApiUrl()) {
+    return res.status(503).json({ error: 'خدمة المحادثة غير مهيأة على الخادم.' });
   }
 
   const getHeader = headerGetter(req.headers);

@@ -10,6 +10,12 @@
       "schedule": "0 5 * * *"
     }
   ],
+  "rewrites": [
+    { "source": "/privacy", "destination": "/privacy.html" },
+    { "source": "/delete-account", "destination": "/delete-account.html" },
+    { "source": "/reset-password", "destination": "/reset-password.html" },
+    { "source": "/confirm-deletion", "destination": "/confirm-deletion.html" }
+  ],
   "headers": [
     {
       "source": "/.well-known/assetlinks.json",

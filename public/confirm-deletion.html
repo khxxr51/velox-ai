@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Velox AI — تأكيد حذف الحساب</title>
+<meta name="description" content="أكّد حذف حساب Velox AI نهائياً باستخدام رمز الحذف." />
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #101418; color: #e5e7eb; font-family: "Segoe UI", Tahoma, Arial, sans-serif; line-height: 1.9; }
+  main { max-width: 480px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; text-align: center; }
+  .subtitle { text-align: center; color: #94a3b8; font-size: 13px; margin-bottom: 24px; }
+  .card { border: 1px solid #7f2d2d; background: #171d24; border-radius: 14px; padding: 24px 20px; }
+  .warn-text { color: #f87171; font-size: 13px; text-align: center; margin-bottom: 16px; line-height: 1.7; }
+  label { font-size: 13px; color: #cbd5e1; display: block; margin-bottom: 4px; }
+  input { width: 100%; margin-bottom: 14px; background: #0d1218; border: 1px solid #26313d; border-radius: 10px; padding: 10px 12px; color: #e5e7eb; font-size: 14px; }
+  input:focus { outline: none; border-color: #f87171; }
+  button { width: 100%; background: #dc2626; color: #fff; border: 0; border-radius: 10px; padding: 12px 18px; font-size: 15px; font-weight: 700; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  #msg { margin-top: 14px; font-size: 13px; text-align: center; }
+  .success { color: #34d399; }
+  .error { color: #f87171; }
+  .brand { text-align: center; margin-bottom: 20px; }
+  .brand span { font-size: 26px; font-weight: bold; color: #34d399; }
+  a { color: #34d399; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand"><span>Velox AI</span></div>
+  <h1>تأكيد حذف الحساب</h1>
+  <p class="subtitle">هذا الإجراء نهائي ولا يمكن التراجع عنه.</p>
+
+  <div class="card">
+    <div id="formBox">
+      <p class="warn-text">⚠ سيُحذف حسابك وجميع بياناتك (المحادثات، المهام، الاشتراكات) نهائياً. إذا كنت متأكداً، اكتب DELETE أدناه ثم اضغط زر الحذف.</p>
+      <label>اكتب DELETE للتأكيد</label>
+      <input id="confirmText" placeholder="DELETE" dir="ltr" style="text-align:left" />
+      <button type="button" id="submitBtn">حذف الحساب نهائياً</button>
+      <p id="msg" role="status"></p>
+    </div>
+    <div id="successBox" class="hidden" style="text-align:center">
+      <p class="success" style="font-size:16px;font-weight:bold">تم حذف حسابك وجميع بياناتك نهائياً.</p>
+      <p style="color:#94a3b8;font-size:13px">شكراً لاستخدامك Velox AI.</p>
+    </div>
+    <div id="invalidBox" class="hidden" style="text-align:center">
+      <p class="error" style="font-size:15px;font-weight:bold">رابط غير صالح أو منتهي الصلاحية</p>
+      <p style="color:#94a3b8;font-size:13px">يمكنك طلب <a href="/delete-account">رابط حذف جديد</a> أو التواصل مع <a href="mailto:support@veloxai.app">support@veloxai.app</a>.</p>
+    </div>
+  </div>
+</main>
+<script src="/js/confirm-deletion.js" defer></script>
+</body>
+</html>

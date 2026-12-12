@@ -58,11 +58,18 @@ globalThis.localStorage = {
 // Handlers read these lazily, so they can be changed between scenarios.
 process.env.SUPABASE_URL = 'https://bzuffzoguoknpkfygbuf.supabase.co';
 process.env.SUPABASE_ANON_KEY = 'test-anon-key-0123456789abcdef';
-delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+// The P0 handlers resolve keys at module load; seed a fake service-role value now so
+// those imports succeed without real secrets. The existing scenarios below delete and
+// re-set this variable exactly as before (mocked-service key literal only).
+process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key-0123456789';
+delete process.env.__VELOX_SERVICE_KEY_DELETED_MARKER__;
 process.env.GEMINI_API_KEY = 'test-gemini-key';
 process.env.CRON_SECRET = 'test-cron-secret-0123456789';
 process.env.CLOUDFLARE_ACCOUNT_ID = 'test-cloudflare-account';
 process.env.CLOUDFLARE_API_TOKEN = 'test-cloudflare-token';
+process.env.RESEND_API_KEY = 're_test_0123456789abcdef';
+process.env.MAIL_FROM = 'Velox AI <noreply@veloxai.app>';
+process.env.APP_URL = 'https://velox-ai-five.vercel.app';
 
 // ---------- scheduled-tasks stand-ins ----------
 
@@ -164,7 +171,68 @@ globalThis.fetch = async (input, init = {}) => {
     return jsonResponse(200, { success: true, result: { image: SMALL_PNG_BASE64 } });
   }
 
+  // ---------- Resend REST API mock ----------
+  if (parsed.hostname === 'api.resend.com' && parsed.pathname === '/emails') {
+    const sent = globalThis.__veloxSentEmails || (globalThis.__veloxSentEmails = []);
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+    sent.push({ to: body.to, from: body.from, subject: body.subject, html: (body.html || '').slice(0, 200) });
+    if (globalThis.__veloxResendMode === 'fail') return jsonResponse(500, { message: 'resend error' });
+    return jsonResponse(200, { id: `email_${sent.length}` });
+  }
+
   if (!parsed.hostname.endsWith('supabase.co')) return realFetch(input, init);
+
+  // ---------- Google Play P0 handlers (delete-account / report) ----------
+  if (parsed.pathname === '/auth/v1/token' && parsed.searchParams.get('grant_type') === 'password') {
+    const creds = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+    const sub = (globalThis.__veloxPasswordUsers || []).find((u) => u.email === creds.email && u.password === creds.password);
+    if (!sub) return jsonResponse(401, { error: 'invalid_credentials' });
+    return jsonResponse(200, { access_token: makeJwt({ sub: sub.id, exp: nowSec + 3600 }), user: { id: sub.id, email: sub.email } });
+  }
+  if (parsed.pathname.startsWith('/auth/v1/admin/users/') && !parsed.pathname.endsWith('/logout')) {
+    const headers = new Headers(init.headers || {});
+    const token = (headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    if (token !== process.env.SUPABASE_SERVICE_ROLE_KEY) return jsonResponse(401, { message: 'service role required' });
+    const method = (init.method || 'GET').toUpperCase();
+    const deletedId = decodeURIComponent(parsed.pathname.slice('/auth/v1/admin/users/'.length));
+
+    if (method === 'PUT') {
+      const body = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+      const user = (globalThis.__veloxPasswordUsers || []).find((u) => u.id === deletedId);
+      if (!user) return jsonResponse(404, { message: 'user not found' });
+      if (body.password) user.password = body.password;
+      return jsonResponse(200, { id: deletedId });
+    }
+
+    if (method === 'DELETE') {
+      globalThis.__veloxDeletedUsers = globalThis.__veloxDeletedUsers || [];
+      globalThis.__veloxDeletedUsers.push(deletedId);
+      globalThis.__veloxPasswordUsers = (globalThis.__veloxPasswordUsers || []).filter((u) => u.id !== deletedId);
+      return jsonResponse(200, { id: deletedId });
+    }
+    return jsonResponse(405, {});
+  }
+  if (parsed.pathname === '/rest/v1/ai_content_reports') {
+    const headers = new Headers(init.headers || {});
+    const token = (headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    const sub = subOf(token);
+    const serviceToken = token === process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+    globalThis.__veloxReports = globalThis.__veloxReports || [];
+    if ((init.method || 'GET').toUpperCase() === 'POST') {
+      if (!serviceToken && (!sub || !body || body.user_id !== sub) || revokedTokens.has(token)) return jsonResponse(401, { message: 'unauthorized' });
+      const duplicate = globalThis.__veloxReports.some((r) => r.user_id === body.user_id && r.message_id === body.message_id);
+      if (duplicate) return jsonResponse(409, { message: 'duplicate report' });
+      const row = { id: crypto.randomUUID(), ...body, created_at: new Date().toISOString() };
+      globalThis.__veloxReports.push(row);
+      return jsonResponse(201, [row]);
+    }
+    if ((init.method || 'GET').toUpperCase() === 'GET') {
+      if (!serviceToken) return jsonResponse(403, { message: 'forbidden' });
+      return jsonResponse(200, globalThis.__veloxReports);
+    }
+    return jsonResponse(405, {});
+  }
 
   if (parsed.pathname === '/auth/v1/user') {
     const authorization = new Headers(init.headers || {}).get('authorization') || '';
@@ -193,7 +261,11 @@ globalThis.fetch = async (input, init = {}) => {
     return jsonResponse(200, null); // unreadable / non-boolean answer
   }
   if (parsed.pathname.startsWith('/rest/v1/user_chats')) {
-    return jsonResponse(200, []);
+    const queryUser = (parsed.searchParams.get('user_id') || '').replace(/^eq\./, '');
+    const sub = subOf(new Headers(init.headers || {}).get('authorization') || ''.replace(/^Bearer\s+/i, ''));
+    const userId = sub || queryUser;
+    const chatsData = (globalThis.__veloxUserChats || {})[userId] || [];
+    return jsonResponse(200, [{ chats_data: chatsData }]);
   }
 
   // ---------- public.user_tasks REST (RLS is emulated by scoping every query to the token) ----------
@@ -387,6 +459,117 @@ globalThis.fetch = async (input, init = {}) => {
       notifications.push({ ...body, created_at: new Date().toISOString() });
     }
     return jsonResponse(201, {});
+  }
+
+  // ---------- user_profiles REST ----------
+  if (parsed.pathname.startsWith('/rest/v1/user_profiles')) {
+    const profiles = globalThis.__veloxUserProfiles || (globalThis.__veloxUserProfiles = []);
+    const method = (init.method || 'GET').toUpperCase();
+    const userIdFilter = (parsed.searchParams.get('user_id') || '').replace(/^eq\./, '');
+    const emailFilter = (parsed.searchParams.get('external_email') || '').replace(/^eq\./, '');
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+
+    if (method === 'GET') {
+      let rows = profiles;
+      if (userIdFilter) rows = rows.filter((r) => r.user_id === userIdFilter);
+      if (emailFilter) rows = rows.filter((r) => r.external_email === emailFilter);
+      return jsonResponse(200, rows);
+    }
+    if (method === 'POST') {
+      if (!body) return jsonResponse(400, {});
+      const existing = profiles.find((r) => r.user_id === body.user_id);
+      if (existing) {
+        Object.assign(existing, body, { updated_at: new Date().toISOString() });
+        return jsonResponse(200, [existing]);
+      }
+      const row = { ...body, created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+      profiles.push(row);
+      return jsonResponse(201, [row]);
+    }
+    if (method === 'PATCH') {
+      const row = profiles.find((r) => r.user_id === userIdFilter);
+      if (!row) return jsonResponse(200, []);
+      if (body) Object.assign(row, body, { updated_at: new Date().toISOString() });
+      return jsonResponse(200, [row]);
+    }
+    return jsonResponse(405, {});
+  }
+
+  // ---------- account_tokens REST ----------
+  if (parsed.pathname.startsWith('/rest/v1/account_tokens')) {
+    const tokens = globalThis.__veloxAccountTokens || (globalThis.__veloxAccountTokens = []);
+    const method = (init.method || 'GET').toUpperCase();
+    const userIdFilter = (parsed.searchParams.get('user_id') || '').replace(/^eq\./, '');
+    const hashFilter = (parsed.searchParams.get('token_hash') || '').replace(/^eq\./, '');
+    const typeFilter = (parsed.searchParams.get('token_type') || '').replace(/^eq\./, '');
+    const consumedNull = parsed.searchParams.toString().includes('consumed_at=is.null');
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+
+    if (method === 'GET') {
+      let rows = tokens;
+      if (userIdFilter) rows = rows.filter((r) => r.user_id === userIdFilter);
+      if (hashFilter) rows = rows.filter((r) => r.token_hash === hashFilter);
+      if (typeFilter) rows = rows.filter((r) => r.token_type === typeFilter);
+      if (consumedNull) rows = rows.filter((r) => !r.consumed_at);
+      return jsonResponse(200, rows);
+    }
+    if (method === 'POST') {
+      if (!body) return jsonResponse(400, {});
+      const row = { id: crypto.randomUUID(), ...body, created_at: new Date().toISOString() };
+      tokens.push(row);
+      return jsonResponse(201, [row]);
+    }
+    if (method === 'DELETE') {
+      const before = tokens.length;
+      globalThis.__veloxAccountTokens = tokens.filter((r) => {
+        if (userIdFilter && r.user_id !== userIdFilter) return true;
+        if (hashFilter && r.token_hash !== hashFilter) return true;
+        if (typeFilter && r.token_type !== typeFilter) return true;
+        if (consumedNull && r.consumed_at) return true;
+        return false;
+      });
+      return jsonResponse(200, []);
+    }
+    return jsonResponse(405, {});
+  }
+
+  // ---------- consume_account_token RPC ----------
+  if (parsed.pathname === '/rest/v1/rpc/consume_account_token') {
+    const tokens = globalThis.__veloxAccountTokens || (globalThis.__veloxAccountTokens = []);
+    const args = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+    const now = new Date().toISOString();
+    const token = tokens.find(
+      (r) => r.token_hash === args.p_hash && r.token_type === args.p_type && r.user_id === args.p_user_id && !r.consumed_at && r.expires_at > now,
+    );
+    if (!token) return jsonResponse(200, null);
+    token.consumed_at = now;
+    return jsonResponse(200, token.user_id);
+  }
+
+  // ---------- check_account_rate_limit RPC ----------
+  if (parsed.pathname === '/rest/v1/rpc/check_account_rate_limit') {
+    let rpcBody = {};
+    try { rpcBody = typeof init.body === 'string' ? JSON.parse(init.body) : {}; } catch { rpcBody = {}; }
+    if (typeof rpcBody.p_key === 'string') rpcKeys.push(rpcBody.p_key);
+    if (rpcMode === 'allowed') return jsonResponse(200, true);
+    if (rpcMode === 'limited') return jsonResponse(200, false);
+    if (rpcMode === 'error') return jsonResponse(500, { message: 'rpc unavailable' });
+    return jsonResponse(200, null);
+  }
+
+  // ---------- admin users lookup (GET with email filter) ----------
+  if (parsed.pathname === '/auth/v1/admin/users') {
+    const headers = new Headers(init.headers || {});
+    const token = (headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    if (token !== process.env.SUPABASE_SERVICE_ROLE_KEY) return jsonResponse(401, { message: 'service role required' });
+    const emailFilter = parsed.searchParams.get('email') || '';
+    const users = (globalThis.__veloxPasswordUsers || []).filter((u) => !emailFilter || u.email === emailFilter);
+    return jsonResponse(200, users);
+  }
+
+  // ---------- admin user logout (POST) ----------
+  if (parsed.pathname.startsWith('/auth/v1/admin/users/') && parsed.pathname.endsWith('/logout') && (init.method || 'GET').toUpperCase() === 'POST') {
+    return jsonResponse(200, {});
   }
 
   return jsonResponse(404, {});
@@ -703,6 +886,14 @@ await build({
     auth: path.join(root, 'api/auth.ts'),
     tasks: path.join(root, 'api/tasks.ts'),
     pushSubscriptions: path.join(root, 'api/push-subscriptions.ts'),
+    report: path.join(root, 'api/report.ts'),
+    deleteAccount: path.join(root, 'api/delete-account.ts'),
+    profile: path.join(root, 'api/profile.ts'),
+    verifyEmail: path.join(root, 'api/verify-email.ts'),
+    requestRecovery: path.join(root, 'api/request-recovery.ts'),
+    resetPassword: path.join(root, 'api/reset-password.ts'),
+    requestDeletion: path.join(root, 'api/request-deletion.ts'),
+    confirmDeletion: path.join(root, 'api/confirm-deletion.ts'),
     vault: path.join(root, 'src/lib/cryptoStorage.ts'),
   },
   bundle: true,
@@ -719,6 +910,14 @@ const imageHandler = (await import(pathToFileURL(path.join(bundleDir, 'image.js'
 const authHandler = (await import(pathToFileURL(path.join(bundleDir, 'auth.js')).href)).default;
 const tasksHandler = (await import(pathToFileURL(path.join(bundleDir, 'tasks.js')).href)).default;
 const pushSubscriptionsHandler = (await import(pathToFileURL(path.join(bundleDir, 'pushSubscriptions.js')).href)).default;
+const reportHandler = (await import(pathToFileURL(path.join(bundleDir, 'report.js')).href)).default;
+const deleteAccountHandler = (await import(pathToFileURL(path.join(bundleDir, 'deleteAccount.js')).href)).default;
+const profileHandler = (await import(pathToFileURL(path.join(bundleDir, 'profile.js')).href)).default;
+const verifyEmailHandler = (await import(pathToFileURL(path.join(bundleDir, 'verifyEmail.js')).href)).default;
+const requestRecoveryHandler = (await import(pathToFileURL(path.join(bundleDir, 'requestRecovery.js')).href)).default;
+const resetPasswordHandler = (await import(pathToFileURL(path.join(bundleDir, 'resetPassword.js')).href)).default;
+const requestDeletionHandler = (await import(pathToFileURL(path.join(bundleDir, 'requestDeletion.js')).href)).default;
+const confirmDeletionHandler = (await import(pathToFileURL(path.join(bundleDir, 'confirmDeletion.js')).href)).default;
 const vault = await import(pathToFileURL(path.join(bundleDir, 'vault.js')).href);
 
 // A second, independent copy of /api/chat with its own in-memory buckets. It shares the mocked
@@ -762,7 +961,8 @@ const chatRevoked = await callHandler(chatHandler, {
 });
 check('/api/chat rejects a revoked token via Supabase (401)', chatRevoked.statusCode === 401, `got ${chatRevoked.statusCode}`);
 
-// Service role key is still deleted here: must fail closed, never allow.
+// Service role key is deleted here: must fail closed, never allow.
+delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 const chatNoKey = await callHandler(chatHandler, {
   body: chatBody,
   headers: { authorization: `Bearer ${NO_KEY_TOKEN}` },
@@ -956,8 +1156,13 @@ check(
 );
 rpcMode = 'allowed';
 
-// auth.ts reads the service key at cold start: if it was absent, login must answer 503.
-const authLoginNoKey = await callHandler(authHandler, {
+// auth.ts reads the service key at cold start. A fresh module copy (no cache) imported
+// while the key is missing must answer 503 — imported now while the key is deleted.
+delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+const authHandlerNoKey =
+  (await import(`${pathToFileURL(path.join(bundleDir, 'auth.js')).href}?nokey=1`)).default;
+process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key-0123456789';
+const authLoginNoKey = await callHandler(authHandlerNoKey, {
   body: { action: 'login', email: 'user@example.com', password: 'secret123' },
 });
 check(
@@ -2575,6 +2780,550 @@ if (androidSw !== null) {
   skipCount++;
   console.log('SKIP  Android web assets not present in this checkout (android assets/public/sw.js missing).');
 }
+
+// ===================== Google Play P0: /api/report + /api/delete-account =====================
+
+const REPORT_TOKEN = makeJwt({ sub: OWNER_ID, exp: nowSec + 3600 });
+const asReportToken = (token) => ({ authorization: `Bearer ${token}` });
+const reportBody = { messageId: 'msg-abc-123', sessionId: 'sess-1', contentType: 'text', reason: 'offensive', details: 'contains slur' };
+
+rpcMode = 'allowed';
+process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key-0123456789';
+globalThis.__veloxReports = [];
+globalThis.__veloxDeletedUsers = [];
+globalThis.__veloxPasswordUsers = [{ id: OWNER_ID, email: `${OWNER_ID}@example.com`, password: 'correct-horse-1' }];
+globalThis.__veloxUserChats = {
+  [OWNER_ID]: [
+    {
+      messages: [
+        { id: 'msg-abc-123', role: 'assistant', content: 'test message' },
+        { id: 'msg-other-456', role: 'user', content: 'another message' },
+      ],
+    },
+  ],
+};
+
+const reportNoToken = await callHandler(reportHandler, { body: reportBody });
+check('/api/report rejects a request without a token (401)', reportNoToken.statusCode === 401, `got ${reportNoToken.statusCode}`);
+
+const reportExpiredToken = await callHandler(reportHandler, { body: reportBody, headers: asReportToken(EXPIRED_TOKEN) });
+check('/api/report rejects an expired token (401)', reportExpiredToken.statusCode === 401, `got ${reportExpiredToken.statusCode}`);
+
+const reportRevoked = await callHandler(reportHandler, { body: reportBody, headers: asReportToken(REVOKED_TOKEN) });
+check('/api/report rejects a revoked token (401)', reportRevoked.statusCode === 401, `got ${reportRevoked.statusCode}`);
+
+const reportForgedUser = await callHandler(reportHandler, {
+  body: { ...reportBody, userId: OTHER_ID },
+  headers: asReportToken(REPORT_TOKEN),
+});
+check('/api/report rejects a client-supplied userId (400)', reportForgedUser.statusCode === 400, `got ${reportForgedUser.statusCode}`);
+
+const reportBadReason = await callHandler(reportHandler, {
+  body: { ...reportBody, reason: 'not-allowed' },
+  headers: asReportToken(REPORT_TOKEN),
+});
+check('/api/report rejects an unknown reason (400)', reportBadReason.statusCode === 400, `got ${reportBadReason.statusCode}`);
+
+const reportOk = await callHandler(reportHandler, { body: reportBody, headers: asReportToken(REPORT_TOKEN) });
+check('/api/report stores a valid report with the token owner (201)', reportOk.statusCode === 201 && reportOk.payload?.ok === true, `got ${reportOk.statusCode}`);
+check(
+  '/api/report forces user_id to the verified token owner',
+  globalThis.__veloxReports.length === 1 && globalThis.__veloxReports[0].user_id === OWNER_ID && globalThis.__veloxReports[0].message_id === 'msg-abc-123' && globalThis.__veloxReports[0].reason === 'offensive',
+);
+
+rpcMode = 'limited';
+const reportLimited = await callHandler(reportHandler, { body: reportBody, headers: asReportToken(REPORT_TOKEN) });
+check('/api/report answers 429 when the RPC reports the limit reached', reportLimited.statusCode === 429, `got ${reportLimited.statusCode}`);
+rpcMode = 'allowed';
+
+const reportGetMethod = await callHandler(reportHandler, { method: 'GET', headers: asReportToken(REPORT_TOKEN) });
+check('/api/report rejects non-POST methods (405)', reportGetMethod.statusCode === 405, `got ${reportGetMethod.statusCode}`);
+
+const reportNonexistentMessage = await callHandler(reportHandler, {
+  body: { ...reportBody, messageId: 'msg-does-not-exist' },
+  headers: asReportToken(REPORT_TOKEN),
+});
+check('/api/report rejects a message not in user chats (403)', reportNonexistentMessage.statusCode === 403, `got ${reportNonexistentMessage.statusCode}`);
+
+const reportDuplicate = await callHandler(reportHandler, { body: reportBody, headers: asReportToken(REPORT_TOKEN) });
+check('/api/report rejects a duplicate report (409)', reportDuplicate.statusCode === 409, `got ${reportDuplicate.statusCode}`);
+
+const deleteNoToken = await callHandler(deleteAccountHandler, { body: { password: 'correct-horse-1', confirm: 'DELETE' } });
+check('/api/delete-account rejects a request without a token (401)', deleteNoToken.statusCode === 401, `got ${deleteNoToken.statusCode}`);
+
+const deleteBadConfirm = await callHandler(deleteAccountHandler, {
+  body: { password: 'correct-horse-1', confirm: 'yes' },
+  headers: asReportToken(REPORT_TOKEN),
+});
+check('/api/delete-account requires the DELETE confirmation (400)', deleteBadConfirm.statusCode === 400, `got ${deleteBadConfirm.statusCode}`);
+
+const deleteWrongPassword = await callHandler(deleteAccountHandler, {
+  body: { password: 'wrong-password-1', confirm: 'DELETE' },
+  headers: asReportToken(REPORT_TOKEN),
+});
+check('/api/delete-account rejects a wrong password (401)', deleteWrongPassword.statusCode === 401, `got ${deleteWrongPassword.statusCode}`);
+check(
+  '/api/delete-account did not delete the user after a wrong password',
+  globalThis.__veloxDeletedUsers.length === 0,
+  JSON.stringify(globalThis.__veloxDeletedUsers),
+);
+
+const deleteOk = await callHandler(deleteAccountHandler, {
+  body: { password: 'correct-horse-1', confirm: 'DELETE' },
+  headers: asReportToken(REPORT_TOKEN),
+});
+check('/api/delete-account deletes the verified user with the correct password (200)', deleteOk.statusCode === 200 && deleteOk.payload?.ok === true, `got ${deleteOk.statusCode}`);
+check(
+  '/api/delete-account deleted exactly the token owner via the Admin API',
+  globalThis.__veloxDeletedUsers.length === 1 && globalThis.__veloxDeletedUsers[0] === OWNER_ID,
+  JSON.stringify(globalThis.__veloxDeletedUsers),
+);
+
+const reportsSql = (await readIfExists('supabase/migrations/20261212120000_ai_content_reports.sql')) || '';
+check(
+  'the reports migration creates ai_content_reports with owner-insert RLS',
+  /create table if not exists public\.ai_content_reports/i.test(reportsSql) &&
+    /enable row level security/i.test(reportsSql) &&
+    /auth\.uid\(\) = user_id/.test(reportsSql),
+);
+check(
+  'the reports migration is write-only for clients (service_role reads for moderation)',
+  /grant insert on table public\.ai_content_reports to authenticated/i.test(reportsSql) &&
+    /grant all on table public\.ai_content_reports to service_role/i.test(reportsSql),
+);
+check(
+  'the reports migration has a UNIQUE index on (user_id, message_id) to prevent duplicates',
+  /create unique index if not exists ai_content_reports_user_message_idx/i.test(reportsSql) &&
+    /on public\.ai_content_reports \(user_id, message_id\)/i.test(reportsSql),
+);
+
+const variablesGradle = (await readIfExists('android/variables.gradle')) || '';
+const appGradle = (await readIfExists('android/app/build.gradle')) || '';
+check(
+  'Android targetSdk/compileSdk are pinned to 36 (Android 16)',
+  /compileSdkVersion\s*=\s*36/.test(variablesGradle) && /targetSdkVersion\s*=\s*36/.test(variablesGradle),
+);
+check(
+  'defaultConfig assigns targetSdkVersion explicitly from rootProject.ext',
+  appGradle.includes('targetSdkVersion rootProject.ext.targetSdkVersion'),
+);
+
+const keystorePlugin = (await readIfExists('android/app/src/main/java/com/veloxai/app/VeloxKeystorePlugin.java')) || '';
+check(
+  'VeloxKeystorePlugin is in the veloxai namespace (R8 keep target)',
+  keystorePlugin.includes('package com.veloxai.app'),
+);
+const proguardRules = (await readIfExists('android/app/proguard-rules.pro')) || '';
+check(
+  'proguard-rules.pro keeps the Capacitor plugin surface',
+  proguardRules.includes('-keep class com.veloxai.app.**') && proguardRules.includes('@CapacitorPlugin'),
+);
+
+const assetlinksRaw = (await readIfExists('public/.well-known/assetlinks.json')) || '';
+let assetlinksOk = false;
+try {
+  const parsedAssetLinks = JSON.parse(assetlinksRaw);
+  const target = parsedAssetLinks?.[0]?.target || {};
+  assetlinksOk =
+    target.package_name === 'com.veloxai.app' &&
+    Array.isArray(target.sha256_cert_fingerprints) &&
+    target.sha256_cert_fingerprints.length === 1 &&
+    /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(target.sha256_cert_fingerprints[0]);
+} catch {}
+check('assetlinks.json targets com.veloxai.app with one SHA-256 fingerprint', assetlinksOk);
+
+const apkWorkflow = (await readIfExists('.github/workflows/build-apk.yml')) || '';
+check(
+  'CI builds the Play AAB (bundleRelease) and uploads it as an artifact',
+  apkWorkflow.includes('bundleRelease') && apkWorkflow.includes('VeloxAI-release-aab'),
+);
+check(
+  'CI fails closed without upload-key secrets (no throwaway keystore)',
+  !apkWorkflow.includes('keytool -genkeypair') && apkWorkflow.includes('KEYSTORE_BASE64'),
+);
+
+const privacyHtml = (await readIfExists('public/privacy.html')) || '';
+const deleteHtml = (await readIfExists('public/delete-account.html')) || '';
+check(
+  'public /privacy and /delete-account pages exist without login',
+  privacyHtml.includes('سياسة الخصوصية') && deleteHtml.includes('حذف حساب Velox AI'),
+);
+check(
+  'vercel.json rewrites /privacy and /delete-account to the static pages',
+  /"source"\s*:\s*"\/privacy"/.test(vercelConfig) && /"source"\s*:\s*"\/delete-account"/.test(vercelConfig),
+);
+
+const appSource = (await readIfExists('src/App.tsx')) || '';
+check(
+  'the app offers per-message AI content reporting and account deletion',
+  appSource.includes('/api/report') && appSource.includes('/api/delete-account') &&
+    appSource.includes('إبلاغ عن محتوى مسيء') && appSource.includes('حذف الحساب نهائياً'),
+);
+check(
+  'the in-app privacy text no longer claims zero third-party sharing',
+  !appSource.includes('لا مشاركة مع أي طرف ثالث'),
+);
+
+// ===================== Account management: profile, recovery, deletion =====================
+
+// Reset test state for account management tests
+globalThis.__veloxPasswordUsers = [
+  { id: OWNER_ID, email: `${OWNER_ID}@example.com`, password: 'correct-horse-1' },
+  { id: OTHER_ID, email: 'otheruser@veloxai.app', password: 'other-password-1' },
+];
+globalThis.__veloxUserProfiles = [];
+globalThis.__veloxAccountTokens = [];
+globalThis.__veloxSentEmails = [];
+globalThis.__veloxDeletedUsers = [];
+
+const PROFILE_TOKEN = makeJwt({ sub: OWNER_ID, exp: nowSec + 3600 });
+
+// --- /api/profile ---
+
+const profileGetNoToken = await callHandler(profileHandler, { method: 'GET' });
+check('/api/profile GET rejects without token (401)', profileGetNoToken.statusCode === 401, `got ${profileGetNoToken.statusCode}`);
+
+const profileGetOk = await callHandler(profileHandler, {
+  method: 'GET',
+  headers: { authorization: `Bearer ${PROFILE_TOKEN}` },
+});
+check('/api/profile GET returns profile for authenticated user (200)', profileGetOk.statusCode === 200, `got ${profileGetOk.statusCode}`);
+
+const profileMethod = await callHandler(profileHandler, {
+  method: 'PUT',
+  headers: { authorization: `Bearer ${PROFILE_TOKEN}` },
+});
+check('/api/profile rejects unsupported methods (405)', profileMethod.statusCode === 405, `got ${profileMethod.statusCode}`);
+
+const profileLinkNoPassword = await callHandler(profileHandler, {
+  method: 'POST',
+  headers: { authorization: `Bearer ${PROFILE_TOKEN}` },
+  body: { action: 'link_email', email: 'test@gmail.com' },
+});
+check('/api/profile link_email rejects without password (400)', profileLinkNoPassword.statusCode === 400, `got ${profileLinkNoPassword.statusCode}`);
+
+const profileLinkInvalidEmail = await callHandler(profileHandler, {
+  method: 'POST',
+  headers: { authorization: `Bearer ${PROFILE_TOKEN}` },
+  body: { action: 'link_email', email: 'not-an-email', password: 'correct-horse-1' },
+});
+check('/api/profile link_email rejects invalid email (400)', profileLinkInvalidEmail.statusCode === 400, `got ${profileLinkInvalidEmail.statusCode}`);
+
+const profileLinkInternalEmail = await callHandler(profileHandler, {
+  method: 'POST',
+  headers: { authorization: `Bearer ${PROFILE_TOKEN}` },
+  body: { action: 'link_email', email: 'hacker@veloxai.app', password: 'correct-horse-1' },
+});
+check('/api/profile link_email rejects @veloxai.app domain (400)', profileLinkInternalEmail.statusCode === 400, `got ${profileLinkInternalEmail.statusCode}`);
+
+const profileLinkWrongPassword = await callHandler(profileHandler, {
+  method: 'POST',
+  headers: { authorization: `Bearer ${PROFILE_TOKEN}` },
+  body: { action: 'link_email', email: 'test@gmail.com', password: 'wrong-password' },
+});
+check('/api/profile link_email rejects wrong password (401)', profileLinkWrongPassword.statusCode === 401, `got ${profileLinkWrongPassword.statusCode}`);
+
+const profileLinkOk = await callHandler(profileHandler, {
+  method: 'POST',
+  headers: { authorization: `Bearer ${PROFILE_TOKEN}` },
+  body: { action: 'link_email', email: 'test@gmail.com', password: 'correct-horse-1' },
+});
+check('/api/profile link_email succeeds with valid data (200)', profileLinkOk.statusCode === 200 && profileLinkOk.payload?.ok === true, `got ${profileLinkOk.statusCode}`);
+check('/api/profile link_email stored a pending_email in user_profiles', (globalThis.__veloxUserProfiles || []).some((p) => p.pending_email === 'test@gmail.com'));
+check('/api/profile link_email created an email_verification token', (globalThis.__veloxAccountTokens || []).some((t) => t.token_type === 'email_verification' && t.user_id === OWNER_ID));
+check('/api/profile link_email sent a verification email', (globalThis.__veloxSentEmails || []).some((e) => e.to && e.to.includes('test@gmail.com')));
+
+// --- /api/verify-email ---
+
+const verifyBadToken = await callHandler(verifyEmailHandler, {
+  body: { token: 'not-a-valid-token' },
+});
+check('/api/verify-email rejects malformed token (400)', verifyBadToken.statusCode === 400, `got ${verifyBadToken.statusCode}`);
+
+const verifyWrongMethod = await callHandler(verifyEmailHandler, { method: 'GET' });
+check('/api/verify-email rejects GET (405)', verifyWrongMethod.statusCode === 405, `got ${verifyWrongMethod.statusCode}`);
+
+// Create a valid token for verification test
+const { createHash, randomBytes } = await import('node:crypto');
+const validVerifyToken = randomBytes(32).toString('hex');
+const validVerifyHash = createHash('sha256').update(validVerifyToken).digest('hex');
+globalThis.__veloxAccountTokens.push({
+  id: crypto.randomUUID(),
+  user_id: OWNER_ID,
+  token_hash: validVerifyHash,
+  token_type: 'email_verification',
+  expires_at: new Date(Date.now() + 3600_000).toISOString(),
+  consumed_at: null,
+  created_at: new Date().toISOString(),
+});
+globalThis.__veloxUserProfiles = [{ user_id: OWNER_ID, pending_email: 'verify-test@gmail.com', external_email: null, email_verified_at: null }];
+
+const verifyOk = await callHandler(verifyEmailHandler, {
+  body: { token: validVerifyToken },
+});
+check('/api/verify-email activates pending_email on valid token (200)', verifyOk.statusCode === 200 && verifyOk.payload?.ok === true, `got ${verifyOk.statusCode}`);
+const verifiedProfile = (globalThis.__veloxUserProfiles || []).find((p) => p.user_id === OWNER_ID);
+check('/api/verify-email moved pending_email to external_email', verifiedProfile?.external_email === 'verify-test@gmail.com' && verifiedProfile?.pending_email === null);
+check('/api/verify-email set email_verified_at', typeof verifiedProfile?.email_verified_at === 'string');
+
+// Token reuse prevention
+const verifyReuse = await callHandler(verifyEmailHandler, {
+  body: { token: validVerifyToken },
+});
+check('/api/verify-email rejects reused token (400)', verifyReuse.statusCode === 400, `got ${verifyReuse.statusCode}`);
+
+// --- /api/request-recovery ---
+
+const recoveryWrongMethod = await callHandler(requestRecoveryHandler, { method: 'GET' });
+check('/api/request-recovery rejects GET (405)', recoveryWrongMethod.statusCode === 405, `got ${recoveryWrongMethod.statusCode}`);
+
+const recoveryOk = await callHandler(requestRecoveryHandler, {
+  body: { username: 'otheruser' },
+});
+check('/api/request-recovery returns uniform response for existing user (200)', recoveryOk.statusCode === 200 && recoveryOk.payload?.message?.includes('إذا كان الحساب'), `got ${recoveryOk.statusCode}`);
+check('/api/request-recovery created a recovery token', (globalThis.__veloxAccountTokens || []).some((t) => t.token_type === 'recovery' && t.user_id === OTHER_ID));
+
+const recoveryNonexistent = await callHandler(requestRecoveryHandler, {
+  body: { username: 'nonexistent_user_xyz' },
+});
+check('/api/request-recovery returns uniform response for non-existent user (200)', recoveryNonexistent.statusCode === 200 && recoveryNonexistent.payload?.message?.includes('إذا كان الحساب'), `got ${recoveryNonexistent.statusCode}`);
+
+const recoveryInvalidUsername = await callHandler(requestRecoveryHandler, {
+  body: { username: '' },
+});
+check('/api/request-recovery returns uniform response for empty username (200)', recoveryInvalidUsername.statusCode === 200 && recoveryInvalidUsername.payload?.message?.includes('إذا كان الحساب'));
+
+// --- /api/reset-password ---
+
+const resetWrongMethod = await callHandler(resetPasswordHandler, { method: 'GET' });
+check('/api/reset-password rejects GET (405)', resetWrongMethod.statusCode === 405, `got ${resetWrongMethod.statusCode}`);
+
+const resetBadToken = await callHandler(resetPasswordHandler, {
+  body: { token: 'bad', password: 'new-password-1' },
+});
+check('/api/reset-password rejects malformed token (400)', resetBadToken.statusCode === 400, `got ${resetBadToken.statusCode}`);
+
+const resetWeakPassword = await callHandler(resetPasswordHandler, {
+  body: { token: validVerifyToken, password: '123' },
+});
+check('/api/reset-password rejects weak password (400)', resetWeakPassword.statusCode === 400, `got ${resetWeakPassword.statusCode}`);
+
+// Create a valid recovery token
+const validRecoveryToken = randomBytes(32).toString('hex');
+const validRecoveryHash = createHash('sha256').update(validRecoveryToken).digest('hex');
+globalThis.__veloxAccountTokens.push({
+  id: crypto.randomUUID(),
+  user_id: OTHER_ID,
+  token_hash: validRecoveryHash,
+  token_type: 'recovery',
+  expires_at: new Date(Date.now() + 3600_000).toISOString(),
+  consumed_at: null,
+  created_at: new Date().toISOString(),
+});
+
+const resetOk = await callHandler(resetPasswordHandler, {
+  body: { token: validRecoveryToken, password: 'new-secure-password-1' },
+});
+check('/api/reset-password succeeds with valid token (200)', resetOk.statusCode === 200 && resetOk.payload?.ok === true, `got ${resetOk.statusCode}`);
+const resetUser = (globalThis.__veloxPasswordUsers || []).find((u) => u.id === OTHER_ID);
+check('/api/reset-password updated the password via Admin API', resetUser?.password === 'new-secure-password-1');
+
+// Token reuse after password reset
+const resetReuse = await callHandler(resetPasswordHandler, {
+  body: { token: validRecoveryToken, password: 'another-password-1' },
+});
+check('/api/reset-password rejects reused token (400)', resetReuse.statusCode === 400, `got ${resetReuse.statusCode}`);
+
+// --- /api/request-deletion ---
+
+const deletionReqWrongMethod = await callHandler(requestDeletionHandler, { method: 'GET' });
+check('/api/request-deletion rejects GET (405)', deletionReqWrongMethod.statusCode === 405, `got ${deletionReqWrongMethod.statusCode}`);
+
+const deletionReqOk = await callHandler(requestDeletionHandler, {
+  body: { username: 'otheruser' },
+});
+check('/api/request-deletion returns uniform response (200)', deletionReqOk.statusCode === 200 && deletionReqOk.payload?.message?.includes('إذا كان الحساب'), `got ${deletionReqOk.statusCode}`);
+check('/api/request-deletion created a deletion token', (globalThis.__veloxAccountTokens || []).some((t) => t.token_type === 'deletion' && t.user_id === OTHER_ID));
+
+const deletionReqNonexistent = await callHandler(requestDeletionHandler, {
+  body: { username: 'ghost_user_xyz' },
+});
+check('/api/request-deletion returns uniform response for non-existent user (200)', deletionReqNonexistent.statusCode === 200 && deletionReqNonexistent.payload?.message?.includes('إذا كان الحساب'));
+
+// --- /api/confirm-deletion ---
+
+const confirmDelWrongMethod = await callHandler(confirmDeletionHandler, { method: 'GET' });
+check('/api/confirm-deletion rejects GET (405) — visiting link must not delete', confirmDelWrongMethod.statusCode === 405, `got ${confirmDelWrongMethod.statusCode}`);
+
+const confirmDelNoConfirm = await callHandler(confirmDeletionHandler, {
+  body: { token: 'a'.repeat(64) },
+});
+check('/api/confirm-deletion rejects without DELETE confirmation (400)', confirmDelNoConfirm.statusCode === 400, `got ${confirmDelNoConfirm.statusCode}`);
+
+const confirmDelBadToken = await callHandler(confirmDeletionHandler, {
+  body: { token: 'short', confirm: 'DELETE' },
+});
+check('/api/confirm-deletion rejects malformed token (400)', confirmDelBadToken.statusCode === 400, `got ${confirmDelBadToken.statusCode}`);
+
+// Create a valid deletion token
+const validDeletionToken = randomBytes(32).toString('hex');
+const validDeletionHash = createHash('sha256').update(validDeletionToken).digest('hex');
+const deletionUserId = OTHER_ID;
+globalThis.__veloxAccountTokens.push({
+  id: crypto.randomUUID(),
+  user_id: deletionUserId,
+  token_hash: validDeletionHash,
+  token_type: 'deletion',
+  expires_at: new Date(Date.now() + 3600_000).toISOString(),
+  consumed_at: null,
+  created_at: new Date().toISOString(),
+});
+
+const confirmDelOk = await callHandler(confirmDeletionHandler, {
+  body: { token: validDeletionToken, confirm: 'DELETE' },
+});
+check('/api/confirm-deletion deletes account with valid token + DELETE (200)', confirmDelOk.statusCode === 200 && confirmDelOk.payload?.ok === true, `got ${confirmDelOk.statusCode}`);
+check(
+  '/api/confirm-deletion called Supabase Admin API to delete the user',
+  (globalThis.__veloxDeletedUsers || []).includes(deletionUserId),
+  JSON.stringify(globalThis.__veloxDeletedUsers),
+);
+
+// Token reuse after deletion
+const confirmDelReuse = await callHandler(confirmDeletionHandler, {
+  body: { token: validDeletionToken, confirm: 'DELETE' },
+});
+check('/api/confirm-deletion rejects reused token (400)', confirmDelReuse.statusCode === 400, `got ${confirmDelReuse.statusCode}`);
+
+// --- Static checks for new files ---
+
+const profilesSql = (await readIfExists('supabase/migrations/20261212150000_user_profiles_and_account_tokens.sql')) || '';
+check(
+  'migration creates user_profiles and account_tokens with RLS',
+  /create table if not exists public\.user_profiles/i.test(profilesSql) &&
+    /create table if not exists public\.account_tokens/i.test(profilesSql) &&
+    /enable row level security/i.test(profilesSql),
+);
+check(
+  'migration revokes all on account_tokens from anon and authenticated',
+  /revoke all on table public\.account_tokens from anon/i.test(profilesSql) &&
+    /revoke all on table public\.account_tokens from authenticated/i.test(profilesSql),
+);
+check(
+  'migration creates consume_account_token RPC with advisory lock',
+  /create or replace function public\.consume_account_token/i.test(profilesSql) &&
+    /pg_advisory_xact_lock/i.test(profilesSql) &&
+    /consumed_at is null/i.test(profilesSql),
+);
+check(
+  'migration revokes execute on consume_account_token from public/anon/authenticated',
+  /revoke all on function public\.consume_account_token.*from public/i.test(profilesSql) &&
+    /revoke all on function public\.consume_account_token.*from anon/i.test(profilesSql) &&
+    /grant execute on function public\.consume_account_token.*to service_role/i.test(profilesSql),
+);
+
+const resetHtml = (await readIfExists('public/reset-password.html')) || '';
+check('reset-password.html exists with password form', resetHtml.includes('كلمة المرور الجديدة'));
+check('reset-password.html has no inline <script> blocks', !/<script>[\s\S]*?<\/script>/i.test(resetHtml.replace(/<script\s+src="[^"]*"[^>]*><\/script>/gi, '')));
+check('reset-password.html references external JS', resetHtml.includes('src="/js/reset-password.js"'));
+
+const resetJs = (await readIfExists('public/js/reset-password.js')) || '';
+check('reset-password.js calls /api/reset-password', resetJs.includes('/api/reset-password'));
+
+const confirmDelHtml = (await readIfExists('public/confirm-deletion.html')) || '';
+check('confirm-deletion.html exists with DELETE confirmation', confirmDelHtml.includes('DELETE'));
+check('confirm-deletion.html has no inline <script> blocks', !/<script>[\s\S]*?<\/script>/i.test(confirmDelHtml.replace(/<script\s+src="[^"]*"[^>]*><\/script>/gi, '')));
+check('confirm-deletion.html references external JS', confirmDelHtml.includes('src="/js/confirm-deletion.js"'));
+
+const confirmDelJs = (await readIfExists('public/js/confirm-deletion.js')) || '';
+check('confirm-deletion.js calls /api/confirm-deletion', confirmDelJs.includes('/api/confirm-deletion'));
+
+check(
+  'vercel.json rewrites /reset-password and /confirm-deletion',
+  /"source"\s*:\s*"\/reset-password"/.test(vercelConfig) && /"source"\s*:\s*"\/confirm-deletion"/.test(vercelConfig),
+);
+
+check(
+  'delete-account.html includes support email and recovery flow',
+  deleteHtml.includes('support@veloxai.app'),
+);
+check(
+  'delete-account.html has no inline <script> blocks',
+  !/<script>[\s\S]*?<\/script>/i.test(deleteHtml.replace(/<script\s+src="[^"]*"[^>]*><\/script>/gi, '')),
+);
+check(
+  'delete-account.html references external JS',
+  deleteHtml.includes('src="/js/delete-account.js"'),
+);
+
+const deleteAccountJs = (await readIfExists('public/js/delete-account.js')) || '';
+check(
+  'delete-account.js calls recovery and deletion APIs',
+  deleteAccountJs.includes('/api/request-recovery') && deleteAccountJs.includes('/api/request-deletion'),
+);
+
+check(
+  'App.tsx includes forgot-password link and email management in settings',
+  appSource.includes('نسيت كلمة المرور') && appSource.includes('/api/profile') && appSource.includes('البريد الخارجي'),
+);
+
+const envExampleNew = (await readIfExists('.env.example')) || '';
+check(
+  '.env.example includes RESEND_API_KEY and MAIL_FROM',
+  envExampleNew.includes('RESEND_API_KEY') && envExampleNew.includes('MAIL_FROM'),
+);
+check(
+  '.env.example does not contain real secret values',
+  !envExampleNew.includes('re_') || envExampleNew.includes('YOUR_RESEND_API_KEY'),
+);
+
+const mailerSource = (await readIfExists('api/lib/mailer.ts')) || '';
+check('mailer.ts uses Resend API and is fail-closed', mailerSource.includes('api.resend.com') && mailerSource.includes('not_configured'));
+
+check(
+  'account_tokens hash constraint enforces SHA-256 length (64 chars)',
+  /constraint account_tokens_hash_len check \(length\(token_hash\) = 64\)/i.test(profilesSql),
+);
+
+check(
+  'account_tokens type constraint limits to recovery/deletion/email_verification',
+  /constraint account_tokens_type_ck check \(token_type in \('recovery', 'deletion', 'email_verification'\)\)/i.test(profilesSql),
+);
+
+// ---------- CSP: no unsafe-inline in script-src ----------
+
+check(
+  'vercel.json CSP uses script-src \'self\' without unsafe-inline',
+  /script-src\s+'self'/.test(vercelConfig) && !/script-src[^;]*unsafe-inline/.test(vercelConfig),
+);
+
+// ---------- APP_URL dynamic link construction ----------
+
+const requestRecoverySource = (await readIfExists('api/request-recovery.ts')) || '';
+const requestDeletionSource = (await readIfExists('api/request-deletion.ts')) || '';
+check(
+  'request-recovery.ts builds reset URL from APP_URL env var',
+  requestRecoverySource.includes('process.env.APP_URL') && requestRecoverySource.includes('${APP_URL}/reset-password'),
+);
+check(
+  'request-deletion.ts builds confirm URL from APP_URL env var',
+  requestDeletionSource.includes('process.env.APP_URL') && requestDeletionSource.includes('${APP_URL}/confirm-deletion'),
+);
+check(
+  'request-recovery.ts strips trailing slashes from APP_URL',
+  requestRecoverySource.includes('.replace(/\\/+$/, \'\')'),
+);
+check(
+  'request-deletion.ts strips trailing slashes from APP_URL',
+  requestDeletionSource.includes('.replace(/\\/+$/, \'\')'),
+);
+
+// ---------- Cold start: no auto-restore of last active chat ----------
+
+check(
+  'App.tsx initializes activeSessionId as null (new chat on cold start)',
+  appSource.includes("const [activeSessionId, setActiveSessionId] = useState<string | null>(null)"),
+);
 
 // ---------- summary ----------
 

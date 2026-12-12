@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Velox AI — حذف الحساب والبيانات</title>
+<meta name="description" content="احذف حساب Velox AI وجميع بياناتك المرتبطة نهائياً، أو اطلب الحذف عبر الدعم." />
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #101418; color: #e5e7eb; font-family: "Segoe UI", Tahoma, Arial, sans-serif; line-height: 1.9; }
+  main { max-width: 640px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 28px 0 8px; color: #34d399; }
+  p, li, label { font-size: 14px; color: #cbd5e1; }
+  ul { padding-inline-start: 20px; margin: 8px 0; }
+  .card { border: 1px solid #26313d; background: #171d24; border-radius: 14px; padding: 14px 16px; margin-top: 12px; }
+  .warn { border-color: #7f2d2d; }
+  input, textarea { width: 100%; margin-top: 6px; margin-bottom: 12px; background: #0d1218; border: 1px solid #26313d; border-radius: 10px; padding: 10px 12px; color: #e5e7eb; font-size: 14px; }
+  button { background: #dc2626; color: #fff; border: 0; border-radius: 10px; padding: 10px 18px; font-size: 14px; font-weight: 700; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .secondary { background: #1f2937; }
+  #msg { margin-top: 14px; font-size: 14px; }
+  a { color: #34d399; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>حذف حساب Velox AI وبياناتك</h1>
+  <p>هذه الصفحة مخصصة لطلب حذف حسابك وجميع البيانات المرتبطة به وفق سياسة Google Play لحذف الحساب والبيانات. يمكنك الحذف مباشرة هنا بعد تسجيل الدخول، أو طلب الحذف عبر نموذج الدعم أسفله، أو من داخل التطبيق (الإعدادات ← حذف الحساب نهائياً).</p>
+
+  <div class="card warn">
+    <h2 style="margin-top:0;color:#f87171">الحذف الفوري بعد تسجيل الدخول</h2>
+    <p>سجّل الدخول بحسابك الحالي ثم أكّد الحذف بكلمة المرور. سيُحذف حسابك وكل بياناته (المحادثات السحابية، المهام المجدولة، اشتراكات الإشعارات، البلاغات) <strong>نهائياً ولا يمكن التراجع عنه</strong>. تُمسح البيانات المحلية على هذا الجهاز أيضاً بعد نجاح الحذف.</p>
+    <div id="loginBox">
+      <label>اسم المستخدم<br /><input id="username" autocomplete="username" placeholder="اسم المستخدم" /></label>
+      <label>كلمة المرور<br /><input id="password" type="password" autocomplete="current-password" placeholder="كلمة المرور" /></label>
+      <button type="button" id="loginBtn" class="secondary">تسجيل الدخول</button>
+    </div>
+    <div id="deleteBox" class="hidden">
+      <label>أعد إدخال كلمة المرور للتأكيد<br /><input id="confirmPassword" type="password" autocomplete="current-password" placeholder="كلمة المرور" /></label>
+      <label>اكتب DELETE للتأكيد<br /><input id="confirmText" placeholder="DELETE" dir="ltr" style="text-align:left" /></label>
+      <button type="button" id="deleteBtn">حذف الحساب نهائياً</button>
+    </div>
+    <p id="msg" role="status"></p>
+  </div>
+
+  <h2>إذا نسيت كلمة المرور</h2>
+  <p>يمكنك طلب رابط لإعادة تعيين كلمة المرور أو لحذف الحساب حتى بدون القدرة على تسجيل الدخول. أدخل اسم المستخدم في النموذج أدناه وسنرسل لك رسالة بريد إلكتروني (إذا كان حسابك مرتبطاً ببريد خارجي) بالتعليمات.</p>
+  <div class="card" id="recoveryCard">
+    <label>اسم المستخدم لاستعادة الحساب أو حذفه<br /><input id="recoveryUsername" autocomplete="username" placeholder="اسم المستخدم" dir="ltr" style="text-align:left" /></label>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" id="recoveryBtn" class="secondary" style="background:#065f46">إرسال رابط استعادة كلمة المرور</button>
+      <button type="button" id="deletionReqBtn" class="secondary" style="background:#7f2d2d">إرسال رابط حذف الحساب</button>
+    </div>
+    <p id="recoveryMsg" style="margin-top:10px;font-size:13px"></p>
+  </div>
+  <p style="font-size:12px;color:#64748b">إذا لم تكن قد ربطت بريداً خارجياً بحسابك ولم تعد تتذكر كلمة المرور، تواصل مع فريق الدعم على <a href="mailto:support@veloxai.app" style="color:#34d399">support@veloxai.app</a> وسنساعدك في حذف حسابك يدوياً.</p>
+
+  <h2>ما الذي يُحذف؟</h2>
+  <ul>
+    <li>حساب Supabase Auth بالكامل (بيانات الدخول).</li>
+    <li>المحادثات السحابية المرتبطة بحسابك.</li>
+    <li>المهام المجدولة ونتائجها.</li>
+    <li>اشتراكات الإشعارات (Web Push).</li>
+    <li>بلاغات المحتوى التي أرسلتها.</li>
+  </ul>
+  <p>اطّلع أيضاً على <a href="/privacy">سياسة الخصوصية</a> الكاملة.</p>
+</main>
+<script src="/js/delete-account.js" defer></script>
+</body>
+</html>

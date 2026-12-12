@@ -19,6 +19,9 @@ android {
     defaultConfig {
         applicationId "com.veloxai.app"
         minSdkVersion rootProject.ext.minSdkVersion
+        // Explicit: Google Play reads the merged manifest, and AGP's implicit
+        // default (compileSdk) must never be relied on for targetSdk.
+        targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
