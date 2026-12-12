@@ -18,6 +18,9 @@ jobs:
 
       - run: npm install --legacy-peer-deps
 
+      - name: Build web app
+        run: npm run build
+
       - run: npm run desktop:build
 
       - name: Package desktop build as zip
