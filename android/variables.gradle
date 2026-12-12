@@ -1,6 +1,11 @@
 ext {
     minSdkVersion = 26
-    compileSdkVersion = 36
+    compileSdkVersion = 37
+    # Minimum platform the runner must have installed (android-37). Keep in
+    # sync with the "Install Android SDK platform 37" step in
+    # .github/workflows/build-apk.yml so CI never compiles against a missing
+    # platform. targetSdkVersion stays at 36 (Google Play requirement).
+    compileSdkPlatform = 37
     targetSdkVersion = 36
     androidxActivityVersion = '1.13.0'
     androidxAppCompatVersion = '1.8.0'
