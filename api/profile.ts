@@ -15,9 +15,9 @@ import {
   generateToken, hashToken, callSupabase, supabaseRestHeaders, supabaseAdminHeaders,
   globalRateLimit, ipBucketLimited, type IpBucket,
   TOKEN_EXPIRY_SECONDS,
-} from './lib/supabase-helpers.js';
-import { sendMail } from './lib/mailer.js';
-import { verificationEmail } from './lib/email-templates.js';
+} from './_lib/supabase-helpers.js';
+import { sendMail } from './_lib/mailer.js';
+import { verificationEmail } from './_lib/email-templates.js';
 
 const SUPABASE_URL = resolveSupabaseUrl();
 const ANON_KEY = readAnonKey();
@@ -228,7 +228,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   // Send verification email
-  const verifyUrl = `${APP_URL}/api/verify-email?token=${rawToken}`;
+  const verifyUrl = `${APP_URL}/verify-email?token=${rawToken}`;
   const html = verificationEmail({ verifyUrl, expiresInMinutes: TOKEN_EXPIRY_SECONDS / 60 });
   const mailResult = await sendMail({ to: newEmail, subject: 'تأكيد البريد الإلكتروني — Velox AI', html });
 

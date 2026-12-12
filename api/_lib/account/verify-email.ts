@@ -1,16 +1,19 @@
 // /api/verify-email — POST: confirm email verification token and activate the pending email.
 //
 // Body: { token: string }
-// Atomically consumes the token (advisory lock + consumed_at IS NULL guard). On success,
-// moves pending_email → external_email, sets email_verified_at = now(), clears pending_email.
-// The old verified email (if any) is preserved until this succeeds.
+// Atomically consumes the token and activates pending_email inside a single
+// PostgreSQL transaction (consume_and_verify_email RPC: advisory lock + profile
+// row lock FOR UPDATE + consumed_at IS NULL guard). Any failure after the token
+// update rolls the whole transaction back, so the token is never burned without
+// activating the email. The old verified email (if any) is untouched until the
+// RPC succeeds.
 
 import {
   type VercelRequest, type VercelResponse,
   resolveSupabaseUrl, readServiceRoleKey,
   parseBody, hashToken, setCommonHeaders,
-  callSupabase, supabaseRestHeaders,
-} from './lib/supabase-helpers.js';
+  callSupabase,
+} from '../supabase-helpers.js';
 
 const SUPABASE_URL = resolveSupabaseUrl();
 const SERVICE_ROLE_KEY = readServiceRoleKey();
@@ -50,9 +53,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   const { user_id: userId } = tokenLookup.data[0];
 
-  // Atomic consume
-  const consumeResult = await callSupabase(
-    `${SUPABASE_URL}/rest/v1/rpc/consume_account_token`,
+  // Atomic consume + activate (single transaction; see
+  // supabase/migrations/20261212180000_atomic_verify_email.sql). Token problems
+  // surface as P0001 exceptions whose DETAIL distinguishes the two 400 cases;
+  // any other failure rolls back instead of burning the token.
+  const rpcResult = await callSupabase(
+    `${SUPABASE_URL}/rest/v1/rpc/consume_and_verify_email`,
     {
       method: 'POST',
       headers: {
@@ -60,48 +66,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         Authorization: `Bearer ${SERVICE_ROLE_KEY}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ p_hash: tokenHash, p_type: 'email_verification', p_user_id: userId }),
+      body: JSON.stringify({ p_hash: tokenHash, p_user_id: userId }),
     },
   );
 
-  if (!consumeResult?.ok || !consumeResult.data) {
-    return res.status(400).json({ error: 'رمز التحقق غير صالح أو مستخدم مسبقاً.' });
-  }
-
-  // Get the profile to read pending_email
-  const profileResult = await callSupabase(
-    `${SUPABASE_URL}/rest/v1/user_profiles?user_id=eq.${encodeURIComponent(userId)}&select=pending_email`,
-    {
-      method: 'GET',
-      headers: { apikey: SERVICE_ROLE_KEY, Authorization: `Bearer ${SERVICE_ROLE_KEY}`, Accept: 'application/json' },
-    },
-  );
-
-  const pendingEmail = profileResult?.ok && Array.isArray(profileResult.data) && profileResult.data.length > 0
-    ? profileResult.data[0]?.pending_email
-    : null;
-
-  if (!pendingEmail || typeof pendingEmail !== 'string') {
-    return res.status(400).json({ error: 'لا يوجد بريد قيد التحقق.' });
-  }
-
-  // Activate: set external_email = pending_email, email_verified_at = now(), clear pending_email
-  const updateResult = await callSupabase(
-    `${SUPABASE_URL}/rest/v1/user_profiles?user_id=eq.${encodeURIComponent(userId)}`,
-    {
-      method: 'PATCH',
-      headers: supabaseRestHeaders(SERVICE_ROLE_KEY),
-      body: JSON.stringify({
-        external_email: pendingEmail,
-        email_verified_at: new Date().toISOString(),
-        pending_email: null,
-        updated_at: new Date().toISOString(),
-      }),
-    },
-  );
-
-  if (!updateResult?.ok) {
-    console.error('[api/verify-email] profile update failed:', updateResult?.status);
+  if (!rpcResult?.ok) {
+    const detail = typeof rpcResult?.data?.details === 'string' ? rpcResult.data.details : '';
+    const message = typeof rpcResult?.data?.message === 'string' ? rpcResult.data.message : '';
+    if (detail.includes('NO_PENDING_EMAIL') || message.includes('no pending email')) {
+      return res.status(400).json({ error: 'لا يوجد بريد قيد التحقق.' });
+    }
+    if (detail.includes('TOKEN_INVALID') || message.includes('invalid, expired, or already consumed')) {
+      return res.status(400).json({ error: 'رمز التحقق غير صالح أو مستخدم مسبقاً.' });
+    }
+    console.error('[api/verify-email] atomic activation failed:', rpcResult?.status);
     return res.status(500).json({ error: 'تعذّر تفعيل البريد. أعد المحاولة.' });
   }
 

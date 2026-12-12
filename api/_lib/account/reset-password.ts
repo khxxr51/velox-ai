@@ -12,7 +12,7 @@ import {
   setCommonHeaders, hashToken,
   callSupabase, supabaseRestHeaders, supabaseAdminHeaders,
   ipBucketLimited, type IpBucket,
-} from './lib/supabase-helpers.js';
+} from '../supabase-helpers.js';
 
 const SUPABASE_URL = resolveSupabaseUrl();
 const SERVICE_ROLE_KEY = readServiceRoleKey();

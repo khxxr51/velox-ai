@@ -13,9 +13,9 @@ import {
   callSupabase, supabaseRestHeaders, supabaseAdminHeaders,
   globalRateLimit, ipBucketLimited, type IpBucket,
   TOKEN_EXPIRY_SECONDS, UNIFORM_RESPONSE,
-} from './lib/supabase-helpers.js';
-import { sendMail } from './lib/mailer.js';
-import { recoveryEmail } from './lib/email-templates.js';
+} from '../supabase-helpers.js';
+import { sendMail } from '../mailer.js';
+import { recoveryEmail } from '../email-templates.js';
 
 const SUPABASE_URL = resolveSupabaseUrl();
 const ANON_KEY = readAnonKey();

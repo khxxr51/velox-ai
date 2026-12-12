@@ -11,10 +11,46 @@
     }
   ],
   "rewrites": [
-    { "source": "/privacy", "destination": "/privacy.html" },
-    { "source": "/delete-account", "destination": "/delete-account.html" },
-    { "source": "/reset-password", "destination": "/reset-password.html" },
-    { "source": "/confirm-deletion", "destination": "/confirm-deletion.html" }
+    {
+      "source": "/privacy",
+      "destination": "/privacy.html"
+    },
+    {
+      "source": "/delete-account",
+      "destination": "/delete-account.html"
+    },
+    {
+      "source": "/reset-password",
+      "destination": "/reset-password.html"
+    },
+    {
+      "source": "/confirm-deletion",
+      "destination": "/confirm-deletion.html"
+    },
+    {
+      "source": "/verify-email",
+      "destination": "/verify-email.html"
+    },
+    {
+      "source": "/api/confirm-deletion",
+      "destination": "/api/account?action=confirm-deletion"
+    },
+    {
+      "source": "/api/verify-email",
+      "destination": "/api/account?action=verify-email"
+    },
+    {
+      "source": "/api/reset-password",
+      "destination": "/api/account?action=reset-password"
+    },
+    {
+      "source": "/api/request-recovery",
+      "destination": "/api/account?action=request-recovery"
+    },
+    {
+      "source": "/api/request-deletion",
+      "destination": "/api/account?action=request-deletion"
+    }
   ],
   "headers": [
     {

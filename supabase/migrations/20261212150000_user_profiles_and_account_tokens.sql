@@ -129,8 +129,8 @@ grant execute on function public.consume_account_token(text, text, uuid) to serv
 -- function so recovery/deletion limits don't share counters with chat/auth.
 
 create or replace function public.check_account_rate_limit(
-  p_key           text,
-  p_limit         integer,
+  p_key            text,
+  p_limit          integer,
   p_window_seconds integer
 )
 returns boolean
@@ -139,23 +139,38 @@ security definer
 set search_path = public
 as $$
 declare
-  v_now    bigint;
-  v_window bigint;
+  v_now    timestamptz;
+  v_window interval;
+  v_count  integer;
 begin
-  if length(p_key) > 120 then
-    raise exception 'rate limit key too long (max 120)';
+  if p_key is null
+     or length(btrim(p_key)) = 0
+     or length(p_key) > 120
+     or p_limit is null
+     or p_limit <= 0
+     or p_window_seconds is null
+     or p_window_seconds <= 0 then
+    raise exception 'invalid_rate_limit_params' using errcode = '22023';
   end if;
 
-  v_now    := (extract(epoch from now()) * 1000)::bigint;
-  v_window := (p_window_seconds * 1000)::bigint;
+  perform pg_advisory_xact_lock(hashtextextended(p_key, 0));
+  v_now    := clock_timestamp();
+  v_window := make_interval(secs => p_window_seconds);
 
-  delete from public.rate_limits
-  where key = p_key and (v_now - created_ms) > v_window;
+  insert into public.rate_limits as rl (key, window_start, count)
+  values (p_key, v_now, 1)
+  on conflict (key) do update
+    set count = case
+          when rl.window_start + v_window <= v_now then 1
+          else rl.count + 1
+        end,
+        window_start = case
+          when rl.window_start + v_window <= v_now then v_now
+          else rl.window_start
+        end
+  returning rl.count into v_count;
 
-  insert into public.rate_limits (key, created_ms)
-  values (p_key, v_now);
-
-  return (select count(*) from public.rate_limits where key = p_key) <= p_limit;
+  return v_count <= p_limit;
 end;
 $$;
 

@@ -24,3 +24,6 @@ desktop-dist/
 
 # Local Supabase test scripts — never commit
 supabase/tests/
+
+# Local database backups — never commit
+backups/

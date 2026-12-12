@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Velox AI — تأكيد البريد الإلكتروني</title>
+<meta name="description" content="أكّد ملكية بريدك الإلكتروني باستخدام رمز التحقق." />
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #101418; color: #e5e7eb; font-family: "Segoe UI", Tahoma, Arial, sans-serif; line-height: 1.9; }
+  main { max-width: 480px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; text-align: center; }
+  .subtitle { text-align: center; color: #94a3b8; font-size: 13px; margin-bottom: 24px; }
+  .card { border: 1px solid #26313d; background: #171d24; border-radius: 14px; padding: 24px 20px; }
+  label { font-size: 13px; color: #cbd5e1; display: block; margin-bottom: 4px; }
+  input { width: 100%; margin-bottom: 14px; background: #0d1218; border: 1px solid #26313d; border-radius: 10px; padding: 10px 12px; color: #e5e7eb; font-size: 14px; }
+  input:focus { outline: none; border-color: #34d399; }
+  button { width: 100%; background: #10b981; color: #fff; border: 0; border-radius: 10px; padding: 12px 18px; font-size: 15px; font-weight: 700; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  #msg { margin-top: 14px; font-size: 13px; text-align: center; }
+  .success { color: #34d399; }
+  .error { color: #f87171; }
+  .brand { text-align: center; margin-bottom: 20px; }
+  .brand span { font-size: 26px; font-weight: bold; color: #34d399; }
+  a { color: #34d399; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand"><span>Velox AI</span></div>
+  <h1>تأكيد البريد الإلكتروني</h1>
+  <p class="subtitle">أكّد ملكية بريدك الإلكتروني لتفعيله على حسابك.</p>
+
+  <div class="card">
+    <div id="formBox">
+      <p class="warn-text" id="introText">سيتم تأكيد بريدك الإلكتروني وتفعيله على حسابك.</p>
+      <button type="button" id="submitBtn">تأكيد البريد الإلكتروني</button>
+      <p id="msg" role="status"></p>
+    </div>
+    <div id="successBox" class="hidden" style="text-align:center">
+      <p class="success">تم تأكيد بريدك الإلكتروني وتفعيله بنجاح ✓</p>
+      <p style="color:#94a3b8;font-size:13px">يمكنك الآن <a href="/">العودة إلى التطبيق</a>.</p>
+    </div>
+    <div id="invalidBox" class="hidden" style="text-align:center">
+      <p class="error" style="font-size:15px;font-weight:bold">رابط غير صالح أو منتهي الصلاحية</p>
+      <p style="color:#94a3b8;font-size:13px">يمكنك طلب <a href="/delete-account">رابط جديد</a> من صفحة حذف الحساب.</p>
+    </div>
+  </div>
+</main>
+<script src="/js/verify-email.js" defer></script>
+</body>
+</html>
