@@ -12,11 +12,15 @@ import android.util.Log;
  * Schedules one-shot task alarms on AlarmManager.setAlarmClock.
  *
  * setAlarmClock is the strongest alarm type: it is exempt from Doze/app-standby,
- * survives swipe-away (the receiver is a manifest BroadcastReceiver), wakes the
- * screen, and displays an alarm affordance. The Capacitor LocalNotifications
- * plugin path (setExactAndAllowWhileIdle) can be deferred/killed on some OEM
- * builds after the app is swiped away, which is why production reminders use
- * this scheduler and only fall back to LocalNotifications when it is unavailable.
+ * survives swipe-away, wakes the screen, and displays an alarm affordance.
+ * The alarm target is a foreground service (VeloxAlarmService), not a
+ * broadcast receiver: on several OEM builds (e.g. Infinix XOS) a
+ * PendingIntent.getBroadcast alarm cannot start a fresh process after the
+ * task is swiped away, while setAlarmClock + getForegroundService can. The
+ * Capacitor LocalNotifications plugin path (setExactAndAllowWhileIdle) can
+ * also be deferred/killed on those builds, which is why production reminders
+ * use this scheduler and only fall back to LocalNotifications when it is
+ * unavailable.
  */
 public final class VeloxAlarmScheduler {
 
@@ -52,17 +56,12 @@ public final class VeloxAlarmScheduler {
                     (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
             if (alarms == null) return false;
 
-            Intent intent = new Intent(context, VeloxAlarmReceiver.class);
-            intent.setAction(VeloxAlarmReceiver.ACTION_FIRE);
-            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-            intent.putExtra(VeloxAlarmReceiver.EXTRA_ID, id);
-            intent.putExtra(VeloxAlarmReceiver.EXTRA_TITLE, title);
-            intent.putExtra(VeloxAlarmReceiver.EXTRA_BODY, body);
-            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                flags |= PendingIntent.FLAG_IMMUTABLE;
-            }
-            PendingIntent pending = PendingIntent.getBroadcast(context, id, intent, flags);
+            Intent intent = new Intent(context, VeloxAlarmService.class);
+            intent.setAction(VeloxAlarmService.ACTION_FIRE);
+            intent.putExtra(VeloxAlarmService.EXTRA_ID, id);
+            intent.putExtra(VeloxAlarmService.EXTRA_TITLE, title);
+            intent.putExtra(VeloxAlarmService.EXTRA_BODY, body);
+            PendingIntent pending = pendingIntent(context, id, intent);
             alarms.setAlarmClock(new AlarmManager.AlarmClockInfo(effectiveTriggerAtMs, pending), pending);
             Log.i(TAG, "setAlarmClock id=" + id + " requested=" + triggerAtMs
                     + " effective=" + effectiveTriggerAtMs
@@ -80,17 +79,29 @@ public final class VeloxAlarmScheduler {
             AlarmManager alarms =
                     (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
             if (alarms == null) return false;
-            Intent intent = new Intent(context, VeloxAlarmReceiver.class);
-            intent.setAction(VeloxAlarmReceiver.ACTION_FIRE);
-            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                flags |= PendingIntent.FLAG_IMMUTABLE;
-            }
-            PendingIntent pending = PendingIntent.getBroadcast(context, id, intent, flags);
+            Intent intent = new Intent(context, VeloxAlarmService.class);
+            intent.setAction(VeloxAlarmService.ACTION_FIRE);
+            PendingIntent pending = pendingIntent(context, id, intent);
             alarms.cancel(pending);
             return true;
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    /**
+     * Alarm target as a foreground service. getForegroundService exists since
+     * API 26 (the app minSdk), so it is always available here; getService is
+     * kept as the defensive fallback for any OEM quirk on the hand-off.
+     */
+    private static PendingIntent pendingIntent(Context context, int id, Intent intent) {
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return PendingIntent.getForegroundService(context, id, intent, flags);
+        }
+        return PendingIntent.getService(context, id, intent, flags);
     }
 }

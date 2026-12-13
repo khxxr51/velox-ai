@@ -8,6 +8,7 @@
 -keep class com.veloxai.app.VeloxKeystorePlugin { *; }
 -keep class com.veloxai.app.VeloxAlarmPlugin { *; }
 -keep class com.veloxai.app.VeloxAlarmReceiver { public <init>(...); }
+-keep class com.veloxai.app.VeloxAlarmService { public <init>(...); }
 -keep class com.veloxai.app.VeloxAlarmScheduler { *; }
 -keep @com.getcapacitor.annotation.CapacitorPlugin class * { *; }
 -keepclassmembers class * {

@@ -83,17 +83,16 @@ public class VeloxAlarmPlugin extends Plugin {
             boolean canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
                     || (alarms != null && alarms.canScheduleExactAlarms());
 
-            Intent intent = new Intent(context, VeloxAlarmReceiver.class);
-            intent.setAction(VeloxAlarmReceiver.ACTION_FIRE);
-            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-            intent.putExtra(VeloxAlarmReceiver.EXTRA_ID, id);
-            intent.putExtra(VeloxAlarmReceiver.EXTRA_TITLE, title);
-            intent.putExtra(VeloxAlarmReceiver.EXTRA_BODY, body);
+            Intent intent = new Intent(context, VeloxAlarmService.class);
+            intent.setAction(VeloxAlarmService.ACTION_FIRE);
+            intent.putExtra(VeloxAlarmService.EXTRA_ID, id);
+            intent.putExtra(VeloxAlarmService.EXTRA_TITLE, title);
+            intent.putExtra(VeloxAlarmService.EXTRA_BODY, body);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 flags |= PendingIntent.FLAG_IMMUTABLE;
             }
-            PendingIntent pending = PendingIntent.getBroadcast(context, id, intent, flags);
+            PendingIntent pending = foregroundServicePendingIntent(context, id, intent, flags);
             // Android clock anchored: the delay is measured from Android's own
             // now, never from a JS/server timestamp that may drift minutes.
             long triggerAt = System.currentTimeMillis() + delayMs;
@@ -126,13 +125,13 @@ public class VeloxAlarmPlugin extends Plugin {
             int id = idValue;
             Context context = getContext();
             AlarmManager alarms = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-            Intent intent = new Intent(context, VeloxAlarmReceiver.class);
-            intent.setAction(VeloxAlarmReceiver.ACTION_FIRE);
+            Intent intent = new Intent(context, VeloxAlarmService.class);
+            intent.setAction(VeloxAlarmService.ACTION_FIRE);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 flags |= PendingIntent.FLAG_IMMUTABLE;
             }
-            PendingIntent pending = PendingIntent.getBroadcast(context, id, intent, flags);
+            PendingIntent pending = foregroundServicePendingIntent(context, id, intent, flags);
             if (alarms != null) {
                 alarms.cancel(pending);
             }
@@ -157,5 +156,13 @@ public class VeloxAlarmPlugin extends Plugin {
         result.put("sdkInt", Build.VERSION.SDK_INT);
         result.put("nowMs", System.currentTimeMillis());
         call.resolve(result);
+    }
+
+    /** Alarm target as a foreground service (see VeloxAlarmScheduler). */
+    private static PendingIntent foregroundServicePendingIntent(Context context, int id, Intent intent, int flags) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return PendingIntent.getForegroundService(context, id, intent, flags);
+        }
+        return PendingIntent.getService(context, id, intent, flags);
     }
 }
