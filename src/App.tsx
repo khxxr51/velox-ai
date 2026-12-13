@@ -973,33 +973,17 @@ function proxyErrorMessage(data: AuthSessionPayload | null, status: number): str
 }
 
 function VeloxLogo({ size = 28 }: { size?: number }) {
-  const gradientId = `velox-grad-${React.useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   return (
-    <svg
+    <img
+      src="icons/icon-192.png"
+      alt=""
+      aria-hidden="true"
       width={size}
       height={size}
-      viewBox="0 0 48 48"
-      fill="none"
-      aria-hidden="true"
-      className="shrink-0 drop-shadow-sm drop-shadow-emerald-500/20"
-    >
-      <defs>
-        <linearGradient id={gradientId} x1="7" y1="4" x2="41" y2="44" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#34D399" />
-          <stop offset="0.55" stopColor="#10B981" />
-          <stop offset="1" stopColor="#0D9488" />
-        </linearGradient>
-      </defs>
-      <rect width="48" height="48" rx="13" fill={`url(#${gradientId})`} />
-      <path
-        d="M13.5 15.5 24 34l10.5-18.5"
-        stroke="#ffffff"
-        strokeWidth="5.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <circle cx="35.5" cy="12.5" r="2.6" fill="#ffffff" fillOpacity="0.85" />
-    </svg>
+      draggable={false}
+      className="shrink-0 rounded-full object-cover"
+      style={{ width: size, height: size }}
+    />
   );
 }
 
@@ -1256,6 +1240,9 @@ async function ensureNativeNotificationChannel(): Promise<boolean> {
         visibility: 1,
         lights: true,
         vibration: true,
+        // Omitted sound='' would stay silent; the platform default sound
+        // must be explicit for this maximum-importance channel.
+        sound: 'default',
       }),
       10_000,
     );
@@ -1285,6 +1272,18 @@ async function requestNativeNotificationPermission(): Promise<boolean> {
   }
 }
 
+async function ensureNativeNotificationsReady(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const perm = await withTimeout(LocalNotifications.checkPermissions(), 10_000);
+    if (perm.display !== 'granted' && !(await requestNativeNotificationPermission())) return false;
+  } catch {
+    return false;
+  }
+  await ensureNativeNotificationChannel();
+  return (await checkNativeExactAlarm()) === 'granted';
+}
+
 async function showNativeNotification(id: number, title: string, body: string): Promise<boolean> {
   const outcome = await scheduleNativeNotification({ id, title, body });
   return outcome.ok;
@@ -1307,6 +1306,7 @@ async function scheduleNativeNotification(input: {
     if (!isTimed) {
       // Immediate delivery: never force an AlarmManager schedule. allowWhileIdle
       // only has meaning on AlarmManager-backed (timed) notifications.
+      await ensureNativeNotificationChannel();
       const result = await withTimeout(
         LocalNotifications.schedule({
           notifications: [{
@@ -1333,6 +1333,7 @@ async function scheduleNativeNotification(input: {
       logNativeNotification('schedule-timed', `id=${input.id} blocked: exact_alarm=denied`);
       return { ok: false, reason: 'exact-denied' };
     }
+    await ensureNativeNotificationChannel();
     const result = await withTimeout(
       LocalNotifications.schedule({
         notifications: [{
@@ -1343,6 +1344,7 @@ async function scheduleNativeNotification(input: {
           smallIcon: 'ic_stat_velox',
           foreground: true,
           isExactNotification: true,
+          isExactMandatory: true,
           schedule: { at: scheduledAt, allowWhileIdle: true },
         }],
       }),
@@ -1432,9 +1434,16 @@ async function cancelNativeReminder(taskId: string): Promise<void> {
 
 async function scheduleNativeTaskReminder(task: ScheduledTask): Promise<NativeScheduleOutcome | null> {
   if (!isNativeAndroid() || !isNativeNotificationsEnabled() || !task.is_active || !task.next_run_at) return null;
+  if (!(await ensureNativeNotificationsReady())) return { ok: false, reason: 'exact-denied' };
   const at = new Date(task.next_run_at);
   if (Number.isNaN(at.getTime()) || at.getTime() <= Date.now()) return null;
-  if (readNativeReminderSchedule()[task.id] === task.next_run_at) return { ok: true, exact: true };
+  // Self-heal a stale local record after revoke/reinstall by verifying pending alarms.
+  if (readNativeReminderSchedule()[task.id] === task.next_run_at) {
+    try {
+      const pending = await withTimeout(LocalNotifications.getPending(), 10_000);
+      if (pending.notifications.some((n) => n.id === nativeReminderId(task.id))) return { ok: true, exact: true };
+    } catch {}
+  }
   const outcome = await scheduleNativeNotification({
     id: nativeReminderId(task.id),
     title: task.title,
@@ -1447,6 +1456,7 @@ async function scheduleNativeTaskReminder(task: ScheduledTask): Promise<NativeSc
 
 async function syncNativeTaskReminders(taskList: ScheduledTask[]): Promise<void> {
   if (!isNativeAndroid() || !isNativeNotificationsEnabled()) return;
+  if (!(await ensureNativeNotificationsReady())) return;
   await ensureNativeNotificationChannel();
   const seen = new Set<string>();
   for (const task of taskList) {
@@ -2367,6 +2377,7 @@ export default function App() {
       const res = await tasksRequest<{ tasks: ScheduledTask[] }>('GET', '');
       if (startEpoch !== vaultEpochRef) return;
       if (!res.ok || !res.data?.tasks) return;
+      void syncNativeTaskReminders(res.data.tasks);
       const seen = getSeenRuns();
       for (const task of res.data.tasks) {
         if ((task.last_status === 'completed' || task.last_status === 'failed') && task.last_run_at) {
@@ -2406,7 +2417,7 @@ export default function App() {
             // server row (no-op for one-shot tasks, whose next_run_at is null).
             if (isNativeAndroid()) {
               void forgetNativeReminder(task.id);
-              void scheduleNativeTaskReminder(task);
+              void syncNativeTaskReminders(res.data.tasks);
             }
           }
         }

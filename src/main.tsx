@@ -44,23 +44,20 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
             boxShadow: '0 24px 60px rgba(0, 0, 0, 0.45)',
           }}
         >
-          <div
+          <img
+            src="icons/icon-192.png"
+            alt=""
+            width={56}
+            height={56}
             style={{
               width: '56px',
               height: '56px',
               margin: '0 auto 16px',
-              borderRadius: '16px',
-              background: 'linear-gradient(135deg, #34d399, #0d9488)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: '26px',
-              fontWeight: 700,
-              color: '#fff',
+              borderRadius: '50%',
+              display: 'block',
+              objectFit: 'cover',
             }}
-          >
-            V
-          </div>
+          />
           <h1 style={{ margin: '0 0 10px', fontSize: '19px', fontWeight: 700, color: '#f9fafb' }}>
             حدث خطأ غير متوقع
           </h1>
