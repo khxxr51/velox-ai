@@ -87,6 +87,9 @@ export interface VeloxAlarmPlugin {
   }>;
   cancelAlarm(options: { id: number }): Promise<{ id?: number; cancelled?: boolean }>;
   diagnose(): Promise<{ canPostNotifications?: boolean; canScheduleExactAlarms?: boolean; sdkInt?: number; nowMs?: number }>;
+  // Silent sticky foreground keep-alive (VeloxKeepAliveService).
+  startKeepAlive(): Promise<{ started?: boolean }>;
+  stopKeepAlive(): Promise<{ stopped?: boolean }>;
 }
 
 export const veloxAlarmPlugin = registerPlugin<VeloxAlarmPlugin>('VeloxAlarm');

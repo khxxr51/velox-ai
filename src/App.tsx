@@ -1571,6 +1571,7 @@ async function scheduleNativeTestNotification(): Promise<{ ok: boolean; pendingF
       10_000,
     );
     alarmClockOk = r?.scheduled === true;
+    if (alarmClockOk) void setNativeKeepAlive(true);
     lines.push(`VeloxAlarm.scheduleTestAlarm: scheduled=${alarmClockOk} canPost=${r?.canPostNotifications} canExact=${r?.canScheduleExactAlarms} triggerAtMs=${r?.triggerAtMs}`);
   } catch (e) {
     lines.push(`VeloxAlarm.scheduleTestAlarm خطأ: ${formatNotificationError(e)}`);
@@ -1620,22 +1621,44 @@ async function scheduleNativeTestNotification(): Promise<{ ok: boolean; pendingF
   return { ok, pendingFound, message: lines.join('\n') };
 }
 
+let keepAliveRunning = false;
+
+async function setNativeKeepAlive(wantRunning: boolean): Promise<void> {
+  if (!isNativeAndroid() || keepAliveRunning === wantRunning) return;
+  try {
+    if (wantRunning) await withTimeout(veloxAlarmPlugin.startKeepAlive(), 10_000);
+    else await withTimeout(veloxAlarmPlugin.stopKeepAlive(), 10_000);
+    keepAliveRunning = wantRunning;
+    logNativeNotification('keep-alive', wantRunning ? 'started' : 'stopped');
+  } catch (err) {
+    logNativeNotification('keep-alive', `want=${wantRunning} failed: ${formatNotificationError(err)}`);
+  }
+}
+
 async function syncNativeTaskReminders(taskList: ScheduledTask[]): Promise<void> {
-  if (!isNativeAndroid() || !isNativeNotificationsEnabled()) return;
+  if (!isNativeAndroid() || !isNativeNotificationsEnabled()) {
+    void setNativeKeepAlive(false);
+    return;
+  }
   if (!(await ensureNativeNotificationsReady())) return;
   await ensureNativeNotificationChannel();
   const seen = new Set<string>();
+  let hasFuture = false;
   for (const task of taskList) {
     seen.add(task.id);
     const scheduled = readNativeReminderSchedule()[task.id];
     const wanted = task.is_active && task.next_run_at ? task.next_run_at : null;
     if (wanted && scheduled && scheduled !== wanted) await cancelNativeReminder(task.id);
     else if (!wanted && scheduled) await cancelNativeReminder(task.id);
-    await scheduleNativeTaskReminder(task);
+    const outcome = await scheduleNativeTaskReminder(task);
+    if (outcome?.ok && wanted && new Date(wanted).getTime() > Date.now()) hasFuture = true;
   }
   for (const taskId of Object.keys(readNativeReminderSchedule())) {
     if (!seen.has(taskId)) await cancelNativeReminder(taskId);
   }
+  // Any armed future alarm (or a pending 10s test) keeps the silent service
+  // alive; with nothing armed it stops to save battery.
+  await setNativeKeepAlive(hasFuture);
 }
 
 function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
@@ -1833,6 +1856,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       // Native setAlarmClock alarms survive cancelAll — disarm each explicitly.
       for (const task of tasks) await cancelNativeAlarmClock(nativeReminderId(task.id));
       await cancelNativeAlarmClock(NATIVE_TEST_NOTIFICATION_ID);
+      await setNativeKeepAlive(false);
       try {
         localStorage.removeItem(`${NATIVE_NOTIFY_KEY}-reminders`);
       } catch {}

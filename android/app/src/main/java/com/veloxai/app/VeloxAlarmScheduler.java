@@ -63,6 +63,8 @@ public final class VeloxAlarmScheduler {
             intent.putExtra(VeloxAlarmService.EXTRA_BODY, body);
             PendingIntent pending = pendingIntent(context, id, intent);
             alarms.setAlarmClock(new AlarmManager.AlarmClockInfo(effectiveTriggerAtMs, pending), pending);
+            // Persist for reboot / swipe-away recovery (VeloxAlarmStore).
+            VeloxAlarmStore.save(context, id, effectiveTriggerAtMs, title, body);
             Log.i(TAG, "setAlarmClock id=" + id + " requested=" + triggerAtMs
                     + " effective=" + effectiveTriggerAtMs
                     + " now=" + System.currentTimeMillis()
@@ -71,6 +73,40 @@ public final class VeloxAlarmScheduler {
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    /**
+     * Re-creates every still-future saved alarm on AlarmManager. Called after
+     * reboot (VeloxBootReceiver) and from VeloxKeepAliveService.onTaskRemoved.
+     * Returns how many alarms were re-armed; expired entries are pruned.
+     */
+    public static int rearmAllSavedAlarms(Context context) {
+        if (context == null) return 0;
+        int rearmed = 0;
+        long now = System.currentTimeMillis();
+        for (VeloxAlarmStore.Alarm alarm : VeloxAlarmStore.loadAll(context)) {
+            if (alarm.atMs <= now) {
+                VeloxAlarmStore.remove(context, alarm.id);
+                continue;
+            }
+            try {
+                AlarmManager alarms =
+                        (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+                if (alarms == null) break;
+                Intent intent = new Intent(context, VeloxAlarmService.class);
+                intent.setAction(VeloxAlarmService.ACTION_FIRE);
+                intent.putExtra(VeloxAlarmService.EXTRA_ID, alarm.id);
+                intent.putExtra(VeloxAlarmService.EXTRA_TITLE, alarm.title);
+                intent.putExtra(VeloxAlarmService.EXTRA_BODY, alarm.body);
+                PendingIntent pending = pendingIntent(context, alarm.id, intent);
+                alarms.setAlarmClock(new AlarmManager.AlarmClockInfo(alarm.atMs, pending), pending);
+                rearmed++;
+            } catch (Exception e) {
+                Log.w(TAG, "rearm failed id=" + alarm.id, e);
+            }
+        }
+        Log.i(TAG, "rearmAllSavedAlarms rearmed=" + rearmed);
+        return rearmed;
     }
 
     public static boolean cancelExactAlarm(Context context, int id) {
@@ -83,6 +119,7 @@ public final class VeloxAlarmScheduler {
             intent.setAction(VeloxAlarmService.ACTION_FIRE);
             PendingIntent pending = pendingIntent(context, id, intent);
             alarms.cancel(pending);
+            VeloxAlarmStore.remove(context, id);
             return true;
         } catch (Exception ignored) {
             return false;

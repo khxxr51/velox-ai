@@ -100,6 +100,7 @@ public class VeloxAlarmPlugin extends Plugin {
             // setAlarmClock: exempt from Doze/app-standby/battery killers, wakes
             // the screen, and shows the alarm affordance in the status bar.
             alarms.setAlarmClock(new AlarmManager.AlarmClockInfo(triggerAt, pending), pending);
+            VeloxAlarmStore.save(context, id, triggerAt, title, body);
 
             JSObject result = new JSObject();
             result.put("id", id);
@@ -135,12 +136,47 @@ public class VeloxAlarmPlugin extends Plugin {
             if (alarms != null) {
                 alarms.cancel(pending);
             }
+            VeloxAlarmStore.remove(context, id);
             JSObject result = new JSObject();
             result.put("id", id);
             result.put("cancelled", true);
             call.resolve(result);
         } catch (Exception error) {
             call.reject("VeloxAlarm cancel failed: " + error.getMessage(), error);
+        }
+    }
+
+    @PluginMethod
+    public void startKeepAlive(PluginCall call) {
+        try {
+            Context context = getContext();
+            Intent intent = new Intent(context, VeloxKeepAliveService.class);
+            intent.setAction(VeloxKeepAliveService.ACTION_START);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent);
+            } else {
+                context.startService(intent);
+            }
+            JSObject result = new JSObject();
+            result.put("started", true);
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject("startKeepAlive failed: " + error.getMessage(), error);
+        }
+    }
+
+    @PluginMethod
+    public void stopKeepAlive(PluginCall call) {
+        try {
+            Context context = getContext();
+            Intent intent = new Intent(context, VeloxKeepAliveService.class);
+            intent.setAction(VeloxKeepAliveService.ACTION_START);
+            context.stopService(intent);
+            JSObject result = new JSObject();
+            result.put("stopped", true);
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject("stopKeepAlive failed: " + error.getMessage(), error);
         }
     }
 

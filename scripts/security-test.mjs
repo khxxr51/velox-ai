@@ -2994,6 +2994,26 @@ check(
   proguardRules.includes('-keep class com.veloxai.app.VeloxAlarmPlugin { *; }') &&
     proguardRules.includes('-keep class com.veloxai.app.VeloxAlarmReceiver'),
 );
+const keepAliveSrc = (await readIfExists('android/app/src/main/java/com/veloxai/app/VeloxKeepAliveService.java')) || '';
+const bootReceiverSrc = (await readIfExists('android/app/src/main/java/com/veloxai/app/VeloxBootReceiver.java')) || '';
+const alarmStoreSrc = (await readIfExists('android/app/src/main/java/com/veloxai/app/VeloxAlarmStore.java')) || '';
+check(
+  'keep-alive FGS + boot receiver + persistent alarm store re-arm saved alarms after swipe-away/reboot',
+  keepAliveSrc.includes('IMPORTANCE_MIN') &&
+    keepAliveSrc.includes('velox_keep_alive_channel') &&
+    keepAliveSrc.includes('START_STICKY') &&
+    keepAliveSrc.includes('onTaskRemoved') &&
+    keepAliveSrc.includes('rearmAllSavedAlarms') &&
+    bootReceiverSrc.includes('rearmAllSavedAlarms') &&
+    alarmStoreSrc.includes('SharedPreferences') &&
+    alarmSchedulerSrc.includes('rearmAllSavedAlarms') &&
+    alarmManifestSrc.includes('VeloxKeepAliveService') &&
+    alarmManifestSrc.includes('VeloxBootReceiver') &&
+    alarmManifestSrc.includes('QUICKBOOT_POWERON') &&
+    proguardRules.includes('-keep class com.veloxai.app.VeloxKeepAliveService') &&
+    proguardRules.includes('-keep class com.veloxai.app.VeloxBootReceiver') &&
+    proguardRules.includes('-keep class com.veloxai.app.VeloxAlarmStore'),
+);
 const alarmAppSource = (await readIfExists('src/App.tsx')) || '';
 check(
   'App.tsx routes timed reminders and the 10s test through the native alarm path with full diagnostics',
@@ -3001,7 +3021,10 @@ check(
     alarmAppSource.includes('scheduleTestAlarm') &&
     alarmAppSource.includes('window.alert(result.message)') &&
     alarmAppSource.includes('checkExactNotificationSetting') &&
-    alarmAppSource.includes('getPending()'),
+    alarmAppSource.includes('getPending()') &&
+    alarmAppSource.includes('startKeepAlive') &&
+    alarmAppSource.includes('stopKeepAlive') &&
+    alarmAppSource.includes('setNativeKeepAlive'),
 );
 
 const assetlinksRaw = (await readIfExists('public/.well-known/assetlinks.json')) || '';

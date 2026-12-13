@@ -58,6 +58,8 @@ public class VeloxAlarmService extends Service {
         }
         Log.i(TAG, "onStartCommand FIRED id=" + id + " now=" + System.currentTimeMillis()
                 + " title=" + title);
+        // One-shot: the saved record is spent once the alarm fires.
+        VeloxAlarmStore.remove(this, id);
 
         // Must be called within ~5s of startForegroundService, before anything
         // else, or Android kills the process with ForegroundServiceDidNotStartInTime.

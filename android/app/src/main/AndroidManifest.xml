@@ -33,6 +33,17 @@
              foreground service below, which OEM builds (XOS) allow to start
              a fresh process after swipe-away. -->
         <receiver android:name=".VeloxAlarmReceiver" android:exported="false" />
+        <receiver
+            android:name=".VeloxBootReceiver"
+            android:directBootAware="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
         <service
             android:name=".VeloxAlarmService"
             android:exported="false"
@@ -40,6 +51,14 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Exact task-completion alarm alert that must sound and show even after the app task is swiped away" />
+        </service>
+        <service
+            android:name=".VeloxKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps scheduled task alarms armed and ringing after swipe-away or reboot on OEM Android builds" />
         </service>
 
         <provider
