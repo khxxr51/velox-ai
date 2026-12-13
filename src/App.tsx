@@ -1251,7 +1251,8 @@ async function showNativeNotification(id: number, title: string, body: string): 
         title,
         body,
         foreground: true,
-        isExactNotification: false,
+        isExactNotification: true,
+        schedule: { at: new Date(Date.now() + 1000), allowWhileIdle: true },
       }],
     }), 10_000);
     return true;
