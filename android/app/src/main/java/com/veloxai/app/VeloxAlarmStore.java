@@ -6,7 +6,6 @@ import android.content.SharedPreferences;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.util.Iterator;
 import java.util.Map;
 
 /**
@@ -77,9 +76,8 @@ public final class VeloxAlarmStore {
         if (context == null) return;
         long now = System.currentTimeMillis();
         SharedPreferences.Editor editor = prefs(context).edit();
-        Iterator<Map.Entry<String, ?>> it = prefs(context).getAll().entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<String, ?> entry = it.next();
+        Map<String, ?> all = prefs(context).getAll();
+        for (Map.Entry<String, ?> entry : all.entrySet()) {
             if (!entry.getKey().startsWith(KEY_PREFIX)) continue;
             Alarm alarm = parse(String.valueOf(entry.getValue()));
             if (alarm == null || alarm.atMs <= now) {
