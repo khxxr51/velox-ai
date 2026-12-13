@@ -84,7 +84,7 @@ public class VeloxAlarmReceiver extends BroadcastReceiver {
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH);
         channel.setDescription(CHANNEL_DESC);
-        channel.setLockScreenVisibility(Notification.VISIBILITY_PUBLIC);
+        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         channel.enableVibration(true);
         channel.enableLights(true);
         channel.setLightColor(Color.parseColor("#10B981"));
