@@ -27,3 +27,6 @@ supabase/tests/
 
 # Local database backups — never commit
 backups/
+
+# Local diagnostic folders — never commit
+2026-12-*/

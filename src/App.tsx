@@ -58,6 +58,8 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
+import { Capacitor } from '@capacitor/core';
+import { LocalNotifications } from '@capacitor/local-notifications';
 import { LiveVoiceModal } from './LiveVoiceModal';
 import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
 import { decryptJson, encryptJson, isEncrypted, migrateStoredEnvelope } from './lib/cryptoStorage';
@@ -1212,6 +1214,60 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   ]);
 }
 
+// Native Android notifications via Capacitor — used instead of
+// window.Notification, which is unavailable inside the Android WebView.
+function isNativeAndroid(): boolean {
+  try {
+    return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+  } catch {
+    return false;
+  }
+}
+
+const NATIVE_NOTIFY_KEY = 'velox-native-notifications';
+
+function isNativeNotificationsEnabled(): boolean {
+  try {
+    return localStorage.getItem(NATIVE_NOTIFY_KEY) === 'enabled';
+  } catch {
+    return false;
+  }
+}
+
+async function requestNativeNotificationPermission(): Promise<boolean> {
+  try {
+    const status = await withTimeout(LocalNotifications.requestPermissions(), 15_000);
+    return status.display === 'granted';
+  } catch {
+    return false;
+  }
+}
+
+async function showNativeNotification(id: number, title: string, body: string): Promise<boolean> {
+  try {
+    await withTimeout(LocalNotifications.schedule({
+      notifications: [{
+        id,
+        title,
+        body,
+        foreground: true,
+        isExactNotification: false,
+      }],
+    }), 10_000);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function nativeNotificationId(taskKey: string): number {
+  let hash = 0;
+  for (let i = 0; i < taskKey.length; i++) {
+    hash = ((hash << 5) - hash + taskKey.charCodeAt(i)) | 0;
+  }
+  return Math.abs(hash);
+}
+
 function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
   const [browserTimezone] = useState(() => {
     try {
@@ -1248,6 +1304,17 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       setPushSubscribed(isDesktopNotificationsEnabled());
       return;
     }
+    if (isNativeAndroid()) {
+      setPushSubscribed(isNativeNotificationsEnabled());
+      void (async () => {
+        try {
+          const status = await LocalNotifications.checkPermissions();
+          if (status.display === 'granted') setPushPermission('granted');
+          else if (status.display === 'denied') setPushPermission('denied');
+        } catch {}
+      })();
+      return;
+    }
     if (typeof Notification === 'undefined') return;
     setPushPermission(Notification.permission);
     if (Notification.permission === 'granted' && 'serviceWorker' in navigator) {
@@ -1271,6 +1338,31 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
         setPushPermission('granted');
         setNotice('تم تفعيل إشعارات سطح المكتب. ستصلك تنبيهات عند اكتمال أو فشل المهام.');
         showDesktopNotification('Velox AI', 'تم تفعيل إشعارات سطح المكتب بنجاح');
+      } finally {
+        setPushLoading(false);
+      }
+      return;
+    }
+    // Native Android: use Capacitor local notifications instead of Web Push.
+    if (isNativeAndroid()) {
+      setPushLoading(true);
+      setError('');
+      try {
+        const granted = await requestNativeNotificationPermission();
+        if (!granted) {
+          setPushPermission('denied');
+          setError('تم رفض إذن الإشعارات. فعّله من إعدادات التطبيق.');
+          return;
+        }
+        setPushPermission('granted');
+        try {
+          localStorage.setItem(NATIVE_NOTIFY_KEY, 'enabled');
+        } catch {}
+        setPushSubscribed(true);
+        setNotice('تم تفعيل الإشعارات بنجاح. ستصلك تنبيهات عند اكتمال أو فشل المهام.');
+        await showNativeNotification(1, 'Velox AI', 'تم تفعيل الإشعارات بنجاح');
+      } catch {
+        setError('تعذّر تفعيل الإشعارات. حاول مرة أخرى.');
       } finally {
         setPushLoading(false);
       }
@@ -1351,6 +1443,18 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       } catch {}
       setPushSubscribed(false);
       setNotice('تم إيقاف إشعارات سطح المكتب.');
+      setPushLoading(false);
+      return;
+    }
+    if (isNativeAndroid()) {
+      try {
+        localStorage.removeItem(NATIVE_NOTIFY_KEY);
+      } catch {}
+      try {
+        await LocalNotifications.cancelAll();
+      } catch {}
+      setPushSubscribed(false);
+      setNotice('تم إيقاف الإشعارات.');
       setPushLoading(false);
       return;
     }
@@ -1600,19 +1704,19 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                 إشعارات المهام
               </span>
               <span className="text-[10px] text-[var(--text-dim)]">
-                {IS_ELECTRON && pushSubscribed
+                {(IS_ELECTRON || isNativeAndroid()) && pushSubscribed
                   ? 'مفعّلة (محلية)'
                   : pushPermission === 'granted' && pushSubscribed
                     ? 'مفعّلة'
                     : pushPermission === 'denied'
-                      ? IS_ELECTRON ? 'محظورة من النظام' : 'محظورة من المتصفح'
+                      ? (IS_ELECTRON || isNativeAndroid()) ? 'محظورة من النظام' : 'محظورة من المتصفح'
                       : 'معطّلة'}
               </span>
             </div>
             <button
               type="button"
               onClick={() => void (pushSubscribed ? unsubscribePush() : subscribePush())}
-              disabled={pushLoading || (!IS_ELECTRON && pushPermission === 'denied')}
+              disabled={pushLoading || (!IS_ELECTRON && !isNativeAndroid() && pushPermission === 'denied')}
               className={`rounded-lg px-3 py-1.5 text-[11px] font-medium transition-colors disabled:opacity-60 ${
                 pushSubscribed
                   ? 'border border-red-500/30 text-red-500 hover:bg-red-500/10'
@@ -2036,6 +2140,14 @@ export default function App() {
             if (IS_ELECTRON) {
               if (isDesktopNotificationsEnabled()) {
                 showDesktopNotification(task.title, doneBody);
+              }
+            } else if (isNativeAndroid()) {
+              if (isNativeNotificationsEnabled()) {
+                void showNativeNotification(
+                  nativeNotificationId(`${task.id}:${task.last_run_at}`),
+                  task.title,
+                  doneBody,
+                );
               }
             } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
               try {
@@ -4465,7 +4577,7 @@ export default function App() {
                     const data = await res.json().catch(() => ({}));
                     if (res.ok && data.ok) {
                       setPendingEmail(emailLinkInput.trim().toLowerCase());
-                      setEmailLinkMsg('تم إرسال رمز التحقق إلى البريد الجديد. تحقق من صندوق الوارد.', true);
+                      setEmailLinkMsg('تم إرسال رمز التحقق إلى البريد الجديد. تحقق من صندوق الوارد.');
                       setEmailLinkOk(true);
                       setEmailLinkInput(''); setEmailLinkPassword('');
                     } else {

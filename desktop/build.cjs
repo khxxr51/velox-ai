@@ -26,5 +26,7 @@ packager({
     /^\/scripts(?:\/|$)/,
     /^\/api(?:\/|$)/,
     /^\/supabase(?:\/|$)/,
+    /^\/.env(?:\/|$)/,
+    /\.env(?:\.local|\.development|\.production)?$/,
   ]
 }).then(() => console.log('Build done')).catch((err) => { console.error(err); process.exit(1); });

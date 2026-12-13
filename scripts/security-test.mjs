@@ -546,6 +546,39 @@ globalThis.fetch = async (input, init = {}) => {
     return jsonResponse(200, token.user_id);
   }
 
+  // ---------- consume_and_verify_email RPC (atomic: consume + activate, full rollback on any failure) ----------
+  if (parsed.pathname === '/rest/v1/rpc/consume_and_verify_email') {
+    const args = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+    const tokens = globalThis.__veloxAccountTokens || (globalThis.__veloxAccountTokens = []);
+    const profiles = globalThis.__veloxUserProfiles || (globalThis.__veloxUserProfiles = []);
+    if (globalThis.__veloxVerifyRpcMode === 'concurrent-hold') await new Promise((r) => setTimeout(r, 60));
+    const profile = profiles.find((p) => p.user_id === args.p_user_id);
+    if (!profile || !profile.pending_email) {
+      return jsonResponse(400, { code: 'P0001', details: 'NO_PENDING_EMAIL', message: 'no pending email for user' });
+    }
+    const token = tokens.find(
+      (r) => r.token_hash === args.p_hash && r.token_type === 'email_verification' && r.user_id === args.p_user_id && !r.consumed_at && r.expires_at > new Date().toISOString(),
+    );
+    if (!token) {
+      return jsonResponse(400, { code: 'P0001', details: 'TOKEN_INVALID', message: 'invalid, expired, or already consumed email_verification token for user' });
+    }
+    // Transaction body: simulate failure AFTER the token update. The RPC must
+    // roll back completely — in real PostgreSQL the exception aborts the
+    // transaction, so the token stays unconsumed and the profile is untouched.
+    const pendingSnapshot = { ...profile };
+    token.consumed_at = new Date().toISOString();
+    if (globalThis.__veloxVerifyRpcMode === 'profile-update-fails') {
+      token.consumed_at = null; // ROLLBACK
+      Object.assign(profile, pendingSnapshot);
+      return jsonResponse(500, { code: '23505', message: 'duplicate key value violates unique constraint "user_profiles_external_email_key"' });
+    }
+    profile.external_email = profile.pending_email;
+    profile.email_verified_at = new Date().toISOString();
+    profile.pending_email = null;
+    profile.updated_at = new Date().toISOString();
+    return jsonResponse(200, profile.external_email);
+  }
+
   // ---------- check_account_rate_limit RPC ----------
   if (parsed.pathname === '/rest/v1/rpc/check_account_rate_limit') {
     let rpcBody = {};
@@ -889,11 +922,7 @@ await build({
     report: path.join(root, 'api/report.ts'),
     deleteAccount: path.join(root, 'api/delete-account.ts'),
     profile: path.join(root, 'api/profile.ts'),
-    verifyEmail: path.join(root, 'api/verify-email.ts'),
-    requestRecovery: path.join(root, 'api/request-recovery.ts'),
-    resetPassword: path.join(root, 'api/reset-password.ts'),
-    requestDeletion: path.join(root, 'api/request-deletion.ts'),
-    confirmDeletion: path.join(root, 'api/confirm-deletion.ts'),
+    account: path.join(root, 'api/account.ts'),
     vault: path.join(root, 'src/lib/cryptoStorage.ts'),
   },
   bundle: true,
@@ -913,11 +942,12 @@ const pushSubscriptionsHandler = (await import(pathToFileURL(path.join(bundleDir
 const reportHandler = (await import(pathToFileURL(path.join(bundleDir, 'report.js')).href)).default;
 const deleteAccountHandler = (await import(pathToFileURL(path.join(bundleDir, 'deleteAccount.js')).href)).default;
 const profileHandler = (await import(pathToFileURL(path.join(bundleDir, 'profile.js')).href)).default;
-const verifyEmailHandler = (await import(pathToFileURL(path.join(bundleDir, 'verifyEmail.js')).href)).default;
-const requestRecoveryHandler = (await import(pathToFileURL(path.join(bundleDir, 'requestRecovery.js')).href)).default;
-const resetPasswordHandler = (await import(pathToFileURL(path.join(bundleDir, 'resetPassword.js')).href)).default;
-const requestDeletionHandler = (await import(pathToFileURL(path.join(bundleDir, 'requestDeletion.js')).href)).default;
-const confirmDeletionHandler = (await import(pathToFileURL(path.join(bundleDir, 'confirmDeletion.js')).href)).default;
+const accountHandler = (await import(pathToFileURL(path.join(bundleDir, 'account.js')).href)).default;
+const verifyEmailHandler = (req, res) => accountHandler({ ...req, query: { action: 'verify-email' } }, res);
+const requestRecoveryHandler = (req, res) => accountHandler({ ...req, query: { action: 'request-recovery' } }, res);
+const resetPasswordHandler = (req, res) => accountHandler({ ...req, query: { action: 'reset-password' } }, res);
+const requestDeletionHandler = (req, res) => accountHandler({ ...req, query: { action: 'request-deletion' } }, res);
+const confirmDeletionHandler = (req, res) => accountHandler({ ...req, query: { action: 'confirm-deletion' } }, res);
 const vault = await import(pathToFileURL(path.join(bundleDir, 'vault.js')).href);
 
 // A second, independent copy of /api/chat with its own in-memory buckets. It shares the mocked
@@ -3099,6 +3129,100 @@ const verifyReuse = await callHandler(verifyEmailHandler, {
 });
 check('/api/verify-email rejects reused token (400)', verifyReuse.statusCode === 400, `got ${verifyReuse.statusCode}`);
 
+// --- /api/verify-email atomicity (consume_and_verify_email: token consume + activation in one transaction) ---
+{
+  const makeVerifyToken = (expiresInMs = 3600_000) => {
+    const t = randomBytes(32).toString('hex');
+    const h = createHash('sha256').update(t).digest('hex');
+    globalThis.__veloxAccountTokens.push({
+      id: crypto.randomUUID(), user_id: OWNER_ID, token_hash: h, token_type: 'email_verification',
+      expires_at: new Date(Date.now() + expiresInMs).toISOString(), consumed_at: null, created_at: new Date().toISOString(),
+    });
+    return { token: t, hash: h };
+  };
+  const profileOf = () => (globalThis.__veloxUserProfiles || []).find((p) => p.user_id === OWNER_ID);
+  const tokenOf = (h) => (globalThis.__veloxAccountTokens || []).find((t) => t.token_hash === h);
+
+  // Expired token: rejected, profile untouched (pre-check lookup filters consumed_at only, the RPC rejects expiry).
+  globalThis.__veloxUserProfiles = [{ user_id: OWNER_ID, pending_email: 'expired-test@gmail.com', external_email: 'old@gmail.com', email_verified_at: null }];
+  const expired = makeVerifyToken(-1000);
+  const expiredRes = await callHandler(verifyEmailHandler, { body: { token: expired.token } });
+  check('/api/verify-email rejects expired token (400) without changing the email', expiredRes.statusCode === 400 && profileOf()?.external_email === 'old@gmail.com' && profileOf()?.pending_email === 'expired-test@gmail.com', `got ${expiredRes.statusCode}`);
+
+  // No pending_email: rejected WITHOUT consuming the token.
+  globalThis.__veloxUserProfiles = [{ user_id: OWNER_ID, pending_email: null, external_email: 'old@gmail.com', email_verified_at: null }];
+  const noPending = makeVerifyToken();
+  const noPendingRes = await callHandler(verifyEmailHandler, { body: { token: noPending.token } });
+  check('/api/verify-email rejects missing pending_email (400) without consuming the token', noPendingRes.statusCode === 400 && !tokenOf(noPending.hash)?.consumed_at && profileOf()?.external_email === 'old@gmail.com', `got ${noPendingRes.statusCode}`);
+
+  // Profile update failure AFTER the token consume attempt: full ROLLBACK (token
+  // not burned, profile unchanged) instead of the old separate-call behaviour.
+  globalThis.__veloxUserProfiles = [{ user_id: OWNER_ID, pending_email: 'rollback-test@gmail.com', external_email: 'old@gmail.com', email_verified_at: null }];
+  const rollback = makeVerifyToken();
+  globalThis.__veloxVerifyRpcMode = 'profile-update-fails';
+  const rollbackRes = await callHandler(verifyEmailHandler, { body: { token: rollback.token } });
+  globalThis.__veloxVerifyRpcMode = '';
+  check('/api/verify-email rolls back fully when profile activation fails (500, token not burned, profile untouched)',
+    rollbackRes.statusCode === 500 && !tokenOf(rollback.hash)?.consumed_at && profileOf()?.external_email === 'old@gmail.com' && profileOf()?.pending_email === 'rollback-test@gmail.com',
+    `got ${rollbackRes.statusCode}`);
+
+  // The same token still works after the rollback — proof it was never burned.
+  const retryRes = await callHandler(verifyEmailHandler, { body: { token: rollback.token } });
+  check('/api/verify-email token survives rollback and activates on retry (200)', retryRes.statusCode === 200 && profileOf()?.external_email === 'rollback-test@gmail.com' && !!tokenOf(rollback.hash)?.consumed_at, `got ${retryRes.statusCode}`);
+
+  // Two concurrent requests for the same token: exactly one succeeds.
+  globalThis.__veloxUserProfiles = [{ user_id: OWNER_ID, pending_email: 'race-test@gmail.com', external_email: null, email_verified_at: null }];
+  const race = makeVerifyToken();
+  globalThis.__veloxVerifyRpcMode = 'concurrent-hold';
+  const [raceA, raceB] = await Promise.all([
+    callHandler(verifyEmailHandler, { body: { token: race.token } }),
+    callHandler(verifyEmailHandler, { body: { token: race.token } }),
+  ]);
+  globalThis.__veloxVerifyRpcMode = '';
+  check('/api/verify-email concurrent duplicate requests: exactly one succeeds (200) and one is rejected (400)',
+    [raceA.statusCode, raceB.statusCode].sort().join(',') === '200,400' && profileOf()?.external_email === 'race-test@gmail.com',
+    `got ${raceA.statusCode}/${raceB.statusCode}`);
+
+  // Recovery and deletion keep using consume_account_token untouched (asserted structurally below too).
+  check('/api/reset-password and /api/confirm-deletion still use consume_account_token (unaffected by the atomic verify RPC)',
+    (((await readIfExists('api/_lib/account/reset-password.ts')) || '').includes('rpc/consume_account_token')) &&
+    (((await readIfExists('api/_lib/account/confirm-deletion.ts')) || '').includes('rpc/consume_account_token')));
+}
+
+const atomicVerifySql = (await readIfExists('supabase/migrations/20261212180000_atomic_verify_email.sql')) || '';
+check(
+  'atomic verify migration defines consume_and_verify_email as SECURITY DEFINER with search_path = public, pg_temp',
+  /create or replace function public\.consume_and_verify_email/i.test(atomicVerifySql) &&
+    /security definer/i.test(atomicVerifySql) &&
+    /set search_path\s*=\s*public\s*,\s*pg_temp/i.test(atomicVerifySql),
+);
+check(
+  'atomic verify migration takes the advisory lock then locks the profile row FOR UPDATE',
+  /pg_advisory_xact_lock\(hashtext\(p_user_id::text \|\| ':email_verification'\)\)/i.test(atomicVerifySql) &&
+    /for update/i.test(atomicVerifySql),
+);
+check(
+  'atomic verify migration raises P0001 with NO_PENDING_EMAIL / TOKEN_INVALID details (ROLLBACK on failure)',
+  /raise exception[^;]*errcode\s*=\s*'P0001'[^;]*detail\s*=\s*'NO_PENDING_EMAIL'/is.test(atomicVerifySql) &&
+    /raise exception[^;]*errcode\s*=\s*'P0001'[^;]*detail\s*=\s*'TOKEN_INVALID'/is.test(atomicVerifySql),
+);
+check(
+  'atomic verify migration revokes execute from public/anon/authenticated and grants only service_role',
+  /revoke all on function public\.consume_and_verify_email\(text, uuid\) from public/i.test(atomicVerifySql) &&
+    /revoke all on function public\.consume_and_verify_email\(text, uuid\) from anon/i.test(atomicVerifySql) &&
+    /revoke all on function public\.consume_and_verify_email\(text, uuid\) from authenticated/i.test(atomicVerifySql) &&
+    /grant execute on function public\.consume_and_verify_email\(text, uuid\) to service_role/i.test(atomicVerifySql),
+);
+check(
+  'atomic verify migration does not modify consume_account_token',
+  !/create or replace function public\.consume_account_token/i.test(atomicVerifySql),
+);
+check(
+  'verify-email.ts calls consume_and_verify_email RPC and maps the P0001 details to the existing 400 responses',
+  (((await readIfExists('api/_lib/account/verify-email.ts')) || '').includes('rpc/consume_and_verify_email')) &&
+    (((await readIfExists('api/_lib/account/verify-email.ts')) || '').includes('NO_PENDING_EMAIL')),
+);
+
 // --- /api/request-recovery ---
 
 const recoveryWrongMethod = await callHandler(requestRecoveryHandler, { method: 'GET' });
@@ -3304,7 +3428,7 @@ check(
   !envExampleNew.includes('re_') || envExampleNew.includes('YOUR_RESEND_API_KEY'),
 );
 
-const mailerSource = (await readIfExists('api/lib/mailer.ts')) || '';
+const mailerSource = (await readIfExists('api/_lib/mailer.ts')) || '';
 check('mailer.ts uses Resend API and is fail-closed', mailerSource.includes('api.resend.com') && mailerSource.includes('not_configured'));
 
 check(
@@ -3326,8 +3450,8 @@ check(
 
 // ---------- APP_URL dynamic link construction ----------
 
-const requestRecoverySource = (await readIfExists('api/request-recovery.ts')) || '';
-const requestDeletionSource = (await readIfExists('api/request-deletion.ts')) || '';
+const requestRecoverySource = (await readIfExists('api/_lib/account/request-recovery.ts')) || '';
+const requestDeletionSource = (await readIfExists('api/_lib/account/request-deletion.ts')) || '';
 check(
   'request-recovery.ts builds reset URL from APP_URL env var',
   requestRecoverySource.includes('process.env.APP_URL') && requestRecoverySource.includes('${APP_URL}/reset-password'),
@@ -3344,6 +3468,64 @@ check(
   'request-deletion.ts strips trailing slashes from APP_URL',
   requestDeletionSource.includes('.replace(/\\/+$/, \'\')'),
 );
+
+// ---------- Unified account router (api/account.ts) ----------
+
+const routerUnknown = await callHandler(accountHandler, { query: { action: 'no-such-op' } });
+check('/api/account rejects unknown action with explicit error (404, never {})', routerUnknown.statusCode === 404 && !!routerUnknown.payload?.error, `got ${routerUnknown.statusCode} ${JSON.stringify(routerUnknown.payload)}`);
+
+const routerNoAction = await callHandler(accountHandler, {});
+check('/api/account rejects missing action (404)', routerNoAction.statusCode === 404, `got ${routerNoAction.statusCode}`);
+
+const routerOptions = await callHandler(accountHandler, { method: 'OPTIONS', query: { action: 'verify-email' } });
+check('/api/account rejects OPTIONS like the former entry points (405)', routerOptions.statusCode === 405, `got ${routerOptions.statusCode}`);
+
+const routerUrlFallback = await callHandler(accountHandler, { method: 'GET', url: '/api/account?action=confirm-deletion' });
+check('/api/account parses action from url when query is absent (405 still applies)', routerUrlFallback.statusCode === 405, `got ${routerUrlFallback.statusCode}`);
+
+// ---------- verify-email page (D2: page + button POST, never GET) ----------
+
+const verifyHtml = (await readIfExists('public/verify-email.html')) || '';
+check('verify-email.html exists with confirmation button', verifyHtml.includes('تأكيد البريد الإلكتروني') && verifyHtml.includes('id="submitBtn"'));
+check('verify-email.html has no inline <script> blocks', !/<script>[\s\S]*?<\/script>/i.test(verifyHtml.replace(/<script\s+src="[^"]*"[^>]*><\/script>/gi, '')));
+check('verify-email.html references external JS', verifyHtml.includes('src="/js/verify-email.js"'));
+
+const verifyJs = (await readIfExists('public/js/verify-email.js')) || '';
+check('verify-email.js posts the token to /api/verify-email', verifyJs.includes('/api/verify-email') && verifyJs.includes("method: 'POST'"));
+
+// ---------- vercel.json account consolidation rewrites ----------
+
+check(
+  'vercel.json rewrites the five account APIs to the unified router',
+  /"source"\s*:\s*"\/api\/confirm-deletion"[^}]*"\/api\/account\?action=confirm-deletion"/.test(vercelConfig) &&
+    /"source"\s*:\s*"\/api\/verify-email"[^}]*"\/api\/account\?action=verify-email"/.test(vercelConfig) &&
+    /"source"\s*:\s*"\/api\/reset-password"[^}]*"\/api\/account\?action=reset-password"/.test(vercelConfig) &&
+    /"source"\s*:\s*"\/api\/request-recovery"[^}]*"\/api\/account\?action=request-recovery"/.test(vercelConfig) &&
+    /"source"\s*:\s*"\/api\/request-deletion"[^}]*"\/api\/account\?action=request-deletion"/.test(vercelConfig),
+);
+check(
+  'vercel.json rewrites /verify-email to the confirmation page',
+  /"source"\s*:\s*"\/verify-email"[^}]*"\/verify-email\.html"/.test(vercelConfig),
+);
+check(
+  'vercel.json keeps the tasks cron untouched',
+  /"path"\s*:\s*"\/api\/tasks\?action=cron"/.test(vercelConfig),
+);
+check(
+  'profile.ts builds the verify URL as the confirmation page (never a bare GET to the API)',
+  ((await readIfExists('api/profile.ts')) || '').includes('/verify-email?token='),
+);
+
+// ---------- Native Android notifications (D4) ----------
+
+const nIsNative = appSource.indexOf('function isNativeAndroid()');
+const nRequestPerm = appSource.indexOf('requestPermissions');
+const nBrowserCheck = appSource.indexOf("typeof Notification === 'undefined'");
+check('App.tsx defines the native Android branch before the browser check', nIsNative >= 0 && nRequestPerm > nIsNative && (nBrowserCheck < 0 || nIsNative < nBrowserCheck));
+check('App.tsx schedules native local notifications for task results', appSource.includes('LocalNotifications.schedule(') && appSource.includes('showNativeNotification'));
+
+const androidManifest = (await readIfExists('android/app/src/main/AndroidManifest.xml')) || '';
+check('AndroidManifest declares POST_NOTIFICATIONS', androidManifest.includes('android.permission.POST_NOTIFICATIONS'));
 
 // ---------- Cold start: no auto-restore of last active chat ----------
 
