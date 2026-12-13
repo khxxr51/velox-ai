@@ -1225,12 +1225,54 @@ function isNativeAndroid(): boolean {
 }
 
 const NATIVE_NOTIFY_KEY = 'velox-native-notifications';
+const NATIVE_CHANNEL_ID = 'velox-task-alerts';
+const NATIVE_REMINDER_PREFIX = 'velox-reminder:';
+// Detailed diagnostic reasons are logged in the console for the developer only.
+// The end user sees a short Arabic message that never exposes secrets.
+type NativeScheduleOutcome =
+  | { ok: true; exact: boolean }
+  | { ok: false; reason: 'denied' | 'exact-denied' | 'error' };
+
+function logNativeNotification(stage: string, detail: string) {
+  console.warn(`[native-notifications] ${stage}: ${detail}`);
+}
 
 function isNativeNotificationsEnabled(): boolean {
   try {
     return localStorage.getItem(NATIVE_NOTIFY_KEY) === 'enabled';
   } catch {
     return false;
+  }
+}
+
+async function ensureNativeNotificationChannel(): Promise<boolean> {
+  try {
+    await withTimeout(
+      LocalNotifications.createChannel({
+        id: NATIVE_CHANNEL_ID,
+        name: 'تنبيهات المهام',
+        description: 'إشعارات اكتمال المهام المجدولة وفشلها',
+        importance: 5,
+        visibility: 1,
+        lights: true,
+        vibration: true,
+      }),
+      10_000,
+    );
+    return true;
+  } catch (err) {
+    logNativeNotification('createChannel', err instanceof Error ? err.message : 'unknown error');
+    return false;
+  }
+}
+
+async function checkNativeExactAlarm(): Promise<'granted' | 'denied' | 'unknown'> {
+  try {
+    const status = await withTimeout(LocalNotifications.checkExactNotificationSetting(), 10_000);
+    return status.exact_alarm === 'granted' ? 'granted' : status.exact_alarm === 'denied' ? 'denied' : 'unknown';
+  } catch (err) {
+    logNativeNotification('checkExactNotificationSetting', err instanceof Error ? err.message : 'unknown error');
+    return 'unknown';
   }
 }
 
@@ -1244,20 +1286,88 @@ async function requestNativeNotificationPermission(): Promise<boolean> {
 }
 
 async function showNativeNotification(id: number, title: string, body: string): Promise<boolean> {
+  const outcome = await scheduleNativeNotification({ id, title, body });
+  return outcome.ok;
+}
+
+async function scheduleNativeNotification(input: {
+  id: number;
+  title: string;
+  body: string;
+  at?: Date;
+}): Promise<NativeScheduleOutcome> {
+  const scheduledAt = input.at;
+  const isTimed = scheduledAt instanceof Date && !Number.isNaN(scheduledAt.getTime());
   try {
-    await withTimeout(LocalNotifications.schedule({
-      notifications: [{
-        id,
-        title,
-        body,
-        foreground: true,
-        isExactNotification: true,
-        schedule: { at: new Date(Date.now() + 1000), allowWhileIdle: true },
-      }],
-    }), 10_000);
-    return true;
-  } catch {
-    return false;
+    const permission = await withTimeout(LocalNotifications.checkPermissions(), 10_000);
+    if (permission.display !== 'granted') {
+      logNativeNotification('schedule', `id=${input.id} blocked: POST_NOTIFICATIONS=${permission.display}`);
+      return { ok: false, reason: 'denied' };
+    }
+    if (!isTimed) {
+      // Immediate delivery: never force an AlarmManager schedule. allowWhileIdle
+      // only has meaning on AlarmManager-backed (timed) notifications.
+      const result = await withTimeout(
+        LocalNotifications.schedule({
+          notifications: [{
+            id: input.id,
+            title: input.title,
+            body: input.body,
+            channelId: NATIVE_CHANNEL_ID,
+            smallIcon: 'ic_stat_velox',
+            foreground: true,
+            isExactNotification: false,
+          }],
+        }),
+        10_000,
+      );
+      if (result.warning) {
+        logNativeNotification('schedule-immediate', `id=${input.id} outcome=delivered warning=${result.warning.code}`);
+      } else {
+        logNativeNotification('schedule-immediate', `id=${input.id} outcome=delivered`);
+      }
+      return { ok: true, exact: false };
+    }
+    const exactState = await checkNativeExactAlarm();
+    if (exactState === 'denied') {
+      logNativeNotification('schedule-timed', `id=${input.id} blocked: exact_alarm=denied`);
+      return { ok: false, reason: 'exact-denied' };
+    }
+    const result = await withTimeout(
+      LocalNotifications.schedule({
+        notifications: [{
+          id: input.id,
+          title: input.title,
+          body: input.body,
+          channelId: NATIVE_CHANNEL_ID,
+          smallIcon: 'ic_stat_velox',
+          foreground: true,
+          isExactNotification: true,
+          schedule: { at: scheduledAt, allowWhileIdle: true },
+        }],
+      }),
+      10_000,
+    );
+    if (result.warning) {
+      logNativeNotification('schedule-timed', `id=${input.id} outcome=inexact-fallback warning=${result.warning.code}`);
+      return { ok: true, exact: false };
+    }
+    logNativeNotification('schedule-timed', `id=${input.id} outcome=scheduled-exact exactState=${exactState}`);
+    return { ok: true, exact: true };
+  } catch (err) {
+    logNativeNotification('schedule', `id=${input.id} failed: ${err instanceof Error ? err.message : 'unknown error'}`);
+    return { ok: false, reason: 'error' };
+  }
+}
+
+async function openExactAlarmSettings(): Promise<'granted' | 'denied' | 'unknown'> {
+  try {
+    const status = await withTimeout(LocalNotifications.changeExactNotificationSetting(), 15_000);
+    logNativeNotification('changeExactNotificationSetting', `exact_alarm=${status.exact_alarm}`);
+    return status.exact_alarm === 'granted' ? 'granted' : status.exact_alarm === 'denied' ? 'denied' : 'unknown';
+  } catch (err) {
+    logNativeNotification('changeExactNotificationSetting', err instanceof Error ? err.message : 'unknown error');
+    return 'unknown';
   }
 }
 
@@ -1267,6 +1377,89 @@ function nativeNotificationId(taskKey: string): number {
     hash = ((hash << 5) - hash + taskKey.charCodeAt(i)) | 0;
   }
   return Math.abs(hash);
+}
+
+function nativeReminderId(taskId: string): number {
+  return nativeNotificationId(`${NATIVE_REMINDER_PREFIX}${taskId}`);
+}
+
+function readNativeReminderSchedule(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(`${NATIVE_NOTIFY_KEY}-reminders`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === 'string') clean[key] = value;
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function rememberNativeReminder(taskId: string, atIso: string) {
+  try {
+    const all = readNativeReminderSchedule();
+    all[taskId] = atIso;
+    localStorage.setItem(`${NATIVE_NOTIFY_KEY}-reminders`, JSON.stringify(all));
+  } catch {}
+}
+
+function forgetNativeReminder(taskId: string): string | null {
+  try {
+    const all = readNativeReminderSchedule();
+    const previous = all[taskId] ?? null;
+    delete all[taskId];
+    localStorage.setItem(`${NATIVE_NOTIFY_KEY}-reminders`, JSON.stringify(all));
+    return previous;
+  } catch {
+    return null;
+  }
+}
+
+async function cancelNativeReminder(taskId: string): Promise<void> {
+  if (!isNativeAndroid()) return;
+  forgetNativeReminder(taskId);
+  try {
+    await withTimeout(LocalNotifications.cancel({ notifications: [{ id: nativeReminderId(taskId) }] }), 10_000);
+    logNativeNotification('cancel-reminder', `taskId=${taskId} outcome=cancelled`);
+  } catch (err) {
+    logNativeNotification('cancel-reminder', `taskId=${taskId} failed: ${err instanceof Error ? err.message : 'unknown error'}`);
+  }
+}
+
+async function scheduleNativeTaskReminder(task: ScheduledTask): Promise<NativeScheduleOutcome | null> {
+  if (!isNativeAndroid() || !isNativeNotificationsEnabled() || !task.is_active || !task.next_run_at) return null;
+  const at = new Date(task.next_run_at);
+  if (Number.isNaN(at.getTime()) || at.getTime() <= Date.now()) return null;
+  if (readNativeReminderSchedule()[task.id] === task.next_run_at) return { ok: true, exact: true };
+  const outcome = await scheduleNativeNotification({
+    id: nativeReminderId(task.id),
+    title: task.title,
+    body: 'حان موعد المهمة المجدولة. افتح Velox AI لعرض النتيجة.',
+    at,
+  });
+  if (outcome.ok) rememberNativeReminder(task.id, task.next_run_at);
+  return outcome;
+}
+
+async function syncNativeTaskReminders(taskList: ScheduledTask[]): Promise<void> {
+  if (!isNativeAndroid() || !isNativeNotificationsEnabled()) return;
+  await ensureNativeNotificationChannel();
+  const seen = new Set<string>();
+  for (const task of taskList) {
+    seen.add(task.id);
+    const scheduled = readNativeReminderSchedule()[task.id];
+    const wanted = task.is_active && task.next_run_at ? task.next_run_at : null;
+    if (wanted && scheduled && scheduled !== wanted) await cancelNativeReminder(task.id);
+    else if (!wanted && scheduled) await cancelNativeReminder(task.id);
+    await scheduleNativeTaskReminder(task);
+  }
+  for (const taskId of Object.keys(readNativeReminderSchedule())) {
+    if (!seen.has(taskId)) await cancelNativeReminder(taskId);
+  }
 }
 
 function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
@@ -1299,6 +1492,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
   );
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushLoading, setPushLoading] = useState(false);
+  const [exactAlarmState, setExactAlarmState] = useState<'granted' | 'denied' | 'unknown'>('unknown');
 
   useEffect(() => {
     if (IS_ELECTRON) {
@@ -1313,6 +1507,8 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
           if (status.display === 'granted') setPushPermission('granted');
           else if (status.display === 'denied') setPushPermission('denied');
         } catch {}
+        void ensureNativeNotificationChannel();
+        setExactAlarmState(await checkNativeExactAlarm());
       })();
       return;
     }
@@ -1356,12 +1552,19 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
           return;
         }
         setPushPermission('granted');
+        await ensureNativeNotificationChannel();
+        setExactAlarmState(await checkNativeExactAlarm());
         try {
           localStorage.setItem(NATIVE_NOTIFY_KEY, 'enabled');
         } catch {}
         setPushSubscribed(true);
-        setNotice('تم تفعيل الإشعارات بنجاح. ستصلك تنبيهات عند اكتمال أو فشل المهام.');
-        await showNativeNotification(1, 'Velox AI', 'تم تفعيل الإشعارات بنجاح');
+        void syncNativeTaskReminders(tasks);
+        const welcome = await scheduleNativeNotification({ id: 1, title: 'Velox AI', body: 'تم تفعيل الإشعارات بنجاح' });
+        if (!welcome.ok) {
+          setNotice('تم تفعيل الإشعارات. لم تظهر رسالة التأكيد، تحقق من إعدادات الإشعارات.');
+        } else {
+          setNotice('تم تفعيل الإشعارات بنجاح. ستصلك تنبيهات عند اكتمال أو فشل المهام.');
+        }
       } catch {
         setError('تعذّر تفعيل الإشعارات. حاول مرة أخرى.');
       } finally {
@@ -1454,6 +1657,9 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       try {
         await LocalNotifications.cancelAll();
       } catch {}
+      try {
+        localStorage.removeItem(`${NATIVE_NOTIFY_KEY}-reminders`);
+      } catch {}
       setPushSubscribed(false);
       setNotice('تم إيقاف الإشعارات.');
       setPushLoading(false);
@@ -1488,6 +1694,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       const res = await tasksRequest<{ tasks: ScheduledTask[]; error?: string }>('GET', '');
       if (res.ok && res.data && Array.isArray(res.data.tasks)) {
         setTasks(res.data.tasks);
+        void syncNativeTaskReminders(res.data.tasks);
         setError('');
       } else if (!silent) {
         setError(res.data?.error || `تعذّر تحميل المهام (HTTP ${res.status}).`);
@@ -1556,6 +1763,9 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       setTaskType('text');
       setSchedule('daily');
       setPreferredTime('');
+      // Register the Android alarm immediately from the created task returned by
+      // the server; load()/sync below is only a safety net for list reloads.
+      if (res.data?.task) void scheduleNativeTaskReminder(res.data.task);
       setNotice('تم إنشاء المهمة. ستعمل في الخلفية حسب الجدول حتى لو أغلقت التطبيق.');
       await load();
     } finally {
@@ -1603,6 +1813,13 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       setError(res.data?.error || `تعذّر تحديث المهمة (HTTP ${res.status}).`);
       return;
     }
+    const updatedTask = res.data?.task;
+    if (task.is_active) {
+      void cancelNativeReminder(task.id);
+    } else if (updatedTask) {
+      // Re-activation: register immediately from the server row, not only via load().
+      void scheduleNativeTaskReminder(updatedTask);
+    }
     await load();
   };
 
@@ -1620,6 +1837,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       delete next[task.id];
       return next;
     });
+    void cancelNativeReminder(task.id);
     setNotice('تم حذف المهمة.');
     await load();
   };
@@ -1731,6 +1949,31 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                   : 'تفعيل'}
             </button>
           </div>
+
+          {isNativeAndroid() && exactAlarmState === 'denied' && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2.5">
+              <span className="text-[11px] leading-5 text-amber-600 dark:text-amber-300">
+                المنبّهات الدقيقة موقوفة: قد تتأخر الإشعارات المجدولة. فعّلها لتصل في وقتها.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  void (async () => {
+                    const next = await openExactAlarmSettings();
+                    setExactAlarmState(next);
+                    if (next === 'granted') {
+                      setNotice('تم تفعيل المنبّهات الدقيقة. ستصل الإشعارات المجدولة في وقتها.');
+                    } else {
+                      setError('ما زالت المنبّهات الدقيقة موقوفة. ستصل الإشعارات المجدولة متأخرة بعض الشيء.');
+                    }
+                  })();
+                }}
+                className="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 text-[11px] font-medium text-white"
+              >
+                فتح الإعدادات
+              </button>
+            </div>
+          )}
 
           {error && (
             <div className="flex items-start gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-[11px] text-red-500 dark:text-red-400">
@@ -2159,6 +2402,12 @@ export default function App() {
             window.setTimeout(() => {
               setTaskAlerts((prev) => prev.filter((a) => a.id !== alert.id));
             }, 10_000);
+            // The fired reminder is spent: re-arm the next occurrence from the
+            // server row (no-op for one-shot tasks, whose next_run_at is null).
+            if (isNativeAndroid()) {
+              void forgetNativeReminder(task.id);
+              void scheduleNativeTaskReminder(task);
+            }
           }
         }
       }

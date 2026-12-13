@@ -3527,6 +3527,75 @@ check('App.tsx schedules native local notifications for task results', appSource
 
 const androidManifest = (await readIfExists('android/app/src/main/AndroidManifest.xml')) || '';
 check('AndroidManifest declares POST_NOTIFICATIONS', androidManifest.includes('android.permission.POST_NOTIFICATIONS'));
+check('AndroidManifest declares SCHEDULE_EXACT_ALARM', androidManifest.includes('android.permission.SCHEDULE_EXACT_ALARM'));
+check('AndroidManifest declares RECEIVE_BOOT_COMPLETED for rescheduling', androidManifest.includes('android.permission.RECEIVE_BOOT_COMPLETED'));
+check('AndroidManifest does not declare USE_EXACT_ALARM without Play eligibility', !androidManifest.includes('android.permission.USE_EXACT_ALARM'));
+check(
+  'App.tsx checks exact-alarm setting before timed scheduling',
+  appSource.includes('checkExactNotificationSetting()') && appSource.includes("exactState === 'denied'"),
+);
+check(
+  'App.tsx offers the exact-alarm settings screen on denial',
+  appSource.includes('changeExactNotificationSetting()') && appSource.includes('openExactAlarmSettings'),
+);
+check(
+  'App.tsx creates the task-alerts channel before scheduling',
+  appSource.includes('createChannel({') && appSource.includes("NATIVE_CHANNEL_ID = 'velox-task-alerts'"),
+);
+check(
+  'App.tsx never applies allowWhileIdle to immediate notifications',
+  (() => {
+    const immediateBlock = appSource.slice(appSource.indexOf("if (!isTimed) {"), appSource.indexOf("const exactState = await checkNativeExactAlarm();"));
+    // The comment inside the block names allowWhileIdle to warn against it; only
+    // the actual schedule field assignment counts here.
+    return immediateBlock.includes('isExactNotification: false') && !immediateBlock.includes('allowWhileIdle:');
+  })(),
+);
+check(
+  'App.tsx applies allowWhileIdle only inside the timed schedule object',
+  appSource.includes("schedule: { at: scheduledAt, allowWhileIdle: true }"),
+);
+check(
+  'App.tsx registers an exact local reminder at each task next_run_at',
+  appSource.includes('scheduleNativeTaskReminder') && appSource.includes('task.next_run_at') && appSource.includes('allowWhileIdle: true'),
+);
+check(
+  'App.tsx syncs reminders whenever the server task list loads',
+  appSource.includes('syncNativeTaskReminders(res.data.tasks)') && appSource.includes('void syncNativeTaskReminders(tasks)'),
+);
+check(
+  'App.tsx cancels the reminder when a task is deactivated or deleted',
+  appSource.includes('void cancelNativeReminder(task.id)'),
+);
+check('App.tsx uses maximum-importance channel for task alerts', appSource.includes('importance: 5'));
+check(
+  'App.tsx registers the reminder immediately on create and re-activation',
+  appSource.includes('if (res.data?.task) void scheduleNativeTaskReminder(res.data.task)') &&
+    appSource.includes('void scheduleNativeTaskReminder(updatedTask)'),
+);
+check(
+  'App.tsx re-arms the next reminder after a fired run completes',
+  appSource.includes('void forgetNativeReminder(task.id)') && appSource.includes('no-op for one-shot tasks'),
+);
+check(
+  'App.tsx uses a stable per-task reminder id (no duplicates)',
+  appSource.includes('nativeReminderId') && appSource.includes("NATIVE_REMINDER_PREFIX = 'velox-reminder:'"),
+);
+const desktopBuild = (await readIfExists('desktop/build.cjs')) || '';
+check('desktop/build.cjs binds the Velox icon.ico', desktopBuild.includes("'icon.ico'") && desktopBuild.includes("path.join(__dirname, 'icon.ico')"));
+const { readFile: readBinaryIfExists } = await import('node:fs/promises');
+let desktopIco = Buffer.alloc(0);
+try {
+  desktopIco = await readBinaryIfExists(path.join(root, 'desktop/icon.ico'));
+} catch {}
+check(
+  'desktop/icon.ico is a real multi-size ICO (16..256)',
+  desktopIco.length > 1000 &&
+    desktopIco[0] === 0 &&
+    desktopIco[1] === 0 &&
+    desktopIco[2] === 1 &&
+    desktopIco.readUInt16LE(4) >= 6,
+);
 
 // ---------- Cold start: no auto-restore of last active chat ----------
 
