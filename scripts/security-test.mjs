@@ -2973,7 +2973,7 @@ check(
 const proguardRules = (await readIfExists('android/app/proguard-rules.pro')) || '';
 check(
   'proguard-rules.pro keeps the Capacitor plugin surface',
-  proguardRules.includes('-keep class com.veloxai.app.**') && proguardRules.includes('@CapacitorPlugin'),
+  proguardRules.includes('-keep class com.veloxai.app.VeloxKeystorePlugin { *; }') && proguardRules.includes('@com.getcapacitor.annotation.CapacitorPlugin'),
 );
 
 const assetlinksRaw = (await readIfExists('public/.well-known/assetlinks.json')) || '';
@@ -3191,14 +3191,15 @@ check('/api/verify-email rejects reused token (400)', verifyReuse.statusCode ===
 
 const atomicVerifySql = (await readIfExists('supabase/migrations/20261212180000_atomic_verify_email.sql')) || '';
 check(
-  'atomic verify migration defines consume_and_verify_email as SECURITY DEFINER with search_path = public, pg_temp',
+  'atomic verify migration defines consume_and_verify_email as SECURITY DEFINER with search_path = pg_catalog, public',
   /create or replace function public\.consume_and_verify_email/i.test(atomicVerifySql) &&
     /security definer/i.test(atomicVerifySql) &&
-    /set search_path\s*=\s*public\s*,\s*pg_temp/i.test(atomicVerifySql),
+    /set search_path\s*=\s*pg_catalog\s*,\s*public/i.test(atomicVerifySql) &&
+    !/set search_path\s*=[^\n]*pg_temp/i.test(atomicVerifySql),
 );
 check(
   'atomic verify migration takes the advisory lock then locks the profile row FOR UPDATE',
-  /pg_advisory_xact_lock\(hashtext\(p_user_id::text \|\| ':email_verification'\)\)/i.test(atomicVerifySql) &&
+  /pg_catalog\.pg_advisory_xact_lock\(pg_catalog\.hashtext\(p_user_id::text \|\| ':email_verification'\)\)/i.test(atomicVerifySql) &&
     /for update/i.test(atomicVerifySql),
 );
 check(
