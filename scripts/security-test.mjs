@@ -3623,8 +3623,20 @@ check(
 check('App.tsx uses maximum-importance channel for task alerts', appSource.includes('importance: 5'));
 check(
   'App.tsx registers the reminder immediately on create and re-activation',
-  appSource.includes('if (res.data?.task) void scheduleNativeTaskReminder(res.data.task)') &&
+  appSource.includes('await scheduleNativeTaskReminder(createdTask)') &&
     appSource.includes('void scheduleNativeTaskReminder(updatedTask)'),
+);
+check(
+  'App.tsx createTask confirms immediately and never blocks on native arming',
+  (() => {
+    const createBlock = appSource.slice(appSource.indexOf('const createTask'), appSource.indexOf('const runNow'));
+    return createBlock.includes("setNotice('تم إنشاء المهمة") &&
+      createBlock.includes('void load(true)') &&
+      !createBlock.includes('await load()') &&
+      createBlock.includes('finally') &&
+      createBlock.includes('setSaving(false)') &&
+      createBlock.indexOf("setNotice('تم إنشاء المهمة") < createBlock.indexOf('scheduleNativeTaskReminder(createdTask)');
+  })(),
 );
 check(
   'App.tsx re-arms the next reminder after a fired run completes',

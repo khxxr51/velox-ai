@@ -1956,6 +1956,9 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
         setError(res.data?.error || `تعذّر إنشاء المهمة (HTTP ${res.status}).`);
         return;
       }
+      // Supabase saved the task: update the UI and confirm immediately. Native
+      // arming below is fire-and-forget and must never block this path.
+      const createdTask = res.data?.task;
       setFormOpen(false);
       setTitle('');
       setInstructions('');
@@ -1963,11 +1966,25 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       setTaskType('text');
       setSchedule('daily');
       setPreferredTime('');
-      // Register the Android alarm immediately from the created task returned by
-      // the server; load()/sync below is only a safety net for list reloads.
-      if (res.data?.task) void scheduleNativeTaskReminder(res.data.task);
+      if (createdTask) {
+        setTasks((prev) => [createdTask, ...prev.filter((t) => t.id !== createdTask.id)]);
+      }
       setNotice('تم إنشاء المهمة. ستعمل في الخلفية حسب الجدول حتى لو أغلقت التطبيق.');
-      await load();
+      // Background-only: arm the local alarm + keep-alive, fully caught. Any
+      // bridge hang/rejection is logged, never surfaced to the create flow.
+      void (async () => {
+        try {
+          if (createdTask) await scheduleNativeTaskReminder(createdTask);
+          await setNativeKeepAlive(true);
+        } catch (err) {
+          logNativeNotification('createTask-arm', formatNotificationError(err));
+        }
+      })();
+      // Background refresh: the list already shows the new task optimistically.
+      void load(true);
+    } catch (err) {
+      // tasksRequest rethrows on network/abort errors; never leave saving stuck.
+      setError(`تعذّر إنشاء المهمة. ${formatNotificationError(err)}`);
     } finally {
       setSaving(false);
     }
