@@ -79,6 +79,12 @@ export interface VeloxAlarmPlugin {
     canScheduleExactAlarms?: boolean;
     scheduled?: boolean;
   }>;
+  // Production absolute-time arming (epoch ms as JS number; read via getDouble).
+  scheduleAlarm(options: { id: number; atMs: number; title?: string; body?: string }): Promise<{
+    id?: number;
+    atMs?: number;
+    scheduled?: boolean;
+  }>;
   cancelAlarm(options: { id: number }): Promise<{ id?: number; cancelled?: boolean }>;
   diagnose(): Promise<{ canPostNotifications?: boolean; canScheduleExactAlarms?: boolean; sdkInt?: number; nowMs?: number }>;
 }

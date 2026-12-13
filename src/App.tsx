@@ -1222,11 +1222,22 @@ function logNativeNotification(stage: string, detail: string) {
 }
 
 function isNativeNotificationsEnabled(): boolean {
+  // 'disabled' means the user explicitly turned notifications off in the tasks
+  // window. Anything else (unset, older builds, cleared storage) means ON:
+  // silently skipping alarms just because the user never tapped the toggle is
+  // the #1 cause of "notification never arrives when app is closed".
   try {
-    return localStorage.getItem(NATIVE_NOTIFY_KEY) === 'enabled';
+    return localStorage.getItem(NATIVE_NOTIFY_KEY) !== 'disabled';
   } catch {
-    return false;
+    return true;
   }
+}
+
+function setNativeNotificationsEnabled(enabled: boolean): void {
+  try {
+    if (enabled) localStorage.removeItem(NATIVE_NOTIFY_KEY);
+    else localStorage.setItem(NATIVE_NOTIFY_KEY, 'disabled');
+  } catch {}
 }
 
 async function ensureNativeNotificationChannel(): Promise<boolean> {
@@ -1240,9 +1251,9 @@ async function ensureNativeNotificationChannel(): Promise<boolean> {
         visibility: 1,
         lights: true,
         vibration: true,
-        // Omitted sound='' would stay silent; the platform default sound
-        // must be explicit for this maximum-importance channel.
-        sound: 'default',
+        // No sound field: the plugin builds android.resource://…/raw/default
+        // when sound='default' is passed (missing file = silent channel).
+        // Omitting it leaves the channel on the platform default sound.
       }),
       10_000,
     );
@@ -1272,14 +1283,31 @@ async function requestNativeNotificationPermission(): Promise<boolean> {
   }
 }
 
+let nativeAlarmClockFailedAt = 0;
+
+function formatNotificationError(err: unknown): string {
+  if (err instanceof Error) return `${err.name}: ${err.message}`;
+  try { return JSON.stringify(err); } catch { return String(err); }
+}
+
 async function scheduleNativeAlarmClock(id: number, atMs: number, title: string, body: string): Promise<boolean> {
+  // Absolute-time arming (epoch ms). The old relative-delay bridge lost the
+  // JS-side "now" anchor and silently failed closed on any bridge hiccup.
   try {
     const result = await withTimeout(
-      veloxAlarmPlugin.scheduleTestAlarm({ id, delayMs: Math.max(0, atMs - Date.now()), title, body }),
+      veloxAlarmPlugin.scheduleAlarm({ id, atMs, title, body }),
       10_000,
     );
-    return result?.scheduled === true;
-  } catch {
+    if (result?.scheduled === true) {
+      nativeAlarmClockFailedAt = 0;
+      return true;
+    }
+    nativeAlarmClockFailedAt = Date.now();
+    logNativeNotification('schedule-alarmclock', `id=${id} bridge returned scheduled=${result?.scheduled}`);
+    return false;
+  } catch (err) {
+    nativeAlarmClockFailedAt = Date.now();
+    logNativeNotification('schedule-alarmclock', `id=${id} failed: ${formatNotificationError(err)}`);
     return false;
   }
 }
@@ -1352,7 +1380,8 @@ async function scheduleNativeNotification(input: {
       return { ok: false, reason: 'exact-denied' };
     }
     // Primary path: native setAlarmClock (survives swipe-away + Doze). The
-    // LocalNotifications schedule below stays as an inexact fallback only.
+    // LocalNotifications schedule below is an inexact fallback only — never
+    // mandatory, or one mandatory rejection would drop the whole reminder.
     if (await scheduleNativeAlarmClock(input.id, scheduledAt.getTime(), input.title, input.body)) {
       logNativeNotification('schedule-timed', `id=${input.id} outcome=scheduled-alarmclock`);
       return { ok: true, exact: true };
@@ -1368,7 +1397,6 @@ async function scheduleNativeNotification(input: {
           smallIcon: 'ic_stat_velox',
           foreground: true,
           isExactNotification: true,
-          isExactMandatory: true,
           schedule: { at: scheduledAt, allowWhileIdle: true },
         }],
       }),
@@ -1482,11 +1510,6 @@ async function scheduleNativeTaskReminder(task: ScheduledTask): Promise<NativeSc
 }
 
 const NATIVE_TEST_NOTIFICATION_ID = 2000000001;
-
-function formatNotificationError(err: unknown): string {
-  if (err instanceof Error) return `${err.name}: ${err.message}`;
-  try { return JSON.stringify(err); } catch { return String(err); }
-}
 
 async function scheduleNativeTestNotification(): Promise<{ ok: boolean; pendingFound: boolean; message: string }> {
   const lines: string[] = [];
@@ -1701,9 +1724,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
         setPushPermission('granted');
         await ensureNativeNotificationChannel();
         setExactAlarmState(await checkNativeExactAlarm());
-        try {
-          localStorage.setItem(NATIVE_NOTIFY_KEY, 'enabled');
-        } catch {}
+        setNativeNotificationsEnabled(true);
         setPushSubscribed(true);
         void syncNativeTaskReminders(tasks);
         const welcome = await scheduleNativeNotification({ id: 1, title: 'Velox AI', body: 'تم تفعيل الإشعارات بنجاح' });
@@ -1798,12 +1819,13 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       return;
     }
     if (isNativeAndroid()) {
-      try {
-        localStorage.removeItem(NATIVE_NOTIFY_KEY);
-      } catch {}
+      setNativeNotificationsEnabled(false);
       try {
         await LocalNotifications.cancelAll();
       } catch {}
+      // Native setAlarmClock alarms survive cancelAll — disarm each explicitly.
+      for (const task of tasks) await cancelNativeAlarmClock(nativeReminderId(task.id));
+      await cancelNativeAlarmClock(NATIVE_TEST_NOTIFICATION_ID);
       try {
         localStorage.removeItem(`${NATIVE_NOTIFY_KEY}-reminders`);
       } catch {}

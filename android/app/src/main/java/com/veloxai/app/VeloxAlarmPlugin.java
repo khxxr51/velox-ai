@@ -25,6 +25,37 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 @CapacitorPlugin(name = "VeloxAlarm")
 public class VeloxAlarmPlugin extends Plugin {
 
+    /**
+     * Production arming: absolute epoch-millis trigger (JS number, read via
+     * getDouble — getInt/getLong only accept Integer/Long bridge values).
+     */
+    @PluginMethod
+    public void scheduleAlarm(PluginCall call) {
+        try {
+            Integer idValue = call.getInt("id");
+            Double atValue = call.getDouble("atMs");
+            if (idValue == null || atValue == null) {
+                call.reject("id and atMs are required");
+                return;
+            }
+            String title = call.getString("title", "Velox AI");
+            String body = call.getString("body", "");
+            long atMs = atValue.longValue();
+            boolean ok = VeloxAlarmScheduler.scheduleExactAlarm(getContext(), idValue, atMs, title, body);
+            if (!ok) {
+                call.reject("scheduleAlarm failed");
+                return;
+            }
+            JSObject result = new JSObject();
+            result.put("id", idValue);
+            result.put("atMs", atMs);
+            result.put("scheduled", true);
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject("scheduleAlarm failed: " + error.getMessage(), error);
+        }
+    }
+
     @PluginMethod
     public void scheduleTestAlarm(PluginCall call) {
         try {
