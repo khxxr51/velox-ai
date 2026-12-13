@@ -40,15 +40,22 @@ public class VeloxAlarmPlugin extends Plugin {
             }
             String title = call.getString("title", "Velox AI");
             String body = call.getString("body", "");
-            long atMs = atValue.longValue();
-            boolean ok = VeloxAlarmScheduler.scheduleExactAlarm(getContext(), idValue, atMs, title, body);
+            long requestedAtMs = atValue.longValue();
+            // Android's own clock is authoritative: a JS/server timestamp that
+            // is already past here would never fire, so clamp it to a short
+            // future delay instead of silently dropping the reminder.
+            long effectiveAtMs = VeloxAlarmScheduler.resolveTriggerAtMs(requestedAtMs);
+            boolean ok = VeloxAlarmScheduler.scheduleExactAlarm(getContext(), idValue, effectiveAtMs, title, body);
             if (!ok) {
                 call.reject("scheduleAlarm failed");
                 return;
             }
             JSObject result = new JSObject();
             result.put("id", idValue);
-            result.put("atMs", atMs);
+            result.put("atMs", effectiveAtMs);
+            result.put("requestedAtMs", requestedAtMs);
+            result.put("nowMs", System.currentTimeMillis());
+            result.put("driftMs", System.currentTimeMillis() - requestedAtMs);
             result.put("scheduled", true);
             call.resolve(result);
         } catch (Exception error) {
@@ -78,6 +85,7 @@ public class VeloxAlarmPlugin extends Plugin {
 
             Intent intent = new Intent(context, VeloxAlarmReceiver.class);
             intent.setAction(VeloxAlarmReceiver.ACTION_FIRE);
+            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
             intent.putExtra(VeloxAlarmReceiver.EXTRA_ID, id);
             intent.putExtra(VeloxAlarmReceiver.EXTRA_TITLE, title);
             intent.putExtra(VeloxAlarmReceiver.EXTRA_BODY, body);
@@ -86,6 +94,8 @@ public class VeloxAlarmPlugin extends Plugin {
                 flags |= PendingIntent.FLAG_IMMUTABLE;
             }
             PendingIntent pending = PendingIntent.getBroadcast(context, id, intent, flags);
+            // Android clock anchored: the delay is measured from Android's own
+            // now, never from a JS/server timestamp that may drift minutes.
             long triggerAt = System.currentTimeMillis() + delayMs;
 
             // setAlarmClock: exempt from Doze/app-standby/battery killers, wakes

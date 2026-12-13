@@ -10,10 +10,13 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.media.AudioAttributes;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
@@ -36,6 +39,8 @@ public class VeloxAlarmReceiver extends BroadcastReceiver {
     private static final String CHANNEL_NAME = "تنبيهات المهام";
     private static final String CHANNEL_DESC = "إشعارات اكتمال المهام المجدولة وفشلها";
 
+    private static final String TAG = "VeloxAlarmReceiver";
+
     @Override
     public void onReceive(Context context, Intent intent) {
         int id = intent.getIntExtra(EXTRA_ID, 1);
@@ -43,6 +48,12 @@ public class VeloxAlarmReceiver extends BroadcastReceiver {
         if (title == null || title.isEmpty()) title = "Velox AI";
         String body = intent.getStringExtra(EXTRA_BODY);
         if (body == null) body = "";
+        // Immediate background proof: Logcat line + audible ringtone, so a
+        // fired alarm is observable even if the notification is suppressed.
+        Log.i(TAG, "onReceive FIRED id=" + id + " now=" + System.currentTimeMillis()
+                + " title=" + title + " foregroundIntent="
+                + ((intent.getFlags() & Intent.FLAG_RECEIVER_FOREGROUND) != 0));
+        playDefaultNotificationSound(context);
 
         // Wake the screen briefly so the heads-up is visible on the lock screen.
         PowerManager.WakeLock wakeLock = null;
@@ -66,11 +77,36 @@ public class VeloxAlarmReceiver extends BroadcastReceiver {
                     (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager != null) {
                 manager.notify(id, notification);
+                Log.i(TAG, "notify posted id=" + id);
+            } else {
+                Log.w(TAG, "NotificationManager unavailable for id=" + id);
             }
         } finally {
             if (wakeLock != null && wakeLock.isHeld()) {
                 try { wakeLock.release(); } catch (Exception ignored) {}
             }
+        }
+    }
+
+    private static void playDefaultNotificationSound(Context context) {
+        try {
+            Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            if (soundUri == null) soundUri = Settings.System.DEFAULT_NOTIFICATION_URI;
+            if (soundUri == null) {
+                Log.w(TAG, "no default notification sound URI");
+                return;
+            }
+            Ringtone ringtone = RingtoneManager.getRingtone(context, soundUri);
+            if (ringtone == null) {
+                Log.w(TAG, "RingtoneManager returned null ringtone");
+                return;
+            }
+            if (!ringtone.isPlaying()) {
+                ringtone.play();
+                Log.i(TAG, "ringtone playing uri=" + soundUri);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "ringtone playback failed", e);
         }
     }
 

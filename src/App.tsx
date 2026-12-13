@@ -1379,9 +1379,10 @@ async function scheduleNativeNotification(input: {
       logNativeNotification('schedule-timed', `id=${input.id} blocked: exact_alarm=denied`);
       return { ok: false, reason: 'exact-denied' };
     }
-    // Primary path: native setAlarmClock (survives swipe-away + Doze). The
-    // LocalNotifications schedule below is an inexact fallback only — never
-    // mandatory, or one mandatory rejection would drop the whole reminder.
+    // Primary path: native setAlarmClock (survives swipe-away + Doze). When it
+    // succeeds, do NOT also schedule LocalNotifications for the same id: two
+    // alarms for one reminder fight/cancel each other. The fallback below runs
+    // only when the native path fails.
     if (await scheduleNativeAlarmClock(input.id, scheduledAt.getTime(), input.title, input.body)) {
       logNativeNotification('schedule-timed', `id=${input.id} outcome=scheduled-alarmclock`);
       return { ok: true, exact: true };
@@ -1575,20 +1576,26 @@ async function scheduleNativeTestNotification(): Promise<{ ok: boolean; pendingF
     lines.push(`VeloxAlarm.scheduleTestAlarm خطأ: ${formatNotificationError(e)}`);
   }
 
-  // Fallback/diagnostic: JS LocalNotifications schedule + getPending.
+  // Fallback/diagnostic: JS LocalNotifications schedule + getPending. Runs
+  // ONLY when the native setAlarmClock path failed — arming both paths for
+  // the same test caused the two alarms to fight each other.
   let jsOutcome: string = '—';
   let jsPending: string = '—';
   let pendingFound = false;
-  try {
-    const outcome = await scheduleNativeNotification({
-      id: NATIVE_TEST_NOTIFICATION_ID + 1,
-      title: 'Velox AI — اختبار JS',
-      body: 'اختبار JS بعد 10 ثوانٍ.',
-      at,
-    });
-    jsOutcome = JSON.stringify(outcome);
-  } catch (e) {
-    jsOutcome = `خطأ: ${formatNotificationError(e)}`;
+  if (alarmClockOk) {
+    jsOutcome = 'تخطّي: المسار الأصلي نجح — لا تسليح مزدوج لـ LocalNotifications';
+  } else {
+    try {
+      const outcome = await scheduleNativeNotification({
+        id: NATIVE_TEST_NOTIFICATION_ID + 1,
+        title: 'Velox AI — اختبار JS',
+        body: 'اختبار JS بعد 10 ثوانٍ.',
+        at,
+      });
+      jsOutcome = JSON.stringify(outcome);
+    } catch (e) {
+      jsOutcome = `خطأ: ${formatNotificationError(e)}`;
+    }
   }
   lines.push(`LocalNotifications.schedule (احتياطي): ${jsOutcome}`);
   try {
