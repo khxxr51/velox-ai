@@ -24,6 +24,11 @@
             </intent-filter>
         </activity>
 
+        <!-- LocalNotifications scheduled alarms (merged manifest also declares these;
+             explicit copies keep them visible if the library manifest ever changes). -->
+        <receiver android:name="com.capacitorjs.plugins.localnotifications.TimedNotificationPublisher" />
+        <receiver android:name="com.capacitorjs.plugins.localnotifications.NotificationDismissReceiver" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -40,6 +45,7 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 </manifest>

@@ -3529,7 +3529,9 @@ const androidManifest = (await readIfExists('android/app/src/main/AndroidManifes
 check('AndroidManifest declares POST_NOTIFICATIONS', androidManifest.includes('android.permission.POST_NOTIFICATIONS'));
 check('AndroidManifest declares SCHEDULE_EXACT_ALARM', androidManifest.includes('android.permission.SCHEDULE_EXACT_ALARM'));
 check('AndroidManifest declares RECEIVE_BOOT_COMPLETED for rescheduling', androidManifest.includes('android.permission.RECEIVE_BOOT_COMPLETED'));
-check('AndroidManifest does not declare USE_EXACT_ALARM without Play eligibility', !androidManifest.includes('android.permission.USE_EXACT_ALARM'));
+check('AndroidManifest declares USE_EXACT_ALARM for exact task alarms', androidManifest.includes('android.permission.USE_EXACT_ALARM'));
+check('AndroidManifest registers TimedNotificationPublisher receiver', androidManifest.includes('com.capacitorjs.plugins.localnotifications.TimedNotificationPublisher'));
+check('AndroidManifest registers NotificationDismissReceiver receiver', androidManifest.includes('com.capacitorjs.plugins.localnotifications.NotificationDismissReceiver'));
 check(
   'App.tsx checks exact-alarm setting before timed scheduling',
   appSource.includes('checkExactNotificationSetting()') && appSource.includes("exactState === 'denied'"),
@@ -3540,7 +3542,7 @@ check(
 );
 check(
   'App.tsx creates the task-alerts channel before scheduling',
-  appSource.includes('createChannel({') && appSource.includes("NATIVE_CHANNEL_ID = 'velox-task-alerts'"),
+  appSource.includes('createChannel({') && appSource.includes("NATIVE_CHANNEL_ID = 'velox_exact_alarms_v2'"),
 );
 check(
   'App.tsx never applies allowWhileIdle to immediate notifications',

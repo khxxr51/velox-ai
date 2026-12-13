@@ -1209,7 +1209,7 @@ function isNativeAndroid(): boolean {
 }
 
 const NATIVE_NOTIFY_KEY = 'velox-native-notifications';
-const NATIVE_CHANNEL_ID = 'velox-task-alerts';
+const NATIVE_CHANNEL_ID = 'velox_exact_alarms_v2';
 const NATIVE_REMINDER_PREFIX = 'velox-reminder:';
 // Detailed diagnostic reasons are logged in the console for the developer only.
 // The end user sees a short Arabic message that never exposes secrets.
@@ -1378,7 +1378,7 @@ function nativeNotificationId(taskKey: string): number {
   for (let i = 0; i < taskKey.length; i++) {
     hash = ((hash << 5) - hash + taskKey.charCodeAt(i)) | 0;
   }
-  return Math.abs(hash);
+  return (Math.abs(hash) % 2000000000) + 1;
 }
 
 function nativeReminderId(taskId: string): number {
@@ -1454,6 +1454,36 @@ async function scheduleNativeTaskReminder(task: ScheduledTask): Promise<NativeSc
   return outcome;
 }
 
+const NATIVE_TEST_NOTIFICATION_ID = 2000000001;
+
+async function scheduleNativeTestNotification(): Promise<{ ok: boolean; pendingFound: boolean; message: string }> {
+  if (!isNativeAndroid()) return { ok: false, pendingFound: false, message: 'اختبار الإشعارات متاح على أندرويد فقط.' };
+  if (!(await ensureNativeNotificationsReady())) {
+    return { ok: false, pendingFound: false, message: 'المنبّهات الدقيقة موقوفة. فعّلها من الإعدادات ثم أعد المحاولة.' };
+  }
+  const at = new Date(Date.now() + 10_000);
+  const outcome = await scheduleNativeNotification({
+    id: NATIVE_TEST_NOTIFICATION_ID,
+    title: 'Velox AI — اختبار',
+    body: 'اختبار التنبيه بعد 10 ثوانٍ. أغلق التطبيق الآن وتأكد من الوصول.',
+    at,
+  });
+  if (!outcome.ok) return { ok: false, pendingFound: false, message: 'تعذّرت جدولة الاختبار. تحقق من إذني الإشعارات والمنبّهات الدقيقة.' };
+  try {
+    const pending = await withTimeout(LocalNotifications.getPending(), 10_000);
+    const found = pending.notifications.some((n) => n.id === NATIVE_TEST_NOTIFICATION_ID);
+    return {
+      ok: true,
+      pendingFound: found,
+      message: found
+        ? 'تمت جدولة الاختبار بنجاح (موجود في getPending). أغلق التطبيق والشاشة وانتظر 10 ثوانٍ.'
+        : 'تم إرسال الاختبار لكنه غير موجود في getPending — تحقق من إعدادات البطارية/المنبّهات.',
+    };
+  } catch {
+    return { ok: true, pendingFound: false, message: 'تمت جدولة الاختبار. أغلق التطبيق وانتظر 10 ثوانٍ.' };
+  }
+}
+
 async function syncNativeTaskReminders(taskList: ScheduledTask[]): Promise<void> {
   if (!isNativeAndroid() || !isNativeNotificationsEnabled()) return;
   if (!(await ensureNativeNotificationsReady())) return;
@@ -1502,6 +1532,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
   );
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushLoading, setPushLoading] = useState(false);
+  const [testLoading, setTestLoading] = useState(false);
   const [exactAlarmState, setExactAlarmState] = useState<'granted' | 'denied' | 'unknown'>('unknown');
 
   useEffect(() => {
@@ -1959,6 +1990,30 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                   : 'تفعيل'}
             </button>
           </div>
+
+          {isNativeAndroid() && (
+            <button
+              type="button"
+              disabled={testLoading}
+              onClick={() => {
+                void (async () => {
+                  setTestLoading(true);
+                  setError('');
+                  setNotice('');
+                  try {
+                    const result = await scheduleNativeTestNotification();
+                    if (result.ok) setNotice(result.message);
+                    else setError(result.message);
+                  } finally {
+                    setTestLoading(false);
+                  }
+                })();
+              }}
+              className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)]/40 px-3 py-2 text-[11px] font-medium text-[var(--text-main)] hover:bg-[var(--bg-elev)] disabled:opacity-60"
+            >
+              {testLoading ? 'جارٍ جدولة الاختبار…' : 'اختبار تنبيه بعد 10 ثوانٍ'}
+            </button>
+          )}
 
           {isNativeAndroid() && exactAlarmState === 'denied' && (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2.5">
