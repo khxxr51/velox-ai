@@ -174,6 +174,57 @@ public class VeloxKeystorePlugin extends Plugin {
         }
     }
 
+    /**
+     * Arm/remove a production task reminder on the native setAlarmClock path.
+     * Kept on this already-registered plugin so MainActivity needs no change. The
+     * standalone VeloxAlarmPlugin mirrors it for the 10-second diagnostic button.
+     */
+    @PluginMethod
+    public void scheduleAlarm(PluginCall call) {
+        try {
+            Integer idValue = call.getInt("id");
+            // Accept epoch-millis trigger times as double (JS numbers exceed int range).
+            Double atValue = call.getDouble("atMs");
+            if (idValue == null || atValue == null) {
+                call.reject("id and atMs are required");
+                return;
+            }
+            String title = call.getString("title", "Velox AI");
+            String body = call.getString("body", "");
+            long atMs = atValue.longValue();
+            boolean ok = VeloxAlarmScheduler.scheduleExactAlarm(getContext(), idValue, atMs, title, body);
+            if (!ok) {
+                call.reject("scheduleAlarm failed");
+                return;
+            }
+            JSObject result = new JSObject();
+            result.put("id", idValue);
+            result.put("atMs", atMs);
+            result.put("scheduled", true);
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject("scheduleAlarm failed: " + error.getMessage(), error);
+        }
+    }
+
+    @PluginMethod
+    public void cancelAlarm(PluginCall call) {
+        Integer idValue = call.getInt("id");
+        if (idValue == null) {
+            call.reject("id is required");
+            return;
+        }
+        try {
+            boolean ok = VeloxAlarmScheduler.cancelExactAlarm(getContext(), idValue);
+            JSObject result = new JSObject();
+            result.put("id", idValue);
+            result.put("cancelled", ok);
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject("cancelAlarm failed: " + error.getMessage(), error);
+        }
+    }
+
     @PluginMethod
     public void getSecurityInfo(PluginCall call) {
         JSObject info = new JSObject();

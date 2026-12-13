@@ -64,7 +64,26 @@ interface VeloxKeystorePlugin {
   decrypt(options: { ciphertext: string }): Promise<{ plaintext?: string }>;
   // Present in current Android builds; optional so older native shells still type-check.
   getSecurityInfo?: () => Promise<Partial<KeystoreSecurityInfo>>;
+  // Native setAlarmClock path (VeloxAlarmScheduler). Optional so older shells type-check.
+  scheduleAlarm?: (options: { id: number; atMs: number; title?: string; body?: string }) => Promise<{ id?: number; atMs?: number; scheduled?: boolean }>;
+  cancelAlarm?: (options: { id: number }) => Promise<{ id?: number; cancelled?: boolean }>;
 }
+
+// Dedicated diagnostic plugin for the 10-second test alarm (VeloxAlarmPlugin.java).
+export interface VeloxAlarmPlugin {
+  scheduleTestAlarm(options?: { id?: number; delayMs?: number; title?: string; body?: string }): Promise<{
+    id?: number;
+    delayMs?: number;
+    triggerAtMs?: number;
+    canPostNotifications?: boolean;
+    canScheduleExactAlarms?: boolean;
+    scheduled?: boolean;
+  }>;
+  cancelAlarm(options: { id: number }): Promise<{ id?: number; cancelled?: boolean }>;
+  diagnose(): Promise<{ canPostNotifications?: boolean; canScheduleExactAlarms?: boolean; sdkInt?: number; nowMs?: number }>;
+}
+
+export const veloxAlarmPlugin = registerPlugin<VeloxAlarmPlugin>('VeloxAlarm');
 
 // What AndroidKeyStore verified about the vault key. `hardwareBackedKnown` is false when the
 // check itself failed; a failed check is never reported as hardware-backed.

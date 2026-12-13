@@ -2975,6 +2975,34 @@ check(
   'proguard-rules.pro keeps the Capacitor plugin surface',
   proguardRules.includes('-keep class com.veloxai.app.VeloxKeystorePlugin { *; }') && proguardRules.includes('@com.getcapacitor.annotation.CapacitorPlugin'),
 );
+const alarmPluginSrc = (await readIfExists('android/app/src/main/java/com/veloxai/app/VeloxAlarmPlugin.java')) || '';
+const alarmReceiverSrc = (await readIfExists('android/app/src/main/java/com/veloxai/app/VeloxAlarmReceiver.java')) || '';
+const alarmSchedulerSrc = (await readIfExists('android/app/src/main/java/com/veloxai/app/VeloxAlarmScheduler.java')) || '';
+const alarmManifestSrc = (await readIfExists('android/app/src/main/AndroidManifest.xml')) || '';
+check(
+  'native alarm path uses setAlarmClock + manifest receiver + lock-screen notification',
+  alarmPluginSrc.includes('setAlarmClock') &&
+    alarmSchedulerSrc.includes('setAlarmClock') &&
+    alarmReceiverSrc.includes('VeloxAlarmReceiver') &&
+    alarmReceiverSrc.includes('VISIBILITY_PUBLIC') &&
+    alarmReceiverSrc.includes('PRIORITY_MAX') &&
+    alarmReceiverSrc.includes('setFullScreenIntent') &&
+    alarmManifestSrc.includes('VeloxAlarmReceiver'),
+);
+check(
+  'proguard-rules.pro keeps the native alarm plugin and receiver',
+  proguardRules.includes('-keep class com.veloxai.app.VeloxAlarmPlugin { *; }') &&
+    proguardRules.includes('-keep class com.veloxai.app.VeloxAlarmReceiver'),
+);
+const alarmAppSource = (await readIfExists('src/App.tsx')) || '';
+check(
+  'App.tsx routes timed reminders and the 10s test through the native alarm path with full diagnostics',
+  alarmAppSource.includes('veloxAlarmPlugin') &&
+    alarmAppSource.includes('scheduleTestAlarm') &&
+    alarmAppSource.includes('window.alert(result.message)') &&
+    alarmAppSource.includes('checkExactNotificationSetting') &&
+    alarmAppSource.includes('getPending()'),
+);
 
 const assetlinksRaw = (await readIfExists('public/.well-known/assetlinks.json')) || '';
 let assetlinksOk = false;

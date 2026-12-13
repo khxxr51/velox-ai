@@ -6,6 +6,9 @@
 # library ships its own consumer rules, but the app module's plugin
 # (VeloxKeystorePlugin) is ours and needs explicit keeps.
 -keep class com.veloxai.app.VeloxKeystorePlugin { *; }
+-keep class com.veloxai.app.VeloxAlarmPlugin { *; }
+-keep class com.veloxai.app.VeloxAlarmReceiver { public <init>(...); }
+-keep class com.veloxai.app.VeloxAlarmScheduler { *; }
 -keep @com.getcapacitor.annotation.CapacitorPlugin class * { *; }
 -keepclassmembers class * {
     @com.getcapacitor.annotation.PluginMethod <methods>;

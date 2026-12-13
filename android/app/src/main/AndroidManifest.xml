@@ -28,6 +28,8 @@
              explicit copies keep them visible if the library manifest ever changes). -->
         <receiver android:name="com.capacitorjs.plugins.localnotifications.TimedNotificationPublisher" />
         <receiver android:name="com.capacitorjs.plugins.localnotifications.NotificationDismissReceiver" />
+        <!-- Native setAlarmClock path: survives swipe-away; fires while locked. -->
+        <receiver android:name=".VeloxAlarmReceiver" android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

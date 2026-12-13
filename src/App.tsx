@@ -62,7 +62,7 @@ import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { LiveVoiceModal } from './LiveVoiceModal';
 import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
-import { decryptJson, encryptJson, isEncrypted, migrateStoredEnvelope } from './lib/cryptoStorage';
+import { decryptJson, encryptJson, isEncrypted, migrateStoredEnvelope, veloxAlarmPlugin } from './lib/cryptoStorage';
 
 interface Message { id: string; role: 'user' | 'assistant'; content: string; image?: string; imagePrompt?: string; fileName?: string; docChars?: number; timestamp: number; }
 interface ChatSession { id: string; title: string; messages: Message[]; updatedAt: number; pinned?: boolean; }
@@ -1272,6 +1272,24 @@ async function requestNativeNotificationPermission(): Promise<boolean> {
   }
 }
 
+async function scheduleNativeAlarmClock(id: number, atMs: number, title: string, body: string): Promise<boolean> {
+  try {
+    const result = await withTimeout(
+      veloxAlarmPlugin.scheduleTestAlarm({ id, delayMs: Math.max(0, atMs - Date.now()), title, body }),
+      10_000,
+    );
+    return result?.scheduled === true;
+  } catch {
+    return false;
+  }
+}
+
+async function cancelNativeAlarmClock(id: number): Promise<void> {
+  try {
+    await withTimeout(veloxAlarmPlugin.cancelAlarm({ id }), 10_000);
+  } catch {}
+}
+
 async function ensureNativeNotificationsReady(): Promise<boolean> {
   if (!isNativeAndroid()) return false;
   try {
@@ -1332,6 +1350,12 @@ async function scheduleNativeNotification(input: {
     if (exactState === 'denied') {
       logNativeNotification('schedule-timed', `id=${input.id} blocked: exact_alarm=denied`);
       return { ok: false, reason: 'exact-denied' };
+    }
+    // Primary path: native setAlarmClock (survives swipe-away + Doze). The
+    // LocalNotifications schedule below stays as an inexact fallback only.
+    if (await scheduleNativeAlarmClock(input.id, scheduledAt.getTime(), input.title, input.body)) {
+      logNativeNotification('schedule-timed', `id=${input.id} outcome=scheduled-alarmclock`);
+      return { ok: true, exact: true };
     }
     await ensureNativeNotificationChannel();
     const result = await withTimeout(
@@ -1424,6 +1448,7 @@ function forgetNativeReminder(taskId: string): string | null {
 async function cancelNativeReminder(taskId: string): Promise<void> {
   if (!isNativeAndroid()) return;
   forgetNativeReminder(taskId);
+  await cancelNativeAlarmClock(nativeReminderId(taskId));
   try {
     await withTimeout(LocalNotifications.cancel({ notifications: [{ id: nativeReminderId(taskId) }] }), 10_000);
     logNativeNotification('cancel-reminder', `taskId=${taskId} outcome=cancelled`);
@@ -1443,6 +1468,8 @@ async function scheduleNativeTaskReminder(task: ScheduledTask): Promise<NativeSc
       const pending = await withTimeout(LocalNotifications.getPending(), 10_000);
       if (pending.notifications.some((n) => n.id === nativeReminderId(task.id))) return { ok: true, exact: true };
     } catch {}
+    // Native AlarmClock alarms are invisible to the JS plugin's pending list;
+    // re-arming is idempotent (same PendingIntent), so fall through to schedule.
   }
   const outcome = await scheduleNativeNotification({
     id: nativeReminderId(task.id),
@@ -1456,32 +1483,111 @@ async function scheduleNativeTaskReminder(task: ScheduledTask): Promise<NativeSc
 
 const NATIVE_TEST_NOTIFICATION_ID = 2000000001;
 
+function formatNotificationError(err: unknown): string {
+  if (err instanceof Error) return `${err.name}: ${err.message}`;
+  try { return JSON.stringify(err); } catch { return String(err); }
+}
+
 async function scheduleNativeTestNotification(): Promise<{ ok: boolean; pendingFound: boolean; message: string }> {
-  if (!isNativeAndroid()) return { ok: false, pendingFound: false, message: 'اختبار الإشعارات متاح على أندرويد فقط.' };
-  if (!(await ensureNativeNotificationsReady())) {
-    return { ok: false, pendingFound: false, message: 'المنبّهات الدقيقة موقوفة. فعّلها من الإعدادات ثم أعد المحاولة.' };
+  const lines: string[] = [];
+  let isNative = false;
+  let platform = 'unknown';
+  try { isNative = Capacitor.isNativePlatform(); } catch (e) { lines.push(`isNativePlatform خطأ: ${formatNotificationError(e)}`); }
+  try { platform = Capacitor.getPlatform(); } catch (e) { lines.push(`getPlatform خطأ: ${formatNotificationError(e)}`); }
+  lines.push(`isNativePlatform=${isNative} · platform=${platform}`);
+
+  if (!isNative || platform !== 'android') {
+    lines.push('اختبار الإشعارات متاح على أندرويد فقط.');
+    return { ok: false, pendingFound: false, message: lines.join('\n') };
   }
+
+  let permDisplay = 'unknown';
+  let exactState: string = 'unknown';
+  try {
+    const perm = await withTimeout(LocalNotifications.checkPermissions(), 10_000);
+    permDisplay = String(perm.display);
+    lines.push(`checkPermissions.display=${permDisplay}`);
+    if (perm.display !== 'granted') {
+      const granted = await requestNativeNotificationPermission();
+      lines.push(`requestPermissions بعد الرفض=${granted}`);
+    }
+  } catch (e) {
+    lines.push(`checkPermissions خطأ: ${formatNotificationError(e)}`);
+  }
+  try {
+    exactState = String(await checkNativeExactAlarm());
+    lines.push(`checkExactNotificationSetting=${exactState}`);
+  } catch (e) {
+    lines.push(`checkExactNotificationSetting خطأ: ${formatNotificationError(e)}`);
+  }
+
+  let nativeDiagnose = 'غير متاح';
+  try {
+    const d = await withTimeout(veloxAlarmPlugin.diagnose(), 10_000);
+    nativeDiagnose = `canPost=${d?.canPostNotifications} canExact=${d?.canScheduleExactAlarms} sdk=${d?.sdkInt}`;
+  } catch (e) {
+    nativeDiagnose = `خطأ: ${formatNotificationError(e)}`;
+  }
+  lines.push(`VeloxAlarm.diagnose: ${nativeDiagnose}`);
+
+  await ensureNativeNotificationChannel();
   const at = new Date(Date.now() + 10_000);
-  const outcome = await scheduleNativeNotification({
-    id: NATIVE_TEST_NOTIFICATION_ID,
-    title: 'Velox AI — اختبار',
-    body: 'اختبار التنبيه بعد 10 ثوانٍ. أغلق التطبيق الآن وتأكد من الوصول.',
-    at,
-  });
-  if (!outcome.ok) return { ok: false, pendingFound: false, message: 'تعذّرت جدولة الاختبار. تحقق من إذني الإشعارات والمنبّهات الدقيقة.' };
+  lines.push(`الوقت المستهدف: ${at.toISOString()} (بعد 10 ثوانٍ)`);
+
+  // Primary: native setAlarmClock path.
+  let alarmClockOk = false;
+  try {
+    const r = await withTimeout(
+      veloxAlarmPlugin.scheduleTestAlarm({
+        id: NATIVE_TEST_NOTIFICATION_ID,
+        delayMs: 10_000,
+        title: 'Velox AI — اختبار',
+        body: 'اختبار التنبيه بعد 10 ثوانٍ. أغلق التطبيق الآن وتأكد من الوصول.',
+      }),
+      10_000,
+    );
+    alarmClockOk = r?.scheduled === true;
+    lines.push(`VeloxAlarm.scheduleTestAlarm: scheduled=${alarmClockOk} canPost=${r?.canPostNotifications} canExact=${r?.canScheduleExactAlarms} triggerAtMs=${r?.triggerAtMs}`);
+  } catch (e) {
+    lines.push(`VeloxAlarm.scheduleTestAlarm خطأ: ${formatNotificationError(e)}`);
+  }
+
+  // Fallback/diagnostic: JS LocalNotifications schedule + getPending.
+  let jsOutcome: string = '—';
+  let jsPending: string = '—';
+  let pendingFound = false;
+  try {
+    const outcome = await scheduleNativeNotification({
+      id: NATIVE_TEST_NOTIFICATION_ID + 1,
+      title: 'Velox AI — اختبار JS',
+      body: 'اختبار JS بعد 10 ثوانٍ.',
+      at,
+    });
+    jsOutcome = JSON.stringify(outcome);
+  } catch (e) {
+    jsOutcome = `خطأ: ${formatNotificationError(e)}`;
+  }
+  lines.push(`LocalNotifications.schedule (احتياطي): ${jsOutcome}`);
   try {
     const pending = await withTimeout(LocalNotifications.getPending(), 10_000);
-    const found = pending.notifications.some((n) => n.id === NATIVE_TEST_NOTIFICATION_ID);
-    return {
-      ok: true,
-      pendingFound: found,
-      message: found
-        ? 'تمت جدولة الاختبار بنجاح (موجود في getPending). أغلق التطبيق والشاشة وانتظر 10 ثوانٍ.'
-        : 'تم إرسال الاختبار لكنه غير موجود في getPending — تحقق من إعدادات البطارية/المنبّهات.',
-    };
-  } catch {
-    return { ok: true, pendingFound: false, message: 'تمت جدولة الاختبار. أغلق التطبيق وانتظر 10 ثوانٍ.' };
+    pendingFound = pending.notifications.some((n) => n.id === NATIVE_TEST_NOTIFICATION_ID + 1);
+    jsPending = `count=${pending.notifications.length} ids=${pending.notifications.map((n) => n.id).join(',') || '∅'} found=${pendingFound}`;
+  } catch (e) {
+    jsPending = `خطأ: ${formatNotificationError(e)}`;
   }
+  lines.push(`getPending: ${jsPending}`);
+
+  const ok = alarmClockOk;
+  if (ok) {
+    lines.push('النتيجة: تم تسليح منبه setAlarmClock الأصلي. أغلق التطبيق تماماً (مرّر بعيداً) واقفل الشاشة وانتظر 10 ثوانٍ.');
+  } else if (permDisplay !== 'granted') {
+    lines.push('النتيجة: إذن الإشعارات غير ممنوح — لا يمكن إظهار أي تنبيه.');
+  } else if (exactState !== 'granted') {
+    lines.push('النتيجة: المنبّهات الدقيقة موقوفة — فعّلها من إعدادات التطبيق (المنبّهات والتذكيرات).');
+  } else {
+    lines.push('النتيجة: فشل التسليح الأصلي. انسخ هذا التشخيص الكامل وشاركه.');
+  }
+  return { ok, pendingFound, message: lines.join('\n') };
 }
 
 async function syncNativeTaskReminders(taskList: ScheduledTask[]): Promise<void> {
@@ -1992,27 +2098,35 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
           </div>
 
           {isNativeAndroid() && (
-            <button
-              type="button"
-              disabled={testLoading}
-              onClick={() => {
-                void (async () => {
-                  setTestLoading(true);
-                  setError('');
-                  setNotice('');
-                  try {
-                    const result = await scheduleNativeTestNotification();
-                    if (result.ok) setNotice(result.message);
-                    else setError(result.message);
-                  } finally {
-                    setTestLoading(false);
-                  }
-                })();
-              }}
-              className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)]/40 px-3 py-2 text-[11px] font-medium text-[var(--text-main)] hover:bg-[var(--bg-elev)] disabled:opacity-60"
-            >
-              {testLoading ? 'جارٍ جدولة الاختبار…' : 'اختبار تنبيه بعد 10 ثوانٍ'}
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={testLoading}
+                onClick={() => {
+                  void (async () => {
+                    setTestLoading(true);
+                    setError('');
+                    setNotice('');
+                    try {
+                      const result = await scheduleNativeTestNotification();
+                      // Full diagnostic dump in an alert so it survives even if
+                      // the in-app notice is dismissed; the notice mirrors it.
+                      window.alert(result.message);
+                      if (result.ok) setNotice(result.message);
+                      else setError(result.message);
+                    } finally {
+                      setTestLoading(false);
+                    }
+                  })();
+                }}
+                className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)]/40 px-3 py-2 text-[11px] font-medium text-[var(--text-main)] hover:bg-[var(--bg-elev)] disabled:opacity-60"
+              >
+                {testLoading ? 'جارٍ جدولة الاختبار…' : 'اختبار تنبيه بعد 10 ثوانٍ'}
+              </button>
+              <p className="text-center text-[10px] leading-4 text-[var(--text-dim)]">
+                يجدول منبّهاً أصلياً (setAlarmClock) بعد 10 ثوانٍ، ثم يعرض تشخيص الأذونات والحالة الكامل. أغلق التطبيق واقفل الشاشة للتحقق من الوصول دون فتحه.
+              </p>
+            </div>
           )}
 
           {isNativeAndroid() && exactAlarmState === 'denied' && (

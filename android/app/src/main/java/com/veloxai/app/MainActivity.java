@@ -8,8 +8,9 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        // Local plugin must be registered before the bridge starts.
+        // Local plugins must be registered before the bridge starts.
         registerPlugin(VeloxKeystorePlugin.class);
+        registerPlugin(VeloxAlarmPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
     }
