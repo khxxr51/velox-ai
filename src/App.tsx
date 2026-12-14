@@ -1510,6 +1510,36 @@ async function scheduleNativeTaskReminder(task: ScheduledTask): Promise<NativeSc
   return outcome;
 }
 
+// Mirrors the server's nextRunAt so a newly created task can be armed natively without
+// waiting for the next load() round-trip (the server returns next_run_at = null until the
+// first run finishes). Returns null for one-shot tasks.
+function computeTaskNextRunAt(schedule: ScheduledTask['schedule'], timezone: string, preferredTime: string | null): string | null {
+  const now = Date.now();
+  if (schedule === 'once') return null;
+  const intervalMs = (schedule === 'weekly' ? 7 : 1) * 24 * 60 * 60 * 1000;
+  if (!preferredTime || !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(preferredTime)) {
+    return new Date(now + intervalMs).toISOString();
+  }
+  try {
+    const [hour, minute] = preferredTime.split(':').map(Number);
+    const local = zonedParts(new Date(now), timezone);
+
+    if (schedule === 'weekly') {
+      const ahead = shiftLocalDay(local.year, local.month, local.day, 7);
+      return localWallToUtc(ahead.year, ahead.month, ahead.day, hour, minute, timezone).toISOString();
+    }
+
+    let candidate = localWallToUtc(local.year, local.month, local.day, hour, minute, timezone);
+    if (candidate.getTime() <= now) {
+      const tomorrow = shiftLocalDay(local.year, local.month, local.day, 1);
+      candidate = localWallToUtc(tomorrow.year, tomorrow.month, tomorrow.day, hour, minute, timezone);
+    }
+    return candidate.toISOString();
+  } catch {
+    return new Date(now + intervalMs).toISOString();
+  }
+}
+
 const NATIVE_TEST_NOTIFICATION_ID = 2000000001;
 
 async function scheduleNativeTestNotification(): Promise<{ ok: boolean; pendingFound: boolean; message: string }> {
@@ -1959,6 +1989,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       // Supabase saved the task: update the UI and confirm immediately. Native
       // arming below is fire-and-forget and must never block this path.
       const createdTask = res.data?.task;
+      const nextRunAt = createdTask?.next_run_at ?? computeTaskNextRunAt(schedule, browserTimezone, preferredTime || null);
       setFormOpen(false);
       setTitle('');
       setInstructions('');
@@ -1974,7 +2005,10 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       // bridge hang/rejection is logged, never surfaced to the create flow.
       void (async () => {
         try {
-          if (createdTask) await scheduleNativeTaskReminder(createdTask);
+          if (createdTask) {
+            const taskToArm = nextRunAt ? { ...createdTask, next_run_at: nextRunAt } : createdTask;
+            await scheduleNativeTaskReminder(taskToArm);
+          }
           await setNativeKeepAlive(true);
         } catch (err) {
           logNativeNotification('createTask-arm', formatNotificationError(err));

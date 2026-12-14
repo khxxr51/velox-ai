@@ -14,6 +14,8 @@ import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Log;
@@ -34,7 +36,7 @@ public class VeloxAlarmReceiver extends BroadcastReceiver {
     public static final String EXTRA_ID = "id";
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_BODY = "body";
-    public static final String CHANNEL_ID = "velox_exact_alarms_v2";
+    public static final String CHANNEL_ID = "velox_alarm_sound_v3";
 
     private static final String CHANNEL_NAME = "تنبيهات المهام";
     private static final String CHANNEL_DESC = "إشعارات اكتمال المهام المجدولة وفشلها";
@@ -90,10 +92,14 @@ public class VeloxAlarmReceiver extends BroadcastReceiver {
 
     private static void playDefaultNotificationSound(Context context) {
         try {
-            Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-            if (soundUri == null) soundUri = Settings.System.DEFAULT_NOTIFICATION_URI;
+            Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+            if (soundUri == null) soundUri = Settings.System.DEFAULT_ALARM_ALERT_URI;
             if (soundUri == null) {
-                Log.w(TAG, "no default notification sound URI");
+                soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                if (soundUri == null) soundUri = Settings.System.DEFAULT_NOTIFICATION_URI;
+            }
+            if (soundUri == null) {
+                Log.w(TAG, "no alarm sound URI");
                 return;
             }
             Ringtone ringtone = RingtoneManager.getRingtone(context, soundUri);
@@ -101,12 +107,22 @@ public class VeloxAlarmReceiver extends BroadcastReceiver {
                 Log.w(TAG, "RingtoneManager returned null ringtone");
                 return;
             }
+            ringtone.setAudioAttributes(
+                    new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build());
             if (!ringtone.isPlaying()) {
                 ringtone.play();
-                Log.i(TAG, "ringtone playing uri=" + soundUri);
+                Log.i(TAG, "alarm ringtone playing uri=" + soundUri);
             }
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                try {
+                    if (ringtone.isPlaying()) ringtone.stop();
+                } catch (Exception ignored) {}
+            }, 3000);
         } catch (Exception e) {
-            Log.w(TAG, "ringtone playback failed", e);
+            Log.w(TAG, "alarm ringtone playback failed", e);
         }
     }
 
@@ -124,17 +140,17 @@ public class VeloxAlarmReceiver extends BroadcastReceiver {
         channel.enableVibration(true);
         channel.enableLights(true);
         channel.setLightColor(Color.parseColor("#10B981"));
-        // Default system notification sound. Passing "default" as a raw-resource
-        // name would resolve to a missing file and silence the channel.
+        Uri alarmSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+        if (alarmSoundUri == null) alarmSoundUri = Settings.System.DEFAULT_ALARM_ALERT_URI;
         channel.setSound(
-                Settings.System.DEFAULT_NOTIFICATION_URI,
+                alarmSoundUri,
                 new AudioAttributes.Builder()
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setUsage(AudioAttributes.USAGE_ALARM)
                         .build());
         manager.createNotificationChannel(channel);
         // Note: Android never updates an existing channel's sound/importance/
-        // vibration after first creation. The v2 id guarantees a clean channel.
+        // vibration after first creation. The v3 id guarantees a clean channel.
     }
 
     private static Notification buildNotification(Context context, int id, String title, String body) {

@@ -15,6 +15,8 @@ import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Log;
@@ -41,8 +43,10 @@ public class VeloxAlarmService extends Service {
     public static final String EXTRA_ID = VeloxAlarmReceiver.EXTRA_ID;
     public static final String EXTRA_TITLE = VeloxAlarmReceiver.EXTRA_TITLE;
     public static final String EXTRA_BODY = VeloxAlarmReceiver.EXTRA_BODY;
+    public static final String CHANNEL_ID = "velox_alarm_sound_v3";
 
     private PowerManager.WakeLock wakeLock;
+    private Ringtone alarmRingtone;
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -66,17 +70,21 @@ public class VeloxAlarmService extends Service {
         Notification notification = buildNotification(id, title, body);
         startForegroundWithType(id, notification);
 
-        playDefaultNotificationSound();
+        playAlarmSound();
         acquireWakeLock();
 
         // Detach (do not remove) the notification, then stop: the alert stays
-        // posted in the shade while the service process goes away.
+        // posted in the shade while the service process goes away. The actual
+        // stopSelf is delayed 3.5s so the alarm ringtone (with USAGE_ALARM
+        // audio attributes) plays through in the background instead of being
+        // cut off the moment the service tears down.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_DETACH);
         } else {
             stopForeground(true);
         }
-        stopSelf(startId);
+        final int capturedStartId = startId;
+        new Handler(Looper.getMainLooper()).postDelayed(() -> stopSelf(capturedStartId), 3500);
         return START_NOT_STICKY;
     }
 
@@ -111,12 +119,16 @@ public class VeloxAlarmService extends Service {
         }
     }
 
-    private void playDefaultNotificationSound() {
+    private void playAlarmSound() {
         try {
-            Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-            if (soundUri == null) soundUri = Settings.System.DEFAULT_NOTIFICATION_URI;
+            Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+            if (soundUri == null) soundUri = Settings.System.DEFAULT_ALARM_ALERT_URI;
             if (soundUri == null) {
-                Log.w(TAG, "no default notification sound URI");
+                soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                if (soundUri == null) soundUri = Settings.System.DEFAULT_NOTIFICATION_URI;
+            }
+            if (soundUri == null) {
+                Log.w(TAG, "no alarm sound URI");
                 return;
             }
             Ringtone ringtone = RingtoneManager.getRingtone(this, soundUri);
@@ -124,12 +136,27 @@ public class VeloxAlarmService extends Service {
                 Log.w(TAG, "RingtoneManager returned null ringtone");
                 return;
             }
+            // Route through the alarm stream so background playback is not silenced by
+            // notification-volume/DND policies, then play for a full 3 seconds.
+            ringtone.setAudioAttributes(
+                    new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build());
+            alarmRingtone = ringtone;
             if (!ringtone.isPlaying()) {
                 ringtone.play();
-                Log.i(TAG, "ringtone playing uri=" + soundUri);
+                Log.i(TAG, "alarm ringtone playing uri=" + soundUri);
             }
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                try {
+                    if (alarmRingtone != null && alarmRingtone.isPlaying()) {
+                        alarmRingtone.stop();
+                    }
+                } catch (Exception ignored) {}
+            }, 3000);
         } catch (Exception e) {
-            Log.w(TAG, "ringtone playback failed", e);
+            Log.w(TAG, "alarm ringtone playback failed", e);
         }
     }
 
@@ -138,20 +165,23 @@ public class VeloxAlarmService extends Service {
         NotificationManager manager =
                 (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager == null) return;
-        if (manager.getNotificationChannel(VeloxAlarmReceiver.CHANNEL_ID) != null) return;
+        if (manager.getNotificationChannel(CHANNEL_ID) != null) return;
+
+        Uri alarmSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+        if (alarmSoundUri == null) alarmSoundUri = Settings.System.DEFAULT_ALARM_ALERT_URI;
 
         NotificationChannel channel = new NotificationChannel(
-                VeloxAlarmReceiver.CHANNEL_ID, "تنبيهات المهام", NotificationManager.IMPORTANCE_HIGH);
+                CHANNEL_ID, "تنبيهات المهام", NotificationManager.IMPORTANCE_HIGH);
         channel.setDescription("إشعارات اكتمال المهام المجدولة وفشلها");
         channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         channel.enableVibration(true);
         channel.enableLights(true);
         channel.setLightColor(Color.parseColor("#10B981"));
         channel.setSound(
-                Settings.System.DEFAULT_NOTIFICATION_URI,
+                alarmSoundUri,
                 new AudioAttributes.Builder()
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setUsage(AudioAttributes.USAGE_ALARM)
                         .build());
         manager.createNotificationChannel(channel);
     }
@@ -174,7 +204,7 @@ public class VeloxAlarmService extends Service {
             smallIcon = getApplicationInfo().icon;
         }
 
-        return new NotificationCompat.Builder(this, VeloxAlarmReceiver.CHANNEL_ID)
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(smallIcon)
                 .setContentTitle(title)
                 .setContentText(body)
@@ -199,6 +229,12 @@ public class VeloxAlarmService extends Service {
 
     @Override
     public void onDestroy() {
+        if (alarmRingtone != null) {
+            try {
+                if (alarmRingtone.isPlaying()) alarmRingtone.stop();
+            } catch (Exception ignored) {}
+            alarmRingtone = null;
+        }
         if (wakeLock != null && wakeLock.isHeld()) {
             try { wakeLock.release(); } catch (Exception ignored) {}
         }
