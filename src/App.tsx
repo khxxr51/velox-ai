@@ -918,7 +918,7 @@ async function callAuthProxy<T>(body: Record<string, unknown>, timeoutMs = 25_00
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch('/api/auth', {
+    const res = await fetch(apiUrl('/api/auth'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1120,6 +1120,28 @@ function formatTaskTime(iso: string | null | undefined): string {
 }
 
 const SEEN_RUNS_KEY = 'velox_seen_runs';
+// Tasks cache: the modal renders instantly from localStorage (0ms) and refreshes in the
+// background; the server list always wins once it arrives. Cleared on sign-out/lock.
+const TASKS_CACHE_KEY = 'velox_tasks_cache';
+
+function readCachedTasks(): ScheduledTask[] {
+  try {
+    const raw = localStorage.getItem(TASKS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ScheduledTask[]) : [];
+  } catch { return []; }
+}
+
+function writeCachedTasks(tasks: ScheduledTask[]) {
+  try {
+    localStorage.setItem(TASKS_CACHE_KEY, JSON.stringify(tasks));
+  } catch {}
+}
+
+function clearCachedTasks() {
+  try { localStorage.removeItem(TASKS_CACHE_KEY); } catch {}
+}
 
 function getSeenRuns(): Record<string, string> {
   try {
@@ -1746,7 +1768,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       return 'UTC';
     }
   });
-  const [tasks, setTasks] = useState<ScheduledTask[]>([]);
+  const [tasks, setTasks] = useState<ScheduledTask[]>(() => readCachedTasks());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -1971,10 +1993,14 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       const res = await tasksRequest<{ tasks: ScheduledTask[]; error?: string }>('GET', '');
       if (res.ok && res.data && Array.isArray(res.data.tasks)) {
         setTasks(res.data.tasks);
+        writeCachedTasks(res.data.tasks);
         void syncNativeTaskReminders(res.data.tasks);
         setError('');
       } else if (!silent) {
-        setError(res.data?.error || `تعذّر تحميل المهام (HTTP ${res.status}).`);
+        // Keep the instant cache visible; only surface the failure when there is nothing cached.
+        if (readCachedTasks().length === 0) {
+          setError(res.data?.error || `تعذّر تحميل المهام (HTTP ${res.status}).`);
+        }
       }
     } catch {
       if (!silent) setError('تعذّر تحميل المهام. تحقق من الاتصال ثم أعد المحاولة.');
@@ -2028,9 +2054,9 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
         timezone: browserTimezone,
         preferred_time: preferredTime || null,
         webhook_url: webhook.trim() || null,
-      }, 10_000);
+      }, 8_000);
       if (!res.ok) {
-        setError(res.data?.error || `تعذّر إنشاء المهمة (HTTP ${res.status}).`);
+        setError(res.data?.error || `تعذّر إنشاء المهمة (HTTP ${res.status}). تحقّق من الاتصال ثم أعد المحاولة.`);
         return;
       }
       // Supabase saved the task: update the UI and confirm immediately. Native
@@ -2045,7 +2071,11 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       setSchedule('daily');
       setPreferredTime('');
       if (createdTask) {
-        setTasks((prev) => [createdTask, ...prev.filter((t) => t.id !== createdTask.id)]);
+        setTasks((prev) => {
+          const next = [createdTask, ...prev.filter((t) => t.id !== createdTask.id)];
+          writeCachedTasks(next);
+          return next;
+        });
       }
       setNotice('تم إنشاء المهمة. ستعمل في الخلفية حسب الجدول حتى لو أغلقت التطبيق.');
       // Background-only: arm the local alarm + keep-alive, fully caught. Any
@@ -2065,11 +2095,14 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       void load(true);
     } catch (err) {
       // tasksRequest rethrows on network/abort errors; never leave saving stuck.
-      // Abort (our 10s timeout) happens on slow networks — say so plainly instead of a raw error.
+      // Abort (our 8s timeout) happens on slow networks — say so plainly instead of a raw error.
       const timedOut = err instanceof DOMException && err.name === 'AbortError';
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
       setError(timedOut
-        ? 'انتهت مهلة إنشاء المهمة بعد 10 ثوانٍ (بطء في الشبكة أو الخادم). تحقّق من الاتصال ثم أعد المحاولة.'
-        : `تعذّر إنشاء المهمة. ${formatNotificationError(err)}`);
+        ? 'انتهت مهلة إنشاء المهمة بعد 8 ثوانٍ (بطء في الشبكة أو الخادم). تحقّق من الاتصال ثم أعد المحاولة.'
+        : offline
+          ? 'لا يوجد اتصال بالإنترنت الآن. تحقّق من الشبكة ثم أعد المحاولة.'
+          : `تعذّر إنشاء المهمة: ${formatNotificationError(err)}`);
     } finally {
       setSaving(false);
     }
@@ -2406,6 +2439,11 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                   {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
                   {saving ? 'جارٍ الإنشاء…' : 'إنشاء المهمة'}
                 </button>
+                {/* Inline failure surface: the modal-level banner can sit above the fold on
+                    small phones, so the create error is also shown right under the button. */}
+                {error && !saving && (
+                  <p role="alert" className="text-center text-[11px] font-medium text-red-500 dark:text-red-400">{error}</p>
+                )}
               </div>
             )}
           </div>
@@ -2895,14 +2933,14 @@ export default function App() {
 
   // ---------- Auth proxy session + cloud chat sync ----------
 
-  const refreshAuthSession = async (pin = vaultPinRef.current): Promise<boolean> => {
+  const refreshAuthSession = async (pin = vaultPinRef.current, timeoutMs?: number): Promise<boolean> => {
     const stored = await readStoredSession(pin);
     if (!stored) return false;
     try {
       const { status, data } = await callAuthProxy<AuthSessionPayload>({
         action: 'refresh',
         refreshToken: stored.refresh_token,
-      });
+      }, timeoutMs);
       const ready = sessionFromProxy(data);
       if (!ready) {
         // 401 means Supabase rejected the refresh token itself; a network failure keeps it.
@@ -3082,6 +3120,7 @@ export default function App() {
     cloudReadyRef.current.clear();
     try {
       localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(TASKS_CACHE_KEY);
       localStorage.removeItem(AUTH_SESSION_KEY);
       localStorage.removeItem(ACTIVE_USER_KEY);
       localStorage.removeItem(VAULT_META_KEY);
@@ -3107,10 +3146,19 @@ export default function App() {
     const stored = await readStoredSession(pin);
     if (!stored) return;
     authAccessToken = stored.access_token;
-    // Refresh a few minutes before expiry; a network failure still lets the app open offline.
-    if (stored.expires_at - Date.now() / 1000 < 300) await refreshAuthSession(pin);
-    const restored = (await readStoredSession(pin)) ?? stored;
-    adoptCloudUser(restored.user, false);
+    // Open the app instantly from the stored session; refresh runs in the background
+    // with a short cap so a slow network can never delay (or block) the first paint.
+    adoptCloudUser(stored.user, false);
+    if (stored.expires_at - Date.now() / 1000 < 300) {
+      void refreshAuthSession(pin, 4_000).then(async (ok) => {
+        if (!ok) return;
+        const refreshed = await readStoredSession(pin);
+        if (refreshed) {
+          authAccessToken = refreshed.access_token;
+          setCloudEpoch((n) => n + 1);
+        }
+      });
+    }
   };
 
   // Boot: decrypt the local vault. Without a PIN the key is derivable immediately; with a
@@ -3149,8 +3197,9 @@ export default function App() {
           console.warn('[storage] local profile could not be decrypted on this device');
         }
         // Android: move old WebCrypto envelopes into AndroidKeyStore after verified re-encryption.
-        await migrateStoredEnvelope(STORAGE_KEY, '');
-        await migrateStoredEnvelope(AUTH_SESSION_KEY, '');
+        // Fire-and-forget background migration: it must never block the first paint.
+        void migrateStoredEnvelope(STORAGE_KEY, '').catch(() => {});
+        void migrateStoredEnvelope(AUTH_SESSION_KEY, '').catch(() => {});
       }
       setVaultReady(true);
       void restoreSessionFromStorage('');
@@ -3407,6 +3456,7 @@ export default function App() {
     sendLockRef.current = false;
     enhanceLockRef.current = false;
     authAccessToken = null;
+    clearCachedTasks();
     vaultPinRef.current = '';
     sessionCache = null;
     sessionCacheLoaded = false;

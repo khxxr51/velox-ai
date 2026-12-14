@@ -32,6 +32,9 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
+  // HARD RULE: never intercept non-GET or /api/* — not even with respondWith(fetch()).
+  // Intercepting POST inside Android WebView hangs requests (button stuck on
+  // "جارٍ الإنشاء..."). These requests go straight to the network, untouched.
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);

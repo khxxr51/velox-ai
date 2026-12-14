@@ -42,7 +42,22 @@ type VercelResponse = {
   status: (code: number) => VercelResponse;
   json: (body: unknown) => void;
   setHeader?: (name: string, value: string) => void;
+  end?: (body?: unknown) => void;
 };
+
+// CORS: reflect ONLY the vercel.app origin that Capacitor's server.url serves the app
+// from. Never '*': requests carry a Supabase Bearer token. Same-origin browser calls
+// are unaffected (the browser strips CORS for same-origin; extra headers are harmless).
+const CORS_ALLOWED_ORIGIN = 'https://velox-ai-five.vercel.app';
+
+function applyCorsHeaders(res: VercelResponse, origin: string | null) {
+  if (!origin || origin !== CORS_ALLOWED_ORIGIN) return;
+  res.setHeader?.('Access-Control-Allow-Origin', origin);
+  res.setHeader?.('Vary', 'Origin');
+  res.setHeader?.('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+  res.setHeader?.('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+  res.setHeader?.('Access-Control-Max-Age', '86400');
+}
 
 const TOKEN_VERIFY_TIMEOUT_MS = 4_000;
 const REST_TIMEOUT_MS = 10_000;
@@ -1604,6 +1619,11 @@ async function handleCron(req: VercelRequest, res: VercelResponse) {
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
   res.setHeader?.('Cache-Control', 'no-store');
+  applyCorsHeaders(res, headerGetter(req.headers)('origin'));
+  if ((req.method || 'GET').toUpperCase() === 'OPTIONS') {
+    res.setHeader?.('Allow', 'GET, POST, PATCH, DELETE, OPTIONS');
+    return res.status(204).end?.();
+  }
 
   try {
     if (!supabaseApiUrl()) {
