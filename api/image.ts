@@ -680,7 +680,7 @@ export default async function handler(req: any, res: any) {
     if (sourceImage) {
       const width = snapDimension(body.width, EDIT_DEFAULT_SIZE);
       const height = snapDimension(body.height, EDIT_DEFAULT_SIZE);
-      const editPrompt = `Keep the face, identity and proportions of the subject in image 0. Apply this edit: ${prompt}`.slice(0, 900);
+      const editPrompt = `Edit input_image_0: keep the exact same composition, subject identity, face, pose, framing, background and geometry. Change ONLY this: ${prompt}. Do not redraw unrelated elements.`.slice(0, 1200);
       if (accounts.length === 0) {
         return res.status(500).json({ error: 'تعديل الصور يتطلب Cloudflare. المفاتيح غير مهيأة.' });
       }

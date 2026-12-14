@@ -134,8 +134,19 @@ const EN_IMAGE_WEAK = ['generate', 'create', 'design', 'make me', 'give me'];
 // composition, camera angles), treat it as an image request even without explicit verbs.
 const AR_VISUAL_SCENE = /(?:غروب|شروق|ضبابي|سينمائي|بانوراما|منظر طبيعي|جبال|شاطئ|غابه|مدينة في الليل|أضواء نيون|فضاء|كواكب|قصر|حصن)/i;
 const EN_VISUAL_SCENE = /(?:sunset|sunrise|foggy|cinematic|panorama|landscape|mountains?|beach|forest|city at night|neon lights?|space|planets?|castle|fortress|aerial view|bird'?s eye|close.?up|wide angle|bokeh|depth of field)/i;
-// Edit verbs: with an image attached they turn the request into image-to-image editing.
-const AR_IMAGE_EDIT = ['عدل', 'تعديل', 'اضف', 'اضافه', 'حط', 'ضع', 'شيل', 'ازل', 'احذف', 'امسح', 'غير', 'بدل', 'استبدل', 'اجعل', 'حول'];
+// Edit verbs: with an attached OR auto-captured conversation image they turn the
+// request into image-to-image editing. Includes Levantine colloquial forms plus a
+// feminine-reference branch ("…ها/هذي/الصورة") so short follow-ups like
+// "سوّيها أزرق" or "خلّي هالصورة ليلية" are recognized without an attachment.
+const AR_IMAGE_EDIT = [
+  'عدل', 'تعديل', 'اضف', 'اضافه', 'حط', 'ضع', 'شيل', 'ازل', 'احذف', 'امسح', 'غير', 'بدل', 'استبدل', 'اجعل', 'حول',
+  'سويها', 'سويه', 'سوي', 'ساويها', 'ساويه', 'ساوي', 'سوها', 'سوها', 'سو', 'ساوي',
+  'خليها', 'خليه', 'خلها', 'خلي', 'خلي', 'خليها',
+  'قلبها', 'قلبه', 'اقلها', 'اقلب', 'لونها', 'لونه', 'لون', 'لوّن', 'لون',
+  'زودها', 'زوّد', 'زود', 'نقصها', 'نقص', 'كبرها', 'كبر', 'صغرها', 'صغر',
+  'هذي', 'هاي', 'الصوره', 'الصورة',
+];
+const AR_EDIT_FEMININE_RE = arabicKeywordRegex(['سويها', 'سوها', 'ساويها', 'سو', 'خليها', 'خلي', 'قلبها', 'لونها', 'لونها', 'لونه', 'غيرها', 'بدلها', 'عدلها', 'امسحها', 'احذفها', 'شيلها', 'كبرها', 'صغرها', 'جعلها', 'ها']);
 const EN_IMAGE_EDIT = ['edit', 'add', 'remove', 'delete', 'erase', 'change', 'replace', 'modify', 'convert', 'turn', 'insert', 'make'];
 
 interface ImageStyle { id: string; label: string; prompt: string; }
@@ -313,7 +324,7 @@ function hasWeakImageKeyword(text: string): boolean {
 
 function hasImageEditIntent(text: string): boolean {
   const normalized = normalizeArabic(text);
-  return AR_EDIT_RE.test(normalized) || EN_EDIT_RE.test(normalized);
+  return AR_EDIT_RE.test(normalized) || AR_EDIT_FEMININE_RE.test(normalized) || EN_EDIT_RE.test(normalized);
 }
 
 function hasArabic(text: string): boolean {
@@ -3750,8 +3761,9 @@ export default function App() {
     }
   };
 
-  // flux-2-klein-4b accepts inputs up to 768px; keep the largest side at 768 so face
-  // details survive instead of being blurred by aggressive downscaling.
+  // Cloudflare flux-2-klein-4b requires input images strictly below 512x512
+  // ("All input images must be smaller than 512x512 pixels"). Downscale the
+  // largest side to 512 so the request is never rejected on dimensions.
   const resizeForEdit = async (base64: string): Promise<string> => {
     try {
       const source = base64.startsWith('data:') ? base64 : `data:image/jpeg;base64,${base64}`;
@@ -3761,7 +3773,7 @@ export default function App() {
         el.onerror = () => reject(new Error('تعذّر قراءة الصورة.'));
         el.src = source;
       });
-      const scale = Math.min(1, 768 / Math.max(image.naturalWidth, image.naturalHeight));
+      const scale = Math.min(1, 512 / Math.max(image.naturalWidth, image.naturalHeight));
       const width = Math.max(1, Math.round(image.naturalWidth * scale));
       const height = Math.max(1, Math.round(image.naturalHeight * scale));
       const canvas = document.createElement('canvas');
@@ -3902,16 +3914,24 @@ export default function App() {
     setStatusText(webSearch && isLiveInfoQuery(question) ? 'يبحث في الإنترنت...' : 'يفكر...');
     try {
       const imageAttachment = att && !att.isPdf && !att.docText ? att : null;
+      // Auto-capture: no manual attachment + an edit intent (e.g. "سوّيها أزرق")
+      // targets the latest image already in this conversation, so the previous
+      // picture is edited instead of generating a brand-new one from scratch.
+      const autoEditImage =
+        !imageAttachment && hasImageEditIntent(question) ? findLastConversationImage(history) : null;
       // An attached image plus an edit verb (or image mode) becomes image-to-image editing;
       // images without an edit verb and all documents go to the chat.
-      const editRequest = Boolean(imageAttachment) && (imageMode || hasImageEditIntent(question));
+      const editRequest = (Boolean(imageAttachment) && (imageMode || hasImageEditIntent(question))) || Boolean(autoEditImage);
       const intent =
         (att && !imageAttachment) || (imageAttachment && !editRequest)
           ? 'CHAT'
           : detectIntent(question, forceImage || editRequest);
       if (intent === 'IMAGE') {
         setStatusText(editRequest ? 'جارٍ تعديل الصورة... قد يستغرق الأمر لحظات' : 'جارٍ إنشاء الصورة... قد يستغرق الأمر لحظات');
-        const botMsg = await generateImageMessage(question, editRequest && imageAttachment ? imageAttachment.base64 : undefined);
+        const botMsg = await generateImageMessage(
+          question,
+          imageAttachment ? imageAttachment.base64 : autoEditImage ?? undefined,
+        );
         appendMsg(sessionId, botMsg);
         return botMsg.content;
       }
@@ -4060,6 +4080,36 @@ export default function App() {
     } catch {
       alert('تعذّر النسخ إلى الحافظة.');
     }
+  };
+
+  // Pin a generated/conversation image as the edit attachment so the next message
+  // becomes an image-to-image edit against it (the server then routes to
+  // flux-2-klein-4b). The text box is focused with the cursor ready to type the edit.
+  const pinImageForEdit = (src: string) => {
+    const dataUrl = src.startsWith('data:') ? src : `data:image/jpeg;base64,${src}`;
+    const base64 = dataUrl.includes(',') ? dataUrl.slice(dataUrl.indexOf(',') + 1) : src;
+    const mimeMatch = dataUrl.match(/^data:([^;,]+)/i);
+    setAttachment({
+      dataUrl,
+      base64,
+      mimeType: mimeMatch?.[1] || 'image/jpeg',
+      name: 'صورة المحادثة',
+      isPdf: false,
+    });
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  // Latest image in the current conversation (assistant-generated or user-attached),
+  // as clean base64 for the edit branch. Used when the user writes an edit intent
+  // without manually re-attaching the previous picture.
+  const findLastConversationImage = (history: Message[]): string | null => {
+    for (let i = history.length - 1; i >= 0; i--) {
+      const img = history[i]?.image;
+      if (img) {
+        return img.includes(',') ? img.slice(img.indexOf(',') + 1) : img;
+      }
+    }
+    return null;
   };
 
   const toggleDictation = () => {
@@ -4661,12 +4711,20 @@ export default function App() {
                               <img src={m.image} alt={m.imagePrompt || 'صورة مولّدة'} className="block max-h-[480px] w-auto max-w-full object-contain" />
                               <div className="flex items-center justify-between gap-3 border-t border-[var(--border-color)] px-3 py-2">
                                 <span dir="ltr" title={m.imagePrompt} className="truncate text-[11px] text-[var(--text-muted)]">{m.imagePrompt}</span>
-                                <button
-                                  onClick={() => downloadImage(m.image!, `velox-image-${m.id}`)}
-                                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--inverse-bg)] px-2.5 py-1 text-xs font-semibold text-[var(--inverse-text)] transition-colors hover:opacity-90"
-                                >
-                                  <Download className="h-3.5 w-3.5" /> تحميل
-                                </button>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <button
+                                    onClick={() => pinImageForEdit(m.image!)}
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-emerald-500"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" /> عدّل هذه الصورة
+                                  </button>
+                                  <button
+                                    onClick={() => downloadImage(m.image!, `velox-image-${m.id}`)}
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--inverse-bg)] px-2.5 py-1 text-xs font-semibold text-[var(--inverse-text)] transition-colors hover:opacity-90"
+                                  >
+                                    <Download className="h-3.5 w-3.5" /> تحميل
+                                  </button>
+                                </div>
                               </div>
                             </div>
                           </>
