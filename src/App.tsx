@@ -2028,7 +2028,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
         timezone: browserTimezone,
         preferred_time: preferredTime || null,
         webhook_url: webhook.trim() || null,
-      });
+      }, 10_000);
       if (!res.ok) {
         setError(res.data?.error || `تعذّر إنشاء المهمة (HTTP ${res.status}).`);
         return;
@@ -2065,7 +2065,11 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       void load(true);
     } catch (err) {
       // tasksRequest rethrows on network/abort errors; never leave saving stuck.
-      setError(`تعذّر إنشاء المهمة. ${formatNotificationError(err)}`);
+      // Abort (our 10s timeout) happens on slow networks — say so plainly instead of a raw error.
+      const timedOut = err instanceof DOMException && err.name === 'AbortError';
+      setError(timedOut
+        ? 'انتهت مهلة إنشاء المهمة بعد 10 ثوانٍ (بطء في الشبكة أو الخادم). تحقّق من الاتصال ثم أعد المحاولة.'
+        : `تعذّر إنشاء المهمة. ${formatNotificationError(err)}`);
     } finally {
       setSaving(false);
     }
