@@ -134,6 +134,18 @@
   background: rgba(148, 163, 184, 0.35);
 }
 
+/* Unified 2026 icon system (see Icon wrapper in src/App.tsx):
+   softer stroke weight, round caps/joins, optical size balance.
+   Applied to every Lucide SVG; fill-based glyphs (Square, CheckCircle2 dot)
+   keep their fill semantics and are only optically normalized here. */
+svg.lucide {
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

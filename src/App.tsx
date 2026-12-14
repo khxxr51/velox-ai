@@ -58,6 +58,26 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
+
+// Unified 2026 icon system: every Lucide glyph in the app renders through this
+// wrapper so stroke weight, caps and joins stay identical app-wide
+// (strokeWidth 1.75, round caps/joins). Size stays class-driven via className
+// (h-3/h-3.5/h-4/h-5) for each context; aria-hidden is default-on because every
+// icon button already carries an Arabic title/label beside the glyph.
+const Icon = ({ icon: Glyph, className, strokeWidth = 1.75 }: {
+  icon: LucideIcon;
+  className?: string;
+  strokeWidth?: number;
+}) => (
+  <Glyph
+    className={className}
+    strokeWidth={strokeWidth}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    focusable="false"
+  />
+);
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { LiveVoiceModal } from './LiveVoiceModal';
@@ -249,7 +269,7 @@ function PromptLibraryModal({ onClose, onPick }: { onClose: () => void; onPick: 
             <span className="text-xs font-normal text-[var(--text-dim)]">({PROMPT_LIBRARY.length} قالباً)</span>
           </h2>
           <button onClick={onClose} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
-            <X className="h-4 w-4" />
+            <Icon icon={X} className="h-4 w-4" />
           </button>
         </div>
         <div className="overflow-y-auto p-3 md:p-4">
@@ -258,7 +278,7 @@ function PromptLibraryModal({ onClose, onPick }: { onClose: () => void; onPick: 
             return (
               <section key={category} className="mb-4 last:mb-0">
                 <h3 className="mb-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)]">
-                  <CategoryIcon className="h-3.5 w-3.5 text-emerald-500" />
+                  <Icon icon={CategoryIcon} className="h-3.5 w-3.5 text-emerald-500" />
                   {category}
                 </h3>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -2235,12 +2255,12 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       >
         <div className="flex items-center justify-between border-b border-[var(--border-color)] px-4 py-3">
           <div className="flex items-center gap-2">
-            <CalendarClock className="h-4 w-4 text-emerald-500" />
+            <Icon icon={CalendarClock} className="h-4 w-4 text-emerald-500" />
             <h2 className="text-sm font-semibold text-[var(--text-strong)]">المهام المجدولة</h2>
             <span className="rounded-full bg-[var(--bg-elev)] px-1.5 text-[10px] text-[var(--text-muted)]">{tasks.length}</span>
           </div>
           <button onClick={onClose} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
-            <X className="h-4 w-4" />
+            <Icon icon={X} className="h-4 w-4" />
           </button>
         </div>
 
@@ -2248,9 +2268,9 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
           <div className="flex items-center justify-between rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)]/40 px-3 py-2.5">
             <div className="flex items-center gap-2">
               {pushSubscribed ? (
-                <Bell className="h-3.5 w-3.5 text-emerald-500" />
+                <Icon icon={Bell} className="h-3.5 w-3.5 text-emerald-500" />
               ) : (
-                <BellOff className="h-3.5 w-3.5 text-[var(--text-dim)]" />
+                <Icon icon={BellOff} className="h-3.5 w-3.5 text-[var(--text-dim)]" />
               )}
               <span className="text-[11px] font-medium text-[var(--text-main)]">
                 إشعارات المهام
@@ -2342,13 +2362,13 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
 
           {error && (
             <div className="flex items-start gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-[11px] text-red-500 dark:text-red-400">
-              <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <Icon icon={XCircle} className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>{error}</span>
             </div>
           )}
           {notice && (
             <div className="flex items-start gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-600 dark:text-emerald-300">
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <Icon icon={CheckCircle2} className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>{notice}</span>
             </div>
           )}
@@ -2360,7 +2380,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
               className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-[var(--text-main)] hover:bg-[var(--bg-elev)]"
             >
               <span className="flex items-center gap-1.5">
-                <Plus className="h-3.5 w-3.5 text-emerald-500" /> مهمة جديدة
+                <Icon icon={Plus} className="h-3.5 w-3.5 text-emerald-500" /> مهمة جديدة
               </span>
               <span className="text-[10px] text-[var(--text-dim)]">3 مهام نشطة كحد أقصى · المنطقة الزمنية: {browserTimezone}</span>
             </button>
@@ -2417,7 +2437,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                 <label className="block text-[11px] text-[var(--text-soft)]">
                   رابط Webhook اختياري (https فقط، يُستدعى عند اكتمال كل تنفيذ)
                   <div className="relative mt-1">
-                    <Link2 className="pointer-events-none absolute right-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--text-dim)]" />
+                    <Icon icon={Link2} className="pointer-events-none absolute right-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--text-dim)]" />
                     <input
                       type="url"
                       dir="ltr"
@@ -2434,7 +2454,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                   disabled={saving}
                   className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-60"
                 >
-                  {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                  {saving ? <Icon icon={Loader2} className="h-3.5 w-3.5 animate-spin" /> : <Icon icon={Plus} className="h-3.5 w-3.5" />}
                   {saving ? 'جارٍ الإنشاء…' : 'إنشاء المهمة'}
                 </button>
                 {/* Inline failure surface: the modal-level banner can sit above the fold on
@@ -2476,14 +2496,14 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
 
                     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[var(--text-dim)]">
                       <span className="inline-flex items-center gap-1">
-                        <RefreshCw className="h-3 w-3" /> آخر تشغيل: {formatTaskTime(task.last_run_at)}
+                        <Icon icon={RefreshCw} className="h-3 w-3" /> آخر تشغيل: {formatTaskTime(task.last_run_at)}
                       </span>
                       <span className="inline-flex items-center gap-1">
-                        <Timer className="h-3 w-3" /> القادم: {task.is_active ? formatTaskTime(task.next_run_at) : 'موقوفة'}
+                        <Icon icon={Timer} className="h-3 w-3" /> القادم: {task.is_active ? formatTaskTime(task.next_run_at) : 'موقوفة'}
                       </span>
                       {task.webhook_url && (
                         <span className="inline-flex items-center gap-1" title={task.webhook_url}>
-                          <Link2 className="h-3 w-3" /> Webhook{task.last_webhook_status ? ` (${task.last_webhook_status})` : ''}
+                          <Icon icon={Link2} className="h-3 w-3" /> Webhook{task.last_webhook_status ? ` (${task.last_webhook_status})` : ''}
                         </span>
                       )}
                     </div>
@@ -2503,7 +2523,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                             onClick={() => void copyResult(task)}
                             className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]"
                           >
-                            {copiedId === task.id ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                            {copiedId === task.id ? <Icon icon={Check} className="h-3 w-3 text-emerald-500" /> : <Icon icon={Copy} className="h-3 w-3" />}
                             {copiedId === task.id ? 'تم النسخ' : 'نسخ'}
                           </button>
                         </div>
@@ -2528,7 +2548,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                                 onClick={() => void copyImage(task)}
                                 className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] px-2 py-1 text-[10px] text-[var(--text-soft)] hover:bg-[var(--bg-elev)]"
                               >
-                                {copiedId === `img-${task.id}` ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                                {copiedId === `img-${task.id}` ? <Icon icon={Check} className="h-3 w-3 text-emerald-500" /> : <Icon icon={Copy} className="h-3 w-3" />}
                                 {copiedId === `img-${task.id}` ? 'تم النسخ' : 'نسخ الصورة'}
                               </button>
                               <a
@@ -2536,7 +2556,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                                 download={`velox-task-${task.id}.png`}
                                 className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] px-2 py-1 text-[10px] text-[var(--text-soft)] hover:bg-[var(--bg-elev)]"
                               >
-                                <Download className="h-3 w-3" /> تنزيل
+                                <Icon icon={Download} className="h-3 w-3" /> تنزيل
                               </a>
                             </div>
                           </div>
@@ -2546,7 +2566,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                             onClick={() => void loadDetail(task.id)}
                             className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] px-2 py-1 text-[10px] text-[var(--text-soft)] hover:bg-[var(--bg-elev)]"
                           >
-                            <ImageIcon className="h-3 w-3" /> عرض صورة آخر نتيجة
+                            <Icon icon={ImageIcon} className="h-3 w-3" /> عرض صورة آخر نتيجة
                           </button>
                         )}
                       </div>
@@ -2559,7 +2579,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                         disabled={running || !task.is_active}
                         className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/90 px-2.5 py-1 text-[10px] font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
                       >
-                        {running ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
+                        {running ? <Icon icon={Loader2} className="h-3 w-3 animate-spin" /> : <Icon icon={Play} className="h-3 w-3" />}
                         {running ? 'جارٍ التشغيل…' : 'تشغيل الآن'}
                       </button>
                       <button
@@ -2567,14 +2587,14 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                         onClick={() => void toggleActive(task)}
                         className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] px-2.5 py-1 text-[10px] text-[var(--text-soft)] hover:bg-[var(--bg-elev)]"
                       >
-                        <RefreshCw className="h-3 w-3" /> {task.is_active ? 'إيقاف' : 'تفعيل'}
+                        <Icon icon={RefreshCw} className="h-3 w-3" /> {task.is_active ? 'إيقاف' : 'تفعيل'}
                       </button>
                       <button
                         type="button"
                         onClick={() => void deleteTask(task)}
                         className="mr-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[10px] text-red-500 hover:bg-red-500/10 dark:text-red-400"
                       >
-                        <Trash2 className="h-3 w-3" /> حذف
+                        <Icon icon={Trash2} className="h-3 w-3" /> حذف
                       </button>
                     </div>
                   </div>
@@ -4332,7 +4352,7 @@ export default function App() {
         <div className="w-full max-w-sm space-y-4 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-6 text-center">
           <div className="flex justify-center"><VeloxLogo size={44} /></div>
           <h2 className="inline-flex items-center justify-center gap-1.5 text-lg font-bold text-[var(--text-strong)]">
-            <Lock className="h-4 w-4" /> القفل المحلي
+            <Icon icon={Lock} className="h-4 w-4" /> القفل المحلي
           </h2>
           <p className="text-[11px] text-[var(--text-muted)]">
             محادثاتك ورموز جلستك مشفّرة بـ AES-GCM 256. أدخل رمز PIN لفك القفل.
@@ -4349,7 +4369,7 @@ export default function App() {
           {vaultError && <p className="text-xs text-red-500 dark:text-red-400">{vaultError}</p>}
           {pinLockRemaining > 0 && (
             <p className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
-              <Lock className="h-3.5 w-3.5" /> الإدخال مقفل — انتظر {pinLockRemaining} ثانية.
+              <Icon icon={Lock} className="h-3.5 w-3.5" /> الإدخال مقفل — انتظر {pinLockRemaining} ثانية.
             </p>
           )}
           <button
@@ -4400,7 +4420,7 @@ export default function App() {
             )}
             {loginLockRemaining > 0 && (
               <p className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
-                <Lock className="h-3.5 w-3.5" /> الدخول مقفل — انتظر {loginLockRemaining} ثانية.
+                <Icon icon={Lock} className="h-3.5 w-3.5" /> الدخول مقفل — انتظر {loginLockRemaining} ثانية.
               </p>
             )}
             <button
@@ -4432,7 +4452,7 @@ export default function App() {
       <div dir="rtl" className="flex min-h-screen items-center justify-center bg-[var(--bg-main)] p-4 text-[var(--text-main)]">
         <div className="w-full max-w-sm space-y-4 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-6 text-center">
           <div className="flex justify-center"><VeloxLogo size={44} /></div>
-          <h2 className="inline-flex items-center justify-center gap-1.5 text-lg font-bold text-[var(--text-strong)]"><Lock className="h-4 w-4" /> أدخل رمز PIN</h2>
+          <h2 className="inline-flex items-center justify-center gap-1.5 text-lg font-bold text-[var(--text-strong)]"><Icon icon={Lock} className="h-4 w-4" /> أدخل رمز PIN</h2>
           <input
             type="password"
             maxLength={6}
@@ -4444,7 +4464,7 @@ export default function App() {
           />
           {pinLockRemaining > 0 && (
             <p className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
-              <Lock className="h-3.5 w-3.5" /> الإدخال مقفل — انتظر {pinLockRemaining} ثانية.
+              <Icon icon={Lock} className="h-3.5 w-3.5" /> الإدخال مقفل — انتظر {pinLockRemaining} ثانية.
             </p>
           )}
           <div className="flex gap-2">
@@ -4486,19 +4506,19 @@ export default function App() {
         />
       ) : (
         <span className="inline-flex min-w-0 flex-1 items-center gap-1 truncate">
-          {s.pinned && <Pin className="h-3 w-3 shrink-0 text-emerald-500" />}
+          {s.pinned && <Icon icon={Pin} className="h-3 w-3 shrink-0 text-emerald-500" />}
           <span className="truncate">{s.title}</span>
         </span>
       )}
       <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex" onClick={(e) => e.stopPropagation()}>
         <button title="إعادة تسمية" onClick={() => { setRenamingId(s.id); setRenameValue(s.title); }} className="rounded p-1 text-[var(--text-muted)] opacity-70 hover:opacity-100">
-          <Pencil className="h-3.5 w-3.5" />
+          <Icon icon={Pencil} className="h-3.5 w-3.5" />
         </button>
         <button title={s.pinned ? 'إلغاء التثبيت' : 'تثبيت'} onClick={() => updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((x) => (x.id === s.id ? { ...x, pinned: !x.pinned } : x)) }))} className="rounded p-1 text-[var(--text-muted)] opacity-70 hover:opacity-100">
-          {s.pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+          {s.pinned ? <Icon icon={PinOff} className="h-3.5 w-3.5" /> : <Icon icon={Pin} className="h-3.5 w-3.5" />}
         </button>
         <button title="حذف" onClick={() => { if (activeSessionId === s.id) setActiveSessionId(null); updateCurrentUser((u) => ({ ...u, sessions: u.sessions.filter((x) => x.id !== s.id) })); }} className="rounded p-1 text-[var(--text-muted)] opacity-70 hover:text-red-500 hover:opacity-100">
-          <Trash2 className="h-3.5 w-3.5" />
+          <Icon icon={Trash2} className="h-3.5 w-3.5" />
         </button>
       </div>
     </div>
@@ -4523,20 +4543,20 @@ export default function App() {
             className="flex w-full items-center justify-between rounded-xl border border-[var(--border-color)] px-3 py-2 text-sm text-[var(--text-main)] transition-colors hover:bg-[var(--bg-elev)]"
           >
             <span>محادثة جديدة</span>
-            <Plus className="h-4 w-4" />
+            <Icon icon={Plus} className="h-4 w-4" />
           </button>
           <button
             onClick={startTempChat}
             className={`flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-xs transition-colors ${isTempChat ? 'bg-[var(--bg-elev)] text-amber-600 dark:text-amber-300' : 'text-[var(--text-muted)] hover:bg-[var(--bg-elev)]'}`}
           >
-            <Ghost className="h-3.5 w-3.5" />
+            <Icon icon={Ghost} className="h-3.5 w-3.5" />
             دردشة مؤقتة (بدون حفظ)
           </button>
           <button
             onClick={() => { setGalleryOpen(true); setSidebarOpen(false); }}
             className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm text-[var(--text-main)] transition-colors hover:bg-[var(--bg-elev)]"
           >
-            <ImageIcon className="h-4 w-4" />
+            <Icon icon={ImageIcon} className="h-4 w-4" />
             <span>معرض صوري</span>
             <span className="mr-auto rounded-full bg-[var(--bg-elev)] px-1.5 text-[10px] text-[var(--text-muted)]">{galleryImages.length}</span>
           </button>
@@ -4544,7 +4564,7 @@ export default function App() {
             onClick={() => { setTasksOpen(true); setSidebarOpen(false); }}
             className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm text-[var(--text-main)] transition-colors hover:bg-[var(--bg-elev)]"
           >
-            <CalendarClock className="h-4 w-4" />
+            <Icon icon={CalendarClock} className="h-4 w-4" />
             <span>المهام المجدولة</span>
             <span className="mr-auto rounded-full bg-emerald-500/15 px-1.5 text-[10px] text-emerald-600 dark:text-emerald-300">AI</span>
           </button>
@@ -4553,12 +4573,12 @@ export default function App() {
               onClick={() => void promptInstall()}
               className="flex w-full items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-600 dark:text-emerald-300 transition-colors hover:bg-emerald-500/20"
             >
-              <Download className="h-4 w-4" />
+              <Icon icon={Download} className="h-4 w-4" />
               <span>تثبيت التطبيق</span>
             </button>
           )}
           <div className="relative">
-            <Search className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-dim)]" />
+            <Icon icon={Search} className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-dim)]" />
             <input
               type="text"
               value={search}
@@ -4602,21 +4622,21 @@ export default function App() {
         <div className="space-y-1 border-t border-[var(--border-color)] p-2">
           <div className="flex items-center justify-between px-2 py-1">
             <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-xs font-medium text-[var(--text-soft)]">
-              <User className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">{currentUser.name}</span>
+              <Icon icon={User} className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">{currentUser.name}</span>
             </span>
             <button
               onClick={() => setSettingsOpen(true)}
               title="الإعدادات والأمان"
               className="rounded-lg px-2 py-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elev)] hover:text-[var(--text-strong)]"
             >
-              <Settings className="h-4 w-4" />
+              <Icon icon={Settings} className="h-4 w-4" />
             </button>
           </div>
           <button
             onClick={handleSignOut}
             className="inline-flex w-full items-center gap-1.5 rounded-lg px-3 py-1.5 text-left text-xs text-red-500 dark:text-red-400 transition-colors hover:bg-red-500/10"
           >
-            <LogOut className="h-3.5 w-3.5" /> تسجيل الخروج
+            <Icon icon={LogOut} className="h-3.5 w-3.5" /> تسجيل الخروج
           </button>
         </div>
       </aside>
@@ -4628,7 +4648,7 @@ export default function App() {
             className="rounded-lg px-2 py-1.5 text-[var(--text-soft)] hover:bg-[var(--bg-elev)] md:hidden"
             aria-label="القائمة"
           >
-            <Menu className="h-4 w-4" />
+            <Icon icon={Menu} className="h-4 w-4" />
           </button>
           <div className="flex flex-1 items-center justify-center gap-1.5 text-[13px] font-medium text-[var(--text-muted)]">
             <VeloxLogo size={18} />
@@ -4641,7 +4661,7 @@ export default function App() {
           </button>
           {currentUser.settings.pinCode ? (
             <button onClick={lockVault} title="قفل الشاشة" className="rounded-lg px-2 py-1.5 text-[var(--text-soft)] hover:bg-[var(--bg-elev)]">
-              <Lock className="h-4 w-4" />
+              <Icon icon={Lock} className="h-4 w-4" />
             </button>
           ) : (
             <span className="w-8" />
@@ -4650,7 +4670,7 @@ export default function App() {
 
         <div className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-1.5">
           <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-1.5">
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--text-dim)]" />
+            <Icon icon={Sparkles} className="h-3.5 w-3.5 shrink-0 text-[var(--text-dim)]" />
             {PERSONAS.map((persona) => {
               const PersonaIcon = persona.icon;
               return (
@@ -4664,7 +4684,7 @@ export default function App() {
                       : 'border-transparent text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
                   }`}
                 >
-                  <PersonaIcon className="h-3.5 w-3.5" />
+                  <Icon icon={PersonaIcon} className="h-3.5 w-3.5" />
                   {persona.label}
                 </button>
               );
@@ -4716,13 +4736,13 @@ export default function App() {
                                     onClick={() => pinImageForEdit(m.image!)}
                                     className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-emerald-500"
                                   >
-                                    <Pencil className="h-3.5 w-3.5" /> عدّل هذه الصورة
+                                    <Icon icon={Pencil} className="h-3.5 w-3.5" /> عدّل هذه الصورة
                                   </button>
                                   <button
                                     onClick={() => downloadImage(m.image!, `velox-image-${m.id}`)}
                                     className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--inverse-bg)] px-2.5 py-1 text-xs font-semibold text-[var(--inverse-text)] transition-colors hover:opacity-90"
                                   >
-                                    <Download className="h-3.5 w-3.5" /> تحميل
+                                    <Icon icon={Download} className="h-3.5 w-3.5" /> تحميل
                                   </button>
                                 </div>
                               </div>
@@ -4740,33 +4760,33 @@ export default function App() {
                           <MsgAction onClick={() => copyMessage(m)} title="نسخ الرد">
                             {copiedId === m.id ? (
                               <>
-                                <Check className="h-3.5 w-3.5 text-emerald-500" /> تم النسخ
+                                <Icon icon={Check} className="h-3.5 w-3.5 text-emerald-500" /> تم النسخ
                               </>
                             ) : (
                               <>
-                                <Copy className="h-3.5 w-3.5" /> نسخ
+                                <Icon icon={Copy} className="h-3.5 w-3.5" /> نسخ
                               </>
                             )}
                           </MsgAction>
                           <MsgAction onClick={() => toggleSpeak(m)} title={speakingId === m.id ? 'إيقاف القراءة' : 'قراءة الرد صوتياً'}>
                             {speakingId === m.id ? (
                               <>
-                                <Square className="h-3.5 w-3.5" /> إيقاف
+                                <Icon icon={Square} className="h-3.5 w-3.5" /> إيقاف
                               </>
                             ) : (
                               <>
-                                <Volume2 className="h-3.5 w-3.5" /> استماع
+                                <Icon icon={Volume2} className="h-3.5 w-3.5" /> استماع
                               </>
                             )}
                           </MsgAction>
                           <MsgAction onClick={() => regenerate(m.id)} title="إعادة التوليد">
-                            <RotateCcw className="h-3.5 w-3.5" /> إعادة
+                            <Icon icon={RotateCcw} className="h-3.5 w-3.5" /> إعادة
                           </MsgAction>
                           <MsgAction
                             onClick={() => { if (!reportedIds.has(m.id)) setReportTarget(m); }}
                             title={reportedIds.has(m.id) ? 'تم الإبلاغ عن هذا المحتوى' : 'إبلاغ عن محتوى مسيء'}
                           >
-                            <Flag className="h-3.5 w-3.5" /> {reportedIds.has(m.id) ? 'بُلّغ عنه' : 'إبلاغ'}
+                            <Icon icon={Flag} className="h-3.5 w-3.5" /> {reportedIds.has(m.id) ? 'بُلّغ عنه' : 'إبلاغ'}
                           </MsgAction>
                         </div>
                       </div>
@@ -4783,7 +4803,7 @@ export default function App() {
                         <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--text-muted)]" />
                       </span>
                       <span className={`inline-flex items-center gap-1.5 animate-pulse ${statusText.includes('الإنترنت') ? 'text-emerald-600 dark:text-emerald-300' : ''}`}>
-                        {statusText.includes('الإنترنت') && <Globe className="h-3.5 w-3.5" />}
+                        {statusText.includes('الإنترنت') && <Icon icon={Globe} className="h-3.5 w-3.5" />}
                         {statusText || 'يفكر...'}
                       </span>
                     </div>
@@ -4804,14 +4824,14 @@ export default function App() {
               aria-label="الانتقال إلى آخر المحادثة"
               className="absolute -top-14 left-1/2 z-10 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full border border-[var(--border-color)] bg-[var(--bg-elev-2)] text-[var(--text-soft)] shadow-lg shadow-black/25 transition-colors hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]"
             >
-              <ArrowDown className="h-4 w-4" />
+              <Icon icon={ArrowDown} className="h-4 w-4" />
             </button>
           )}
           <div className="mx-auto max-w-3xl">
             {!isLoading && (attachment || input.trim().length >= 400) && (
               <div className="mb-2 flex flex-wrap items-center gap-1.5">
                 <span className="inline-flex items-center gap-1 px-1 text-[11px] text-[var(--text-dim)]">
-                  <Sparkles className="h-3 w-3" /> إجراءات سريعة
+                  <Icon icon={Sparkles} className="h-3 w-3" /> إجراءات سريعة
                 </span>
                 {SMART_ACTIONS.map((action) => {
                   const ActionIcon = action.icon;
@@ -4821,7 +4841,7 @@ export default function App() {
                       onClick={() => void runSmartAction(action)}
                       className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-600 dark:text-emerald-300 transition-colors hover:bg-emerald-500/20"
                     >
-                      <ActionIcon className="h-3 w-3" /> {action.label}
+                      <Icon icon={ActionIcon} className="h-3 w-3" /> {action.label}
                     </button>
                   );
                 })}
@@ -4836,7 +4856,7 @@ export default function App() {
               <div className="mb-2 flex flex-col gap-1.5 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elev-2)] px-2.5 py-2 shadow-lg shadow-black/10">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="inline-flex shrink-0 items-center gap-1 px-1 text-[11px] text-[var(--text-muted)]">
-                    <ImageIcon className="h-3 w-3" /> المقاس
+                    <Icon icon={ImageIcon} className="h-3 w-3" /> المقاس
                   </span>
                   {IMAGE_SIZES.map((size) => (
                     <button
@@ -4874,7 +4894,7 @@ export default function App() {
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-color)] pt-1.5">
                   <span className="inline-flex shrink-0 items-center gap-1 px-1 text-[11px] text-[var(--text-muted)]">
-                    <Sparkles className="h-3 w-3" /> المحرك
+                    <Icon icon={Sparkles} className="h-3 w-3" /> المحرك
                   </span>
                   {IMAGE_MODELS.map((model) => (
                     <button
@@ -4913,7 +4933,7 @@ export default function App() {
                   <img src={attachment.dataUrl} alt="معاينة المرفق" className="h-16 w-16 rounded-xl border border-[var(--border-color)] object-cover" />
                 )}
                 <button onClick={() => setAttachment(null)} title="إلغاء المرفق" className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--bg-elev)] text-[var(--text-soft)] hover:bg-[var(--bg-hover)]">
-                  <X className="h-3.5 w-3.5" />
+                  <Icon icon={X} className="h-3.5 w-3.5" />
                 </button>
               </div>
             )}
@@ -4931,7 +4951,7 @@ export default function App() {
                   }`}
                 >
                   <span className={`h-1.5 w-1.5 rounded-full ${webSearch ? 'animate-pulse bg-emerald-400' : 'bg-gray-500'}`} />
-                  <Globe className="h-3.5 w-3.5" />
+                  <Icon icon={Globe} className="h-3.5 w-3.5" />
                   بحث الويب
                 </button>
                 {isLoading && statusText.includes('الإنترنت') ? (
@@ -4948,7 +4968,7 @@ export default function App() {
                   title="إرفاق صورة أو مستند (PDF, DOCX, TXT, CSV...)"
                   className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]"
                 >
-                  <Paperclip className="h-4 w-4" />
+                  <Icon icon={Paperclip} className="h-4 w-4" />
                 </button>
                 <input
                   ref={fileInputRef}
@@ -4962,7 +4982,7 @@ export default function App() {
                   title="مكتبة القوالب والبرومبتات"
                   className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]"
                 >
-                  <BookOpen className="h-4 w-4" />
+                  <Icon icon={BookOpen} className="h-4 w-4" />
                 </button>
                 <button
                   onClick={() => setImageMode((v) => !v)}
@@ -4973,7 +4993,7 @@ export default function App() {
                       : 'text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]'
                   }`}
                 >
-                  <Palette className="h-4 w-4" />
+                  <Icon icon={Palette} className="h-4 w-4" />
                 </button>
                 <button
                   onClick={enhanceInputPrompt}
@@ -4983,7 +5003,7 @@ export default function App() {
                     enhancing ? 'animate-pulse text-amber-600 dark:text-amber-300' : 'text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]'
                   }`}
                 >
-                  <Sparkles className="h-4 w-4" />
+                  <Icon icon={Sparkles} className="h-4 w-4" />
                 </button>
                 <textarea
                   ref={textareaRef}
@@ -5005,14 +5025,14 @@ export default function App() {
                   title={dictating ? 'إيقاف الإملاء الصوتي' : 'إملاء صوتي'}
                   className={`mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${dictating ? 'text-red-500 dark:text-red-400' : 'text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]'}`}
                 >
-                  {dictating ? <Square className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                  {dictating ? <Icon icon={Square} className="h-4 w-4" /> : <Icon icon={Mic} className="h-4 w-4" />}
                 </button>
                 <button
                   onClick={() => { stopSpeaking(); setSpeakingId(null); setLiveOpen(true); }}
                   title="محادثة صوتية مباشرة"
                   className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]"
                 >
-                  <PhoneCall className="h-4 w-4" />
+                  <Icon icon={PhoneCall} className="h-4 w-4" />
                 </button>
                 {revealingId ? (
                   <button
@@ -5020,7 +5040,7 @@ export default function App() {
                     title="إيقاف العرض"
                     className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-red-600 text-white transition-colors hover:bg-red-500"
                   >
-                    <Square className="h-4 w-4" />
+                    <Icon icon={Square} className="h-4 w-4" />
                   </button>
                 ) : (
                   <button
@@ -5029,7 +5049,7 @@ export default function App() {
                     title="إرسال"
                     className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--inverse-bg)] text-[var(--inverse-text)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
                   >
-                    <SendHorizontal className="h-4 w-4" />
+                    <Icon icon={SendHorizontal} className="h-4 w-4" />
                   </button>
                 )}
               </div>
@@ -5047,11 +5067,11 @@ export default function App() {
           >
             <div className="flex items-center justify-between border-b border-[var(--border-color)] px-4 py-3">
               <h2 className="inline-flex items-center gap-2 text-base font-bold">
-                <ImageIcon className="h-4 w-4 text-emerald-500" />
+                <Icon icon={ImageIcon} className="h-4 w-4 text-emerald-500" />
                 معرض صوري <span className="text-xs font-normal text-[var(--text-dim)]">({galleryImages.length})</span>
               </h2>
               <button onClick={() => setGalleryOpen(false)} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
-                <X className="h-4 w-4" />
+                <Icon icon={X} className="h-4 w-4" />
               </button>
             </div>
             <div className="overflow-y-auto p-3 md:p-4">
@@ -5070,7 +5090,7 @@ export default function App() {
                             onClick={() => void downloadImage(img.src, `velox-gallery-${img.id}`)}
                             className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-[var(--inverse-bg)] py-1 text-[10px] font-semibold text-[var(--inverse-text)] transition-colors hover:opacity-90"
                           >
-                            <Download className="h-3 w-3" /> تحميل
+                            <Icon icon={Download} className="h-3 w-3" /> تحميل
                           </button>
                           <button
                             onClick={() => void copyPrompt(img.prompt, img.id)}
@@ -5078,11 +5098,11 @@ export default function App() {
                           >
                             {copiedId === img.id ? (
                               <>
-                                <Check className="h-3 w-3" /> تم النسخ
+                                <Icon icon={Check} className="h-3 w-3" /> تم النسخ
                               </>
                             ) : (
                               <>
-                                <Copy className="h-3 w-3" /> البرومبت
+                                <Icon icon={Copy} className="h-3 w-3" /> البرومبت
                               </>
                             )}
                           </button>
@@ -5104,10 +5124,10 @@ export default function App() {
           <div className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-5 text-sm text-[var(--text-main)]">
             <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2">
               <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--text-strong)]">
-                <Settings className="h-4 w-4" /> الإعدادات والأمان
+                <Icon icon={Settings} className="h-4 w-4" /> الإعدادات والأمان
               </h2>
               <button onClick={() => setSettingsOpen(false)} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
-                <X className="h-4 w-4" />
+                <Icon icon={X} className="h-4 w-4" />
               </button>
             </div>
             <div>
@@ -5128,7 +5148,7 @@ export default function App() {
                           : 'border-[var(--border-color)] bg-[var(--bg-elev)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
                       }`}
                     >
-                      <ThemeIcon className="h-4 w-4" />
+                      <Icon icon={ThemeIcon} className="h-4 w-4" />
                       <span className="text-[10px] font-medium leading-tight">{theme.label}</span>
                       <span className="text-[9px] leading-tight opacity-60">{theme.hint}</span>
                     </button>
@@ -5180,7 +5200,7 @@ export default function App() {
               onClick={() => setPrivacyOpen(true)}
               className="flex w-full items-center gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-3 py-2.5 text-right text-xs text-[var(--text-main)] transition-colors hover:bg-[var(--hover-tint)]"
             >
-              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-500" />
+              <Icon icon={ShieldCheck} className="h-4 w-4 shrink-0 text-emerald-500" />
               <span className="flex-1">
                 <span className="block font-semibold">سياسة الخصوصية والأمان</span>
                 <span className="block text-[10px] text-[var(--text-muted)]">كيف نحمي محادثاتك وبياناتك</span>
@@ -5196,19 +5216,19 @@ export default function App() {
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600/20 px-3 py-1.5 text-xs text-blue-600 dark:text-blue-300 hover:bg-blue-600/30"
               >
-                <Download className="h-3.5 w-3.5" /> تصدير نسخة
+                <Icon icon={Download} className="h-3.5 w-3.5" /> تصدير نسخة
               </button>
               <button
                 onClick={() => { if (confirm('حذف كل السجل؟')) { setActiveSessionId(null); updateCurrentUser((u) => ({ ...u, sessions: [] })); } }}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-red-600/20 px-3 py-1.5 text-xs text-red-500 dark:text-red-300 hover:bg-red-600/30"
               >
-                <Trash2 className="h-3.5 w-3.5" /> حذف السجل
+                <Icon icon={Trash2} className="h-3.5 w-3.5" /> حذف السجل
               </button>
               <button onClick={() => setSettingsOpen(false)} className="mr-auto rounded-lg bg-emerald-600 px-4 py-1.5 text-xs text-white hover:bg-emerald-500">تم</button>
             </div>
             <div className="border-t border-[var(--border-color)] pt-3">
               <label className="mb-1 block text-xs font-semibold text-[var(--text-strong)]">
-                <Mail className="inline h-3.5 w-3.5" /> البريد الخارجي (اختياري)
+                <Icon icon={Mail} className="inline h-3.5 w-3.5" /> البريد الخارجي (اختياري)
               </label>
               <p className="mb-2 text-[10px] text-[var(--text-muted)]">
                 {externalEmail
@@ -5268,7 +5288,7 @@ export default function App() {
                 onClick={() => setDeleteAccountOpen(true)}
                 className="flex w-full items-center gap-2 rounded-xl border border-red-500/40 bg-red-600/10 px-3 py-2.5 text-right text-xs text-red-600 transition-colors hover:bg-red-600/20 dark:text-red-300"
               >
-                <Trash2 className="h-4 w-4 shrink-0" />
+                <Icon icon={Trash2} className="h-4 w-4 shrink-0" />
                 <span className="flex-1">
                   <span className="block font-semibold">حذف الحساب نهائياً</span>
                   <span className="block text-[10px] opacity-70">يحذف حسابك وكل بياناتك المرتبطة ولا يمكن التراجع عنه</span>
@@ -5291,10 +5311,10 @@ export default function App() {
           <div className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-5 text-sm text-[var(--text-main)]">
             <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2">
               <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--text-strong)]">
-                <ShieldCheck className="h-4 w-4 text-emerald-500" /> سياسة الخصوصية والأمان
+                <Icon icon={ShieldCheck} className="h-4 w-4 text-emerald-500" /> سياسة الخصوصية والأمان
               </h2>
               <button onClick={() => setPrivacyOpen(false)} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
-                <X className="h-4 w-4" />
+                <Icon icon={X} className="h-4 w-4" />
               </button>
             </div>
             <p className="text-xs leading-relaxed text-[var(--text-muted)]">
@@ -5303,7 +5323,7 @@ export default function App() {
             <div className="space-y-2.5 text-xs leading-relaxed">
               <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] p-3">
                 <p className="mb-1 inline-flex items-center gap-1.5 font-semibold text-[var(--text-strong)]">
-                  <Lock className="h-3.5 w-3.5 text-emerald-500" /> تشفير كامل أثناء النقل (HTTPS)
+                  <Icon icon={Lock} className="h-3.5 w-3.5 text-emerald-500" /> تشفير كامل أثناء النقل (HTTPS)
                 </p>
                 <p className="text-[var(--text-muted)]">
                   تُنقل جميع محادثاتك ورسائلك عبر اتصال مشفّر بـ HTTPS (TLS)، ولا يسمح التطبيق بأي اتصال HTTP غير مشفّر، ما يحمي بياناتك من التنصّت أو الاعتراض.
@@ -5311,7 +5331,7 @@ export default function App() {
               </div>
               <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] p-3">
                 <p className="mb-1 inline-flex items-center gap-1.5 font-semibold text-[var(--text-strong)]">
-                  <User className="h-3.5 w-3.5 text-emerald-500" /> مصادقة سحابية معزولة لكل مستخدم
+                  <Icon icon={User} className="h-3.5 w-3.5 text-emerald-500" /> مصادقة سحابية معزولة لكل مستخدم
                 </p>
                 <p className="text-[var(--text-muted)]">
                   يتم تسجيل الدخول عبر مصادقة سحابية آمنة، وبيانات كل حساب معزولة تماماً عن بقية المستخدمين، ولا يمكن لأي مستخدم آخر الوصول إلى محادثاتك أو إعداداتك.
@@ -5319,7 +5339,7 @@ export default function App() {
               </div>
               <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] p-3">
                 <p className="mb-1 inline-flex items-center gap-1.5 font-semibold text-[var(--text-strong)]">
-                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> لا بيع ولا إعلانات — ومعالجات تقنية موضحة
+                  <Icon icon={ShieldCheck} className="h-3.5 w-3.5 text-emerald-500" /> لا بيع ولا إعلانات — ومعالجات تقنية موضحة
                 </p>
                 <p className="text-[var(--text-muted)]">
                   لا نبيع بياناتك ولا نستخدمها للإعلانات ولا نشاركها لأغراض تسويقية. لتقديم الخدمة فقط، تُرسل محادثاتك ومستنداتك وصورك إلى معالجات تقنية: Google Gemini للردود، وCloudflare لتوليد الصور، وPollinations كبديل احتياطي عند تعثّر الأساسي، وSupabase للمصادقة والتخزين، وVercel للاستضافة. عند تفعيل بحث الويب تُرسل استعلامات البحث فقط إلى DuckDuckGo وWikipedia وOpen-Meteo، وإذا ضبطت Webhook تُرسل نتيجة المهمة إلى رابطك أنت.
@@ -5327,7 +5347,7 @@ export default function App() {
               </div>
               <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] p-3">
                 <p className="mb-1 inline-flex items-center gap-1.5 font-semibold text-[var(--text-strong)]">
-                  <Lock className="h-3.5 w-3.5 text-emerald-500" /> حفظ محلي وسحابي — وحذف بيدك
+                  <Icon icon={Lock} className="h-3.5 w-3.5 text-emerald-500" /> حفظ محلي وسحابي — وحذف بيدك
                 </p>
                 <p className="text-[var(--text-muted)]">
                   تُحفظ محادثاتك محلياً في قبو مشفّر على جهازك، وتُزامَن سحابياً (بدون الصور الكبيرة) للوصول إليها من أجهزتك الأخرى. يمكنك حذف السجل محلياً من الإعدادات، أو حذف حسابك وكل بياناته المرتبطة نهائياً من «حذف الحساب نهائياً» هنا أو من صفحة حذف الحساب العامة. السياسة الكاملة: ‏<a href="/privacy" className="text-emerald-600 underline dark:text-emerald-300">‏/privacy</a>‏.
@@ -5386,9 +5406,9 @@ export default function App() {
                   alert.status === 'completed' ? 'bg-emerald-500/20' : 'bg-red-500/20'
                 }`}>
                   {alert.status === 'completed' ? (
-                    <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                    <Icon icon={CheckCircle2} className="h-5 w-5 text-emerald-400" />
                   ) : (
-                    <XCircle className="h-5 w-5 text-red-400" />
+                    <Icon icon={XCircle} className="h-5 w-5 text-red-400" />
                   )}
                 </div>
                 <div className="min-w-0 flex-1">
@@ -5408,7 +5428,7 @@ export default function App() {
                   onClick={() => setTaskAlerts((prev) => prev.filter((a) => a.id !== alert.id))}
                   className="shrink-0 rounded p-1 opacity-60 hover:opacity-100"
                 >
-                  <X className="h-4 w-4" />
+                  <Icon icon={X} className="h-4 w-4" />
                 </button>
               </div>
             </div>
@@ -5419,10 +5439,10 @@ export default function App() {
       {saveError && (
         <div className="fixed bottom-4 left-1/2 z-[70] w-full max-w-lg -translate-x-1/2 px-4">
           <div className="flex items-center gap-2 rounded-xl border border-red-400/50 bg-red-900/90 p-3 text-xs text-red-100 backdrop-blur-md">
-            <XCircle className="h-4 w-4 shrink-0" />
+            <Icon icon={XCircle} className="h-4 w-4 shrink-0" />
             <span className="flex-1">{saveError}</span>
             <button onClick={() => setSaveError('')} className="shrink-0 rounded p-0.5 opacity-60 hover:opacity-100">
-              <X className="h-3.5 w-3.5" />
+              <Icon icon={X} className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
@@ -5467,10 +5487,10 @@ function DeleteAccountModal({
       <div className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl border border-red-500/40 bg-[var(--bg-panel)] p-5 text-sm text-[var(--text-main)]">
         <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2">
           <h2 className="inline-flex items-center gap-2 text-base font-bold text-red-500">
-            <Trash2 className="h-4 w-4" /> حذف الحساب نهائياً
+            <Icon icon={Trash2} className="h-4 w-4" /> حذف الحساب نهائياً
           </h2>
           <button onClick={onClose} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
-            <X className="h-4 w-4" />
+            <Icon icon={X} className="h-4 w-4" />
           </button>
         </div>
         <p className="text-xs leading-relaxed text-[var(--text-muted)]">
@@ -5505,7 +5525,7 @@ function DeleteAccountModal({
             disabled={busy}
             className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50"
           >
-            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} حذف نهائي
+            {busy && <Icon icon={Loader2} className="h-3.5 w-3.5 animate-spin" />} حذف نهائي
           </button>
         </div>
       </div>
@@ -5558,10 +5578,10 @@ function ReportContentModal({
       <div className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-5 text-sm text-[var(--text-main)]">
         <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2">
           <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--text-strong)]">
-            <Flag className="h-4 w-4 text-red-500" /> إبلاغ عن محتوى مسيء
+            <Icon icon={Flag} className="h-4 w-4 text-red-500" /> إبلاغ عن محتوى مسيء
           </h2>
           <button onClick={onClose} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
-            <X className="h-4 w-4" />
+            <Icon icon={X} className="h-4 w-4" />
           </button>
         </div>
         <p className="text-xs leading-relaxed text-[var(--text-muted)]">
@@ -5605,7 +5625,7 @@ function ReportContentModal({
             disabled={busy}
             className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50"
           >
-            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} إرسال البلاغ
+            {busy && <Icon icon={Loader2} className="h-3.5 w-3.5 animate-spin" />} إرسال البلاغ
           </button>
         </div>
       </div>
