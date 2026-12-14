@@ -159,7 +159,8 @@ globalThis.fetch = async (input, init = {}) => {
   if (parsed.hostname === 'generativelanguage.googleapis.com') {
     if (geminiMode === 'fail') return jsonResponse(503, { error: 'model unavailable' });
     if (geminiMode === 'fallback_then_hang') {
-      if (parsed.pathname.includes('3.5-flash-lite')) return jsonResponse(503, { error: 'model unavailable' });
+      // Single-model world (gemini-2.5-flash retired): the sole model hangs so the handler
+      // must hit its own step timeout and finish as 'timeout'.
       return new Promise(() => {}); // never settles: the handler must hit its own step timeout
     }
     return jsonResponse(200, {
@@ -1696,8 +1697,8 @@ const runLimited = await callHandler(tasksHandler, {
 check('immediate runs are rate limited (429)', runLimited.statusCode === 429, `got ${runLimited.statusCode}`);
 rpcMode = 'allowed';
 
-// Timeout: the first model fails fast and the second hangs past the 7s step timeout. The run
-// must end as 'timeout', release the lease, keep the task and record why it stopped.
+// Timeout: the sole model hangs past the 7s step timeout. The run must end as 'timeout',
+// release the lease, keep the task and record why it stopped.
 const timeoutTask = await callHandler(tasksHandler, {
   method: 'POST',
   headers: asToken(timeoutToken),
@@ -2800,12 +2801,12 @@ check(
 );
 
 const publicSw = (await readIfExists('public/sw.js')) || '';
-check("public/sw.js cache name is 'velox-v68'", /CACHE_NAME\s*=\s*'velox-v68'/.test(publicSw));
+check("public/sw.js cache name is 'velox-v75'", /CACHE_NAME\s*=\s*'velox-v75'/.test(publicSw));
 
 const androidSwPath = 'android/app/src/main/assets/public/sw.js';
 const androidSw = await readIfExists(androidSwPath);
 if (androidSw !== null) {
-  check('android web assets match public/sw.js cache version (velox-v68)', /CACHE_NAME\s*=\s*'velox-v68'/.test(androidSw));
+  check('android web assets match public/sw.js cache version (velox-v75)', /CACHE_NAME\s*=\s*'velox-v75'/.test(androidSw));
 } else {
   skipCount++;
   console.log('SKIP  Android web assets not present in this checkout (android assets/public/sw.js missing).');
@@ -3623,7 +3624,7 @@ check(
 check('App.tsx uses maximum-importance channel for task alerts', appSource.includes('importance: 5'));
 check(
   'App.tsx registers the reminder immediately on create and re-activation',
-  appSource.includes('await scheduleNativeTaskReminder(createdTask)') &&
+  appSource.includes('scheduleNativeTaskReminder(taskToArm)') &&
     appSource.includes('void scheduleNativeTaskReminder(updatedTask)'),
 );
 check(
@@ -3635,7 +3636,7 @@ check(
       !createBlock.includes('await load()') &&
       createBlock.includes('finally') &&
       createBlock.includes('setSaving(false)') &&
-      createBlock.indexOf("setNotice('تم إنشاء المهمة") < createBlock.indexOf('scheduleNativeTaskReminder(createdTask)');
+      createBlock.indexOf("setNotice('تم إنشاء المهمة") < createBlock.indexOf('scheduleNativeTaskReminder(taskToArm)');
   })(),
 );
 check(

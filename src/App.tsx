@@ -975,7 +975,7 @@ function proxyErrorMessage(data: AuthSessionPayload | null, status: number): str
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png"
+      src="icons/icon-192.png?v=75"
       alt=""
       aria-hidden="true"
       width={size}
@@ -1513,6 +1513,53 @@ async function scheduleNativeTaskReminder(task: ScheduledTask): Promise<NativeSc
 // Mirrors the server's nextRunAt so a newly created task can be armed natively without
 // waiting for the next load() round-trip (the server returns next_run_at = null until the
 // first run finishes). Returns null for one-shot tasks.
+type ZonedParts = { year: number; month: number; day: number; hour: number; minute: number; second: number };
+
+function zonedParts(date: Date, timeZone: string): ZonedParts {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  const out: Record<string, number> = {};
+  for (const part of formatter.formatToParts(date)) {
+    if (part.type !== 'literal') out[part.type] = Number(part.value);
+  }
+  return {
+    year: out.year,
+    month: out.month,
+    day: out.day,
+    hour: out.hour,
+    minute: out.minute,
+    second: out.second,
+  };
+}
+
+// Converts a wall-clock time in an IANA zone to the matching UTC instant (DST-safe iteration).
+function localWallToUtc(year: number, month: number, day: number, hour: number, minute: number, timeZone: string): Date {
+  const target = Date.UTC(year, month - 1, day, hour, minute, 0);
+  let instant = target;
+  for (let index = 0; index < 3; index += 1) {
+    const seen = zonedParts(new Date(instant), timeZone);
+    const wallAsUtc = Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute, seen.second);
+    const offset = wallAsUtc - instant;
+    const candidate = target - offset;
+    if (candidate === instant) break;
+    instant = candidate;
+  }
+  return new Date(instant);
+}
+
+function shiftLocalDay(year: number, month: number, day: number, days: number): { year: number; month: number; day: number } {
+  const shifted = new Date(Date.UTC(year, month - 1, day + days));
+  return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth() + 1, day: shifted.getUTCDate() };
+}
+
 function computeTaskNextRunAt(schedule: ScheduledTask['schedule'], timezone: string, preferredTime: string | null): string | null {
   const now = Date.now();
   if (schedule === 'once') return null;
