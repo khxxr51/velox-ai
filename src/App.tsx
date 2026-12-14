@@ -59,12 +59,13 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
 
-// Unified 2026 icon system: every Lucide glyph in the app renders through this
-// wrapper so stroke weight, caps and joins stay identical app-wide
-// (strokeWidth 1.75, round caps/joins). Size stays class-driven via className
-// (h-3/h-3.5/h-4/h-5) for each context; aria-hidden is default-on because every
-// icon button already carries an Arabic title/label beside the glyph.
-const Icon = ({ icon: Glyph, className, strokeWidth = 1.75 }: {
+// Duotone 2026 icon system: every Lucide glyph renders through this wrapper
+// with a soft two-tone treatment — translucent currentColor fill (0.16) under
+// a slightly bolder outline (strokeWidth 1.9, round caps/joins) so glyphs read
+// as filled shapes rather than bare line drawings. Size stays class-driven
+// (h-3/h-3.5/h-4/h-5); aria-hidden is default-on (buttons carry Arabic titles).
+// Loaders keep working: disc glyphs (Square) inherit the fill as solid stops.
+const Icon = ({ icon: Glyph, className, strokeWidth = 1.9 }: {
   icon: LucideIcon;
   className?: string;
   strokeWidth?: number;
@@ -74,9 +75,58 @@ const Icon = ({ icon: Glyph, className, strokeWidth = 1.75 }: {
     strokeWidth={strokeWidth}
     strokeLinecap="round"
     strokeLinejoin="round"
+    fill="currentColor"
+    fillOpacity={0.16}
     aria-hidden="true"
     focusable="false"
   />
+);
+
+// Filled/duotone presets for the primary input-bar actions. These custom
+// glyphs deliberately differ from Lucide line art: closed filled bodies with
+// a contrasting cut-out detail, tinted by currentColor like the rest.
+const DuotoneSend = ({ className }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="currentColor" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <path d="M3.6 20.4 21 12 3.6 3.6 3.9 10l11 2-11 2z" />
+  </svg>
+);
+const DuotoneMic = ({ className }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="currentColor" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <rect x="9" y="3" width="6" height="11" rx="3" />
+    <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" fill="none" />
+  </svg>
+);
+const DuotoneImage = ({ className }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="currentColor" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <rect x="3.5" y="4.5" width="17" height="15" rx="3" fillOpacity="0.16" />
+    <circle cx="9" cy="10" r="1.8" fill="currentColor" stroke="none" />
+    <path d="m5 17 5-4.5 3 2.7L16.5 12l2.5 2.1" fill="none" />
+  </svg>
+);
+const DuotoneAttach = ({ className }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="currentColor" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <path d="m19.5 12.6-7.2 7.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-2.9-2.9l7.5-7.5" fill="none" />
+    <path d="m15.8 11.4 3.7 3.7-1.5 1.5-3.7-3.7z" fillOpacity="0.16" />
+  </svg>
+);
+const DuotoneTasks = ({ className }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="currentColor" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <rect x="4" y="3.5" width="16" height="17" rx="3" fillOpacity="0.16" />
+    <path d="M8.5 8.5h7M8.5 12.5h7M8.5 16.5h4" fill="none" />
+    <path d="m15.8 16.2 1.2 1.2 2.2-2.4" fill="none" />
+  </svg>
+);
+const DuotoneNewChat = ({ className }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="currentColor" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <path d="M20 4H5a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h9l5 4V5a1 1 0 0 0-1-1z" fillOpacity="0.16" />
+    <path d="M12 8v6M9 11h6" fill="none" />
+  </svg>
+);
+const DuotoneSettings = ({ className }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="currentColor" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <circle cx="12" cy="12" r="3.2" fillOpacity="0.16" />
+    <path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.2 5.2l2.1 2.1M16.7 16.7l2.1 2.1M18.8 5.2l-2.1 2.1M7.3 16.7l-2.1 2.1" fill="none" />
+  </svg>
 );
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
@@ -1006,7 +1056,7 @@ function proxyErrorMessage(data: AuthSessionPayload | null, status: number): str
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png?v=78"
+      src="icons/icon-192.png?v=79"
       alt=""
       aria-hidden="true"
       width={size}
@@ -4543,7 +4593,7 @@ export default function App() {
             className="flex w-full items-center justify-between rounded-xl border border-[var(--border-color)] px-3 py-2 text-sm text-[var(--text-main)] transition-colors hover:bg-[var(--bg-elev)]"
           >
             <span>محادثة جديدة</span>
-            <Icon icon={Plus} className="h-4 w-4" />
+            <DuotoneNewChat className="h-4 w-4" />
           </button>
           <button
             onClick={startTempChat}
@@ -4564,7 +4614,7 @@ export default function App() {
             onClick={() => { setTasksOpen(true); setSidebarOpen(false); }}
             className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm text-[var(--text-main)] transition-colors hover:bg-[var(--bg-elev)]"
           >
-            <Icon icon={CalendarClock} className="h-4 w-4" />
+            <DuotoneTasks className="h-4 w-4" />
             <span>المهام المجدولة</span>
             <span className="mr-auto rounded-full bg-emerald-500/15 px-1.5 text-[10px] text-emerald-600 dark:text-emerald-300">AI</span>
           </button>
@@ -4629,7 +4679,7 @@ export default function App() {
               title="الإعدادات والأمان"
               className="rounded-lg px-2 py-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elev)] hover:text-[var(--text-strong)]"
             >
-              <Icon icon={Settings} className="h-4 w-4" />
+              <DuotoneSettings className="h-4 w-4" />
             </button>
           </div>
           <button
@@ -4968,7 +5018,7 @@ export default function App() {
                   title="إرفاق صورة أو مستند (PDF, DOCX, TXT, CSV...)"
                   className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]"
                 >
-                  <Icon icon={Paperclip} className="h-4 w-4" />
+                  <DuotoneAttach className="h-4 w-4" />
                 </button>
                 <input
                   ref={fileInputRef}
@@ -4993,7 +5043,7 @@ export default function App() {
                       : 'text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]'
                   }`}
                 >
-                  <Icon icon={Palette} className="h-4 w-4" />
+                  <DuotoneImage className="h-4 w-4" />
                 </button>
                 <button
                   onClick={enhanceInputPrompt}
@@ -5025,7 +5075,7 @@ export default function App() {
                   title={dictating ? 'إيقاف الإملاء الصوتي' : 'إملاء صوتي'}
                   className={`mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${dictating ? 'text-red-500 dark:text-red-400' : 'text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]'}`}
                 >
-                  {dictating ? <Icon icon={Square} className="h-4 w-4" /> : <Icon icon={Mic} className="h-4 w-4" />}
+                  {dictating ? <Icon icon={Square} className="h-4 w-4" /> : <DuotoneMic className="h-4 w-4" />}
                 </button>
                 <button
                   onClick={() => { stopSpeaking(); setSpeakingId(null); setLiveOpen(true); }}
@@ -5049,7 +5099,7 @@ export default function App() {
                     title="إرسال"
                     className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--inverse-bg)] text-[var(--inverse-text)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
                   >
-                    <Icon icon={SendHorizontal} className="h-4 w-4" />
+                    <DuotoneSend className="h-4 w-4" />
                   </button>
                 )}
               </div>
