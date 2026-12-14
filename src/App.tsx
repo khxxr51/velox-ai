@@ -2214,7 +2214,6 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
 
   const inputClass =
     'w-full rounded-lg bg-[var(--bg-elev)] px-3 py-2 text-xs text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none focus:ring-1 focus:ring-[var(--focus-ring)]';
-  const cronUrl = typeof window !== 'undefined' ? `${window.location.origin}/api/tasks?action=cron` : '/api/tasks?action=cron';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 md:p-6" onClick={onClose}>
@@ -2235,18 +2234,6 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="flex-1 space-y-3 overflow-y-auto p-4">
-          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3 text-[11px] leading-5 text-[var(--text-soft)]">
-            <p className="flex items-center gap-1.5 font-medium text-emerald-600 dark:text-emerald-300">
-              <ShieldCheck className="h-3.5 w-3.5" /> تعمل المهام في الخلفية حتى عند إغلاق التطبيق
-            </p>
-            <p className="mt-1">
-              ينفّذها الخادم تلقائياً ويسجّل النتيجة هنا. في خطة Vercel Hobby المجانية يعمل المجدول اليومي مرة واحدة يومياً
-              الساعة 05:00 UTC. لتنفيذ أدق (كل 6 ساعات مثلاً) اربط مجدولاً خارجياً مجانياً مثل cron-job.org على المسار
-              <span className="mx-1 rounded bg-[var(--bg-elev)] px-1 font-mono text-[10px]">{cronUrl}</span>
-              مع ترويسة <span className="rounded bg-[var(--bg-elev)] px-1 font-mono text-[10px]">Authorization: Bearer &lt;CRON_SECRET&gt;</span>.
-            </p>
-          </div>
-
           <div className="flex items-center justify-between rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)]/40 px-3 py-2.5">
             <div className="flex items-center gap-2">
               {pushSubscribed ? (
@@ -2585,10 +2572,6 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
             </div>
           )}
 
-          <p className="px-1 text-[10px] leading-5 text-[var(--text-dim)]">
-            يتم التحقق من هويتك مع Supabase في كل طلب، ولا يمكن الوصول إلى مهام مستخدم آخر. الصور تُحفظ مع النتيجة وتُعرض هنا.
-            التشغيل الفوري محدود بـ 5 مرات في الساعة لكل حساب، و3 مهام نشطة كحد أقصى.
-          </p>
         </div>
       </div>
     </div>
@@ -4644,11 +4627,7 @@ export default function App() {
             {displayedMessages.length === 0 && !isLoading ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 py-16 text-center">
                 <VeloxLogo size={52} />
-                <h2 className="font-display text-2xl font-semibold text-[var(--text-strong)]">كيف يمكنني مساعدتك؟</h2>
-                <p className="max-w-md text-sm leading-relaxed text-[var(--text-muted)]">
-                  مرحباً {currentUser.name} — اكتب رسالتك أو اسأل سؤالاً، ارفع صورة أو مستنداً (PDF أو Word أو نصياً) للتحليل،
-                  أو اطلب صورة بكلماتك العادية وسيتم رسمها تلقائياً.
-                </p>
+                <h2 className="font-display text-2xl font-semibold text-[var(--text-strong)]">مرحباً {currentUser.name}</h2>
               </div>
             ) : (
               <div className="flex flex-col gap-6">
