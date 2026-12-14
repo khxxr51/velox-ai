@@ -430,13 +430,15 @@ function toUpstreamError(error: unknown): UpstreamError {
 
 // Provider error bodies may contain endpoint names, account ids or schema details. Only our
 // own Arabic messages are surfaced; everything else is logged server-side and replaced with
-// a stable Arabic notice.
-function publicImageError(error: UpstreamError): string {
-  if (error.status === 504) return 'انتهت مهلة توليد الصورة. أعد المحاولة.';
+// a stable Arabic notice that still names the operation and status, so a failure is
+// actionable ("edit failed (HTTP 403)") instead of a vague dead end.
+function publicImageError(error: UpstreamError, operation: 'generate' | 'edit' = 'generate'): string {
+  const what = operation === 'edit' ? 'تعديل' : 'توليد';
+  if (error.status === 504) return `انتهت مهلة ${what} الصورة. أعد المحاولة.`;
   if (error.status === 429) return 'خدمة توليد الصور مشغولة الآن. أعد المحاولة بعد لحظات.';
   const message = error.message.trim();
   if (message && !/[A-Za-z]{3,}/.test(message)) return message;
-  return 'تعذّر توليد الصورة الآن. أعد المحاولة بعد لحظات.';
+  return `تعذّر ${what} الصورة الآن (HTTP ${error.status || 502}). أعد المحاولة بعد لحظات.`;
 }
 
 // A 400/422 mentioning the size fields means this rollout of flux-1-schnell no longer
@@ -540,15 +542,24 @@ async function generateWithGemini(
   prompt: string,
   width: number,
   height: number,
+  source?: { bytes: Buffer; mime: RasterMime } | null,
 ): Promise<string> {
   const key = readEnv('GEMINI_API_KEY');
   if (!key) throw new UpstreamError(403, 'مفتاح Gemini غير مهيأ');
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_IMAGE_MODEL}:generateContent?key=${encodeURIComponent(key)}`;
+  // Nano Banana edits through the same endpoint: text part + inlineData image part.
+  // parts order matters — the reference image first anchors identity, then the edit ask.
+  const parts: Array<Record<string, unknown>> = source
+    ? [
+        { inlineData: { mimeType: source.mime, data: source.bytes.toString('base64') } },
+        { text: prompt },
+      ]
+    : [{ text: prompt }];
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      contents: [{ role: 'user', parts }],
       generationConfig: {
         responseModalities: ['IMAGE'],
         responseMimeType: 'image/png',
@@ -681,16 +692,41 @@ export default async function handler(req: any, res: any) {
       const width = snapDimension(body.width, EDIT_DEFAULT_SIZE);
       const height = snapDimension(body.height, EDIT_DEFAULT_SIZE);
       const editPrompt = `Edit input_image_0: keep the exact same composition, subject identity, face, pose, framing, background and geometry. Change ONLY this: ${prompt}. Do not redraw unrelated elements.`.slice(0, 1200);
-      if (accounts.length === 0) {
-        return res.status(500).json({ error: 'تعديل الصور يتطلب Cloudflare. المفاتيح غير مهيأة.' });
+
+      // Explicit Nano Banana edit: the chosen engine must actually receive the
+      // reference image (previously the edit branch ignored body.model entirely
+      // and always went to Cloudflare, so "Nano Banana" edits silently failed
+      // whenever Cloudflare keys were absent or rejected).
+      if (requestedModel === 'nano-banana' || requestedModel === 'gemini') {
+        if (!geminiKey) {
+          return res.status(403).json({ error: 'تعديل Nano Banana يتطلب مفتاح Gemini. أضفه في الإعدادات.' });
+        }
+        try {
+          const image = await generateWithGemini(editPrompt, width, height, sourceImage);
+          return res.status(200).json({ success: true, image });
+        } catch (err: unknown) {
+          const failure = toUpstreamError(err);
+          console.error('[api/image] Gemini edit failed:', failure.status, failure.message.slice(0, 200));
+          return res.status(failure.status === 403 ? 403 : failure.status === 504 ? 504 : 502).json({ error: publicImageError(failure, 'edit') });
+        }
       }
-      const image = await rotateAccounts(
-        accounts,
-        deadline,
-        (account) => editWithAccount(account, editPrompt, sourceImage.bytes, sourceImage.mime, width, height, deadline),
-        'edit',
-      );
-      return res.status(200).json({ success: true, image });
+
+      if (accounts.length === 0) {
+        return res.status(500).json({ error: 'تعديل الصور يتطلب Cloudflare أو مفتاح Gemini. المفاتيح غير مهيأة.' });
+      }
+      try {
+        const image = await rotateAccounts(
+          accounts,
+          deadline,
+          (account) => editWithAccount(account, editPrompt, sourceImage.bytes, sourceImage.mime, width, height, deadline),
+          'edit',
+        );
+        return res.status(200).json({ success: true, image });
+      } catch (err: unknown) {
+        const failure = toUpstreamError(err);
+        console.error('[api/image] Edit failed:', failure.status, failure.message.slice(0, 200));
+        return res.status(failure.status === 504 ? 504 : 502).json({ error: publicImageError(failure, 'edit') });
+      }
     }
 
     const width = snapDimension(body.width, GEN_DEFAULT_SIZE);

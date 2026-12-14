@@ -1060,7 +1060,7 @@ function proxyErrorMessage(data: AuthSessionPayload | null, status: number): str
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png?v=80"
+      src="icons/icon-192.png?v=81"
       alt=""
       aria-hidden="true"
       width={size}
@@ -3871,7 +3871,14 @@ export default function App() {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, width, height);
       ctx.drawImage(image, 0, 0, width, height);
-      return canvas.toDataURL('image/jpeg', 0.92).split(',')[1] || base64;
+      // Bounded JPEG ladder: a 512px frame at 0.92 is already tiny, but photo
+      // noise can still push past Vercel's 4.5MB body cap on pathological
+      // inputs — step quality down until the payload fits with margin.
+      const MAX_EDIT_B64 = 3_000_000;
+      let out = canvas.toDataURL('image/jpeg', 0.92).split(',')[1] || base64;
+      if (out.length > MAX_EDIT_B64) out = canvas.toDataURL('image/jpeg', 0.75).split(',')[1] || out;
+      if (out.length > MAX_EDIT_B64) out = canvas.toDataURL('image/jpeg', 0.6).split(',')[1] || out;
+      return out;
     } catch {
       return base64;
     }
@@ -3897,8 +3904,9 @@ export default function App() {
 
     setStatusText(editImage ? 'جارٍ تعديل الصورة...' : 'جارٍ توليد الصورة...');
     const editSource = editImage ? await resizeForEdit(editImage) : '';
-    // The image engine lives behind /api/image (Cloudflare Workers AI).
-    // With a clean base64 image (max 768px side) the server switches to image-to-image editing.
+    // The image engine lives behind /api/image. With a clean base64 image
+    // (<=512px side, size-capped below) the server switches to image-to-image
+    // editing on the engine chosen in the model picker.
     const payload = editSource
       ? { prompt, image: editSource, width: size.width, height: size.height, model: imageModel }
       : { prompt, width: size.width, height: size.height, model: imageModel };
@@ -3914,7 +3922,9 @@ export default function App() {
       const notice =
         data && typeof data.error === 'string' && data.error
           ? data.error
-          : `تعذّر إنشاء الصورة (HTTP ${status}). تحقق من اتصالك وأعد المحاولة.`;
+          : (editImage
+            ? `تعذّر تعديل الصورة (HTTP ${status}). جرّب وصفاً أقصر أو صورة أصغر ثم أعد المحاولة.`
+            : `تعذّر إنشاء الصورة (HTTP ${status}). تحقق من اتصالك وأعد المحاولة.`);
       return {
         id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         role: 'assistant',
