@@ -1,6 +1,7 @@
-// Logo regeneration: builds every icon size from the approved source logo
-// (Desktop/velox-logo.png) with the near-black background REMOVED (transparent
-// PNG, feathered edges), at each target's native dimensions.
+// Logo regeneration: builds every icon size from the approved source logo.
+// The current Desktop/velox-logo.png is ALREADY a transparent PNG (alpha
+// channel present, no black background), so it is used directly as the
+// transparent master — no black-removal keying is applied.
 // Run from repo root: node scripts/gen-logo.mjs
 
 import sharp from 'sharp';
@@ -12,51 +13,13 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = 'C:/Users/copar/Desktop/velox-logo.png';
 const BG = '#050505'; // splash/background fill behind the transparent mark
 
-const raw = await sharp(SRC).raw().toBuffer({ resolveWithObject: true });
-const { data: rgba, info } = raw;
-const { width: W, height: H } = info;
-const ch = info.channels; // 3 (JPEG)
-console.log('source:', W + 'x' + H, 'channels=' + ch);
-
-// Feathered keying: luminance <=LO is fully transparent, >=HI fully opaque,
-// linear ramp between. The mark's white crystal core stays untouched; the
-// red facets (luminance >> LO) survive. A hard cut would halo the anti-aliased
-// edges; the ramp + one 3x3 blur pass gives clean feathering.
-const LO = 12, HI = 48;
-const out = Buffer.alloc(W * H * 4);
-for (let i = 0, o = 0; i < W * H; i++, o += 4) {
-  const p = i * ch;
-  const r = rgba[p], g = rgba[p + 1], b = rgba[p + 2];
-  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  let a = lum <= LO ? 0 : lum >= HI ? 255 : Math.round(((lum - LO) / (HI - LO)) * 255);
-  // Un-premultiply dark fringe on semi-transparent pixels so edges don't darken.
-  if (a > 0 && a < 255) {
-    const f = 255 / a;
-    out[o] = Math.min(255, r * f);
-    out[o + 1] = Math.min(255, g * f);
-    out[o + 2] = Math.min(255, b * f);
-  } else {
-    out[o] = r; out[o + 1] = g; out[o + 2] = b;
-  }
-  out[o + 3] = a;
+const srcMeta = await sharp(SRC).metadata();
+console.log('source:', srcMeta.width + 'x' + srcMeta.height, srcMeta.format, 'alpha=' + srcMeta.hasAlpha, 'ch=' + srcMeta.channels);
+if (!srcMeta.hasAlpha) {
+  throw new Error('Source logo has no alpha channel — expected a pre-cut transparent PNG. Aborting instead of keying.');
 }
-// Feather: single 3x3 box blur over RGBA (edge softening, 1px at 1024 scale).
-const blurred = Buffer.from(out);
-for (let y = 0; y < H; y++) {
-  for (let x = 0; x < W; x++) {
-    let r = 0, g = 0, b = 0, a = 0, n = 0;
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-      const xx = x + dx, yy = y + dy;
-      if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
-      const p = (yy * W + xx) * 4;
-      r += out[p]; g += out[p + 1]; b += out[p + 2]; a += out[p + 3]; n++;
-    }
-    const o = (y * W + x) * 4;
-    blurred[o] = r / n; blurred[o + 1] = g / n; blurred[o + 2] = b / n; blurred[o + 3] = a / n;
-  }
-}
-const transparent = sharp(blurred, { raw: { width: W, height: H, channels: 4 } });
-const transparentBuf = await transparent.png().toBuffer();
+// Direct copy: the pre-cut transparent master, untouched.
+const transparentBuf = fs.readFileSync(SRC);
 fs.writeFileSync(path.join(root, 'assets/velox-logo-transparent.png'), transparentBuf);
 console.log('wrote assets/velox-logo-transparent.png', transparentBuf.length);
 
@@ -74,16 +37,26 @@ async function write(buf, rel) {
 }
 const png = async (pipeline) => pipeline.png().toBuffer();
 
-// ---- 1) Android launcher icons (each density, legacy transparent only) ----
-// No adaptive icon: mipmap-anydpi-v26 + foreground/background layers were
-// removed so the transparent mark shows directly on the home screen with no
-// dark backdrop. ic_launcher/round are the full-bleed transparent PNG.
+// ---- 1) Android launcher icons (each density: legacy + adaptive fg) ----
+// Legacy ic_launcher/round = full-bleed transparent mark. Adaptive foreground
+// = mark inside the 66% safe zone on a TRANSPARENT canvas (no dark fill);
+// mipmap-anydpi-v26 pairs it with @android:color/transparent background so
+// launchers (incl. XOS) never wrap it in a black backdrop and Play targetSdk
+// rules stay satisfied.
 const densities = { ldpi: 36, mdpi: 48, hdpi: 72, xhdpi: 96, xxhdpi: 144, xxxhdpi: 192 };
 for (const [density, size] of Object.entries(densities)) {
   const dir = `android/app/src/main/res/mipmap-${density}`;
   const full = await png(resizedT(size, size));
   await write(full, `${dir}/ic_launcher.png`);
   await write(full, `${dir}/ic_launcher_round.png`);
+  const fgSize = Math.round(size * 2.25);
+  const logoInFg = Math.round(fgSize * 0.66);
+  const fgLogo = await resizedT(logoInFg, logoInFg).png().toBuffer();
+  const fg = await png(
+    sharp({ create: { width: fgSize, height: fgSize, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+      .composite([{ input: fgLogo, gravity: 'center' }]),
+  );
+  await write(fg, `${dir}/ic_launcher_foreground.png`);
 }
 
 // ---- 2) Android splash screens (26 variants, keep native dims) ----
