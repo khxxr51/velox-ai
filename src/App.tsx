@@ -394,7 +394,11 @@ function hasWeakImageKeyword(text: string): boolean {
 
 function hasImageEditIntent(text: string): boolean {
   const normalized = normalizeArabic(text);
-  return AR_EDIT_RE.test(normalized) || AR_EDIT_FEMININE_RE.test(normalized) || EN_EDIT_RE.test(normalized);
+  // English "make/turn" are everyday chat verbs ("make me a list", "turn it
+  // into a poem") — only the unambiguous editing verbs count, so English chat
+  // never lands in the edit branch by accident.
+  const strictEnEdit = /\b(?:edit|remove|delete|erase|replace|modify|convert|insert)\b/i;
+  return AR_EDIT_RE.test(normalized) || AR_EDIT_FEMININE_RE.test(normalized) || strictEnEdit.test(text);
 }
 
 function hasArabic(text: string): boolean {
@@ -1056,7 +1060,7 @@ function proxyErrorMessage(data: AuthSessionPayload | null, status: number): str
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png?v=79"
+      src="icons/icon-192.png?v=80"
       alt=""
       aria-hidden="true"
       width={size}
@@ -3782,15 +3786,28 @@ export default function App() {
     return data;
   };
 
+  // Explicit generation gate: auto-image (imageMode off) only fires on a clear
+  // picture request ("صمم صورة", "ارسم لي", "generate a sunset picture"…) or an
+  // explicit regeneration. Weak everyday verbs (حول/اعمل/سوي/انشي…, make/create)
+  // and bare visual-scene nouns alone no longer hijack ordinary chat like
+  // "حول الموضوع إلى نقاط" or "اعمل جدول مهام" into the image path.
+  const hasExplicitImageRequest = (text: string): boolean => {
+    const normalized = normalizeArabic(text);
+    const explicitAr = /(صمم|ارسم|انشي|ولد|اصنع|اعمل|سو|سوي|خلي|ختلق|تخيل|رسم|صورة|صوره|لوحة|لوحه|شعار|بوستر|رسمه|خلفية|خلفيه|رسمة|دزاين|تصميم).{0,40}(صورة|صوره|رسم|رسمه|لوحة|لوحه|شعار|بوستر|خلفية|خلفيه|رسمة|صورة|صور|تصميم)/;
+    const explicitEn = /\b(generate|create|design|draw|make|render|illustrate)\b.{0,60}\b(image|picture|photo|illustration|poster|wallpaper|logo|drawing|artwork)\b/i;
+    return explicitAr.test(normalized) || explicitEn.test(text);
+  };
+
   const detectIntent = (text: string, forceImage = false): 'IMAGE' | 'CHAT' => {
     if (forceImage || imageMode) return 'IMAGE';
     if (hasStrongImageKeyword(text)) return 'IMAGE';
-    if (AR_VISUAL_SCENE.test(text) || EN_VISUAL_SCENE.test(text)) {
-      if (text.length < 200 && !/^(ما|كيف|لماذا|متى|هل|what|why|how|when|is|are|can|could)/i.test(text.trim())) {
-        return 'IMAGE';
-      }
+    // Bare scene nouns without a create verb stay chat ("ما هو منظر الغروب؟"
+    // was already guarded; "غروب الشمس جميل" is conversation, not a request).
+    if ((AR_VISUAL_SCENE.test(text) || EN_VISUAL_SCENE.test(text)) && hasExplicitImageRequest(text)) {
+      return 'IMAGE';
     }
-    return hasWeakImageKeyword(text) ? 'IMAGE' : 'CHAT';
+    // Weak verbs only count when paired with an explicit picture noun/verb.
+    return hasWeakImageKeyword(text) && hasExplicitImageRequest(text) ? 'IMAGE' : 'CHAT';
   };
 
   const translatePrompt = async (text: string): Promise<string> => {
@@ -3987,8 +4004,13 @@ export default function App() {
       // Auto-capture: no manual attachment + an edit intent (e.g. "سوّيها أزرق")
       // targets the latest image already in this conversation, so the previous
       // picture is edited instead of generating a brand-new one from scratch.
+      // Auto-edit requires BOTH an explicit edit verb AND a previous picture in
+      // this conversation — greetings/edit-verb lookalikes without any prior
+      // image (e.g. fresh chat "كيفك؟ عدّلها" with nothing to edit) stay chat.
       const autoEditImage =
-        !imageAttachment && hasImageEditIntent(question) ? findLastConversationImage(history) : null;
+        !imageAttachment && hasImageEditIntent(question) && findLastConversationImage(history) !== null
+          ? findLastConversationImage(history)
+          : null;
       // An attached image plus an edit verb (or image mode) becomes image-to-image editing;
       // images without an edit verb and all documents go to the chat.
       const editRequest = (Boolean(imageAttachment) && (imageMode || hasImageEditIntent(question))) || Boolean(autoEditImage);
