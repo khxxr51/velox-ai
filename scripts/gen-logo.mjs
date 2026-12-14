@@ -74,22 +74,16 @@ async function write(buf, rel) {
 }
 const png = async (pipeline) => pipeline.png().toBuffer();
 
-// ---- 1) Android launcher icons (each density, legacy + adaptive layers) ----
-// Legacy ic_launcher/round use the full-bleed transparent mark (nothing to mask);
-// adaptive foreground = mark in the 66% safe zone over the dark background layer.
+// ---- 1) Android launcher icons (each density, legacy transparent only) ----
+// No adaptive icon: mipmap-anydpi-v26 + foreground/background layers were
+// removed so the transparent mark shows directly on the home screen with no
+// dark backdrop. ic_launcher/round are the full-bleed transparent PNG.
 const densities = { ldpi: 36, mdpi: 48, hdpi: 72, xhdpi: 96, xxhdpi: 144, xxxhdpi: 192 };
 for (const [density, size] of Object.entries(densities)) {
   const dir = `android/app/src/main/res/mipmap-${density}`;
   const full = await png(resizedT(size, size));
   await write(full, `${dir}/ic_launcher.png`);
   await write(full, `${dir}/ic_launcher_round.png`);
-  const fgSize = Math.round(size * 2.25);
-  const logoInFg = Math.round(fgSize * 0.66);
-  const fgLogo = await resizedT(logoInFg, logoInFg).png().toBuffer();
-  const fg = await png(onBg(fgSize, fgSize, fgLogo));
-  await write(fg, `${dir}/ic_launcher_foreground.png`);
-  const bgBuf = await png(sharp({ create: { width: fgSize, height: fgSize, channels: 4, background: BG } }));
-  await write(bgBuf, `${dir}/ic_launcher_background.png`);
 }
 
 // ---- 2) Android splash screens (26 variants, keep native dims) ----
