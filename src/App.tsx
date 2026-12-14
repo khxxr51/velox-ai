@@ -1006,7 +1006,7 @@ function proxyErrorMessage(data: AuthSessionPayload | null, status: number): str
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png?v=75"
+      src="icons/icon-192.png?v=77"
       alt=""
       aria-hidden="true"
       width={size}
