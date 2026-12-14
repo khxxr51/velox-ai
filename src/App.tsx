@@ -1060,7 +1060,7 @@ function proxyErrorMessage(data: AuthSessionPayload | null, status: number): str
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png?v=81"
+      src="icons/icon-192.png?v=82"
       alt=""
       aria-hidden="true"
       width={size}
@@ -3016,10 +3016,48 @@ export default function App() {
         return false;
       }
       await writeStoredSession(ready.session, pin);
+      // Keep the in-memory token in lockstep with storage, otherwise postJson
+      // keeps sending the stale/expired access token after a successful refresh.
+      authAccessToken = ready.session.access_token;
       return true;
     } catch {
       return false;
     }
+  };
+
+  // Token validity gate for authenticated image calls: reads exp straight from
+  // the JWT (no network) and refreshes with a slow-network-friendly budget
+  // when the token is missing or about to expire. Returns true only when a
+  // usable token is in place; callers must not fire the request on false.
+  const ensureValidAccessToken = async (): Promise<boolean> => {
+    const expMs = (() => {
+      if (!authAccessToken) return null;
+      const parts = authAccessToken.split('.');
+      if (parts.length !== 3) return null;
+      try {
+        const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+        return typeof payload.exp === 'number' ? payload.exp * 1000 : null;
+      } catch {
+        return null;
+      }
+    })();
+    if (authAccessToken && expMs !== null && expMs - Date.now() > 60_000) return true;
+    const ok = await refreshAuthSession(vaultPinRef.current, 15_000);
+    if (ok) {
+      const refreshed = await readStoredSession(vaultPinRef.current);
+      if (refreshed) authAccessToken = refreshed.access_token;
+    }
+    return Boolean(authAccessToken);
+  };
+
+  // Session is unrecoverable (refresh token rejected/gone): clear it and land
+  // on the login screen with a plain Arabic notice instead of a raw 401 bubble.
+  const expireSessionToLogin = async () => {
+    authAccessToken = null;
+    await writeStoredSession(null, vaultPinRef.current).catch(() => {});
+    setActiveUserId(null);
+    setIsUnlocked(false);
+    setAuthError('انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً');
   };
 
   const loadCloudChats = async (userId: string) => {
@@ -3910,14 +3948,48 @@ export default function App() {
     const payload = editSource
       ? { prompt, image: editSource, width: size.width, height: size.height, model: imageModel }
       : { prompt, width: size.width, height: size.height, model: imageModel };
-    const { ok, status, data } = await postJson<{
+    type ImageResult = {
       image?: unknown;
       imageUrl?: unknown;
       url?: unknown;
       result?: { image?: unknown };
       data?: { image?: unknown; imageUrl?: unknown };
       error?: unknown;
-    }>('/api/image', payload, { timeoutMs: 300_000, retries: 0 });
+    };
+    // Never fire /api/image without a live token: refresh first (15s budget for
+    // slow links). If the refresh token itself is dead, drop to the login
+    // screen with a clear notice instead of surfacing the server's raw 401.
+    if (!(await ensureValidAccessToken())) {
+      await expireSessionToLogin();
+      return {
+        id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        role: 'assistant',
+        content: 'انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً ثم أعد المحاولة.',
+        timestamp: Date.now(),
+      };
+    }
+    let result = await postJson<ImageResult>('/api/image', payload, { timeoutMs: 300_000, retries: 0 });
+    // 401 despite the gate (token revoked server-side / clock skew): refresh
+    // once and resend with the fresh token; a second 401 means the session is
+    // unrecoverable — clear it and show the login screen.
+    if (!result.ok && result.status === 401) {
+      const refreshed = await refreshAuthSession(vaultPinRef.current, 15_000);
+      if (refreshed) {
+        const fresh = await readStoredSession(vaultPinRef.current);
+        if (fresh) authAccessToken = fresh.access_token;
+        result = await postJson<ImageResult>('/api/image', payload, { timeoutMs: 300_000, retries: 0 });
+      }
+      if (!result.ok && result.status === 401) {
+        await expireSessionToLogin();
+        return {
+          id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          role: 'assistant',
+          content: 'انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً ثم أعد المحاولة.',
+          timestamp: Date.now(),
+        };
+      }
+    }
+    const { ok, status, data } = result;
     if (!ok) {
       const notice =
         data && typeof data.error === 'string' && data.error
