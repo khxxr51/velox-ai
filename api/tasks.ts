@@ -836,7 +836,8 @@ function loadGenAIClass(): Promise<GenAIClass> {
   return genaiClassPromise;
 }
 
-const MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash'];
+// gemini-2.5-flash is retired for new users (HTTP 404 "no longer available"); never call it.
+const MODELS = ['gemini-3.5-flash-lite'];
 const ARABIC_RANGE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
 
 function extractText(result: unknown): string {

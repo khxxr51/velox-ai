@@ -27,7 +27,8 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 // 8 MB of binary becomes ~11 MB of base64, plus the prompt and JSON framing.
 const MAX_BODY_BYTES = 12 * 1024 * 1024;
 
-const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash'];
+// gemini-2.5-flash is retired for new users (HTTP 404 "no longer available"); never call it.
+const GEMINI_MODELS = ['gemini-3.5-flash-lite'];
 const GEMINI_TIMEOUT_MS = 5_000;
 const ARABIC_RANGE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 
