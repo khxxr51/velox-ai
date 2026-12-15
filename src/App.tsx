@@ -1033,7 +1033,7 @@ function proxyErrorMessage(data: AuthSessionPayload | null, status: number): str
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png?v=87"
+      src="icons/icon-192.png?v=88"
       alt=""
       aria-hidden="true"
       width={size}
@@ -4715,7 +4715,7 @@ export default function App() {
   return (
     <div dir="rtl" className="flex h-dvh overflow-hidden bg-[var(--bg-main)] pt-[env(safe-area-inset-top,0px)] text-[var(--text-main)]">
       {sidebarOpen && <div className="fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => setSidebarOpen(false)} />}
-      <aside className={`fixed inset-y-0 right-0 z-40 flex w-[260px] flex-col bg-[var(--bg-panel)]/95 backdrop-blur-xl transition-transform duration-300 ease-out md:static md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : 'translate-x-full md:translate-x-0'}`}>
+      <aside className={`fixed inset-y-0 right-0 z-40 flex w-[260px] flex-col bg-[var(--bg-panel)]/95 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xl transition-transform duration-300 ease-out md:static md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : 'translate-x-full md:translate-x-0'}`}>
         <div className="flex items-center gap-2 px-4 pb-1 pt-4">
           <VeloxLogo size={30} />
           <span className="font-display text-[15px] font-semibold text-[var(--text-strong)]">Velox AI</span>
@@ -4803,7 +4803,7 @@ export default function App() {
           )}
         </div>
 
-        <div className="space-y-1 border-t border-[var(--border-color)] p-2">
+        <div className="space-y-1 border-t border-[var(--border-color)] p-2 pb-[max(1.25rem,calc(env(safe-area-inset-bottom,0px)+0.75rem))]">
           <div className="flex items-center justify-between px-2 py-1">
             <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-xs font-medium text-[var(--text-soft)]">
               <Icon icon={User} className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">{currentUser.name}</span>
@@ -5187,7 +5187,7 @@ export default function App() {
                 placeholder={imageMode ? 'صف الصورة التي تريد إنشاءها...' : 'اكتب رسالة إلى Velox AI...'}
                 className="max-h-48 min-h-[3.25rem] w-full resize-none bg-transparent px-1.5 py-2 text-[16px] leading-relaxed text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none"
               />
-              <div className="mt-1.5 flex items-center justify-between gap-2">
+              <div className="composer-footer-bar mt-1.5 flex items-center gap-1.5 px-2 pb-1">
                 <div className="flex items-center gap-1.5">
                   <button
                     onClick={() => fileInputRef.current?.click()}
@@ -5206,7 +5206,7 @@ export default function App() {
                   <button
                     onClick={() => setImageMode((v) => !v)}
                     title={imageMode ? 'وضع إنشاء الصور مفعّل' : 'تبديل إنشاء صورة'}
-                    className={`tool-capsule h-10 px-3 text-violet-300 shadow-[0_0_16px_rgba(167,139,250,0.35)] transition-colors ${
+                    className={`tool-capsule h-10 w-10 shrink-0 text-violet-300 shadow-[0_0_16px_rgba(167,139,250,0.35)] transition-colors ${
                       imageMode ? 'bg-violet-500/35' : 'bg-violet-500/15 hover:bg-violet-500/25'
                     }`}
                   >
@@ -5223,7 +5223,7 @@ export default function App() {
                     <Icon icon={Sparkle} weight="fill" className="h-[22px] w-[22px]" />
                   </button>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="ms-auto flex items-center gap-1.5">
                   <button
                     onClick={toggleDictation}
                     title={dictating ? 'إيقاف الإملاء الصوتي' : 'إملاء صوتي'}
