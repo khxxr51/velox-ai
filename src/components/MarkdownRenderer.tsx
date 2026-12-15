@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { BarChart3, Check, Copy, FileSpreadsheet, Table } from "lucide-react";
+import { ChartBar, Check, Copy, File, Table } from "@phosphor-icons/react";
 
 interface MarkdownRendererProps {
   content: string;
@@ -39,12 +39,12 @@ function CodeBlock({ language, code }: CodeBlockProps) {
         >
           {copied ? (
             <>
-              <Check className="h-3.5 w-3.5 text-emerald-400" />
+              <Check weight="bold" className="h-3.5 w-3.5 text-emerald-400" />
               <span className="text-emerald-400">Copied</span>
             </>
           ) : (
             <>
-              <Copy className="h-3.5 w-3.5" />
+              <Copy weight="bold" className="h-3.5 w-3.5" />
               <span>Copy</span>
             </>
           )}
@@ -280,7 +280,7 @@ function TableBlock({ headers, rows, blockKey }: TableBlockProps) {
     >
       <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--md-border)] px-2.5 py-1.5">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--md-text-dim)]">
-          <Table className="h-3.5 w-3.5" />
+          <Table weight="bold" className="h-3.5 w-3.5" />
           جدول بيانات
         </span>
         <div className="mr-auto flex items-center gap-1.5">
@@ -290,7 +290,7 @@ function TableBlock({ headers, rows, blockKey }: TableBlockProps) {
             title="تحميل الجدول كملف Excel متوافق (.csv بترميز UTF-8)"
             className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-600 transition-colors hover:bg-emerald-500/25 dark:text-emerald-300"
           >
-            <FileSpreadsheet className="h-3.5 w-3.5" />
+            <File weight="bold" className="h-3.5 w-3.5" />
             Excel
           </button>
           {numericColumns.length > 0 && (
@@ -305,7 +305,7 @@ function TableBlock({ headers, rows, blockKey }: TableBlockProps) {
                   : "border-[var(--md-border)] text-[var(--md-text-dim)] hover:bg-[var(--md-surface-2)]"
               }`}
             >
-              <BarChart3 className="h-3.5 w-3.5" />
+              <ChartBar weight="bold" className="h-3.5 w-3.5" />
               رسم بياني
             </button>
           )}

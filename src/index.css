@@ -134,18 +134,33 @@
   background: rgba(148, 163, 184, 0.35);
 }
 
-/* Duotone 2026 icon system (see Icon wrapper + Duotone* presets in src/App.tsx):
-   translucent currentColor fill under a bolder outline, round caps/joins,
-   optical size balance. Applied to every Lucide SVG; fill-based glyphs
-   (Square stop) keep their semantics and are only optically normalized here. */
-svg.lucide {
-  stroke-width: 1.9;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  fill: currentColor;
-  fill-opacity: 0.16;
+/* Phosphor 2026 icon system (see Icon wrapper in src/App.tsx):
+   native duotone/bold weights carry the two-tone shading; this rule only
+   normalizes alignment + prevents flex squashing. No stroke overrides —
+   Phosphor glyphs are fill paths, not strokes. */
+svg[class*="phosphor"],
+.ph-icon {
   vertical-align: middle;
   flex-shrink: 0;
+}
+
+/* Modern surfaces: glass card, floating pill, soft dividers */
+.glass-card {
+  background: linear-gradient(160deg, rgba(255,255,255,0.08), rgba(255,255,255,0.02));
+  border: 1px solid rgba(255,255,255,0.14);
+  box-shadow: 0 24px 60px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.10);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+}
+.floating-pill {
+  border-radius: 9999px;
+  box-shadow: 0 18px 44px rgba(0,0,0,0.38), inset 0 1px 0 rgba(255,255,255,0.08);
+  backdrop-filter: blur(14px) saturate(1.35);
+  -webkit-backdrop-filter: blur(14px) saturate(1.35);
+}
+.soft-divider {
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.10), transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
