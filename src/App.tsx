@@ -65,7 +65,7 @@ import { MarkdownRenderer } from './components/MarkdownRenderer';
 // bold for secondary controls. Sizes stay class-driven (h-3/h-4/h-5 via
 // Tailwind — Phosphor honors className); aria-hidden is default-on because
 // every icon button already carries an Arabic title/label beside the glyph.
-const Icon = ({ icon: Glyph, className, weight = 'duotone' }: {
+const Icon = ({ icon: Glyph, className, weight = 'fill' }: {
   icon: PhosphorIcon;
   className?: string;
   weight?: IconWeight;
@@ -78,27 +78,27 @@ const Icon = ({ icon: Glyph, className, weight = 'duotone' }: {
   />
 );
 
-// Primary composer/sidebar presets (Phosphor duotone, filled-forward):
+// Primary composer/sidebar presets (Phosphor fill, high-impact v84):
 const DuotoneSend = ({ className }: { className?: string }) => (
-  <Icon icon={PaperPlaneRight} className={className} weight="duotone" />
+  <Icon icon={PaperPlaneRight} className={className} weight="fill" />
 );
 const DuotoneMic = ({ className }: { className?: string }) => (
-  <Icon icon={Microphone} className={className} weight="duotone" />
+  <Icon icon={Microphone} className={className} weight="fill" />
 );
 const DuotoneImage = ({ className }: { className?: string }) => (
-  <Icon icon={ImageIcon} className={className} weight="duotone" />
+  <Icon icon={ImageIcon} className={className} weight="fill" />
 );
 const DuotoneAttach = ({ className }: { className?: string }) => (
-  <Icon icon={Paperclip} className={className} weight="duotone" />
+  <Icon icon={Paperclip} className={className} weight="fill" />
 );
 const DuotoneTasks = ({ className }: { className?: string }) => (
-  <Icon icon={CalendarCheck} className={className} weight="duotone" />
+  <Icon icon={CalendarCheck} className={className} weight="fill" />
 );
 const DuotoneNewChat = ({ className }: { className?: string }) => (
-  <Icon icon={Plus} className={className} weight="bold" />
+  <Icon icon={Plus} className={className} weight="fill" />
 );
 const DuotoneSettings = ({ className }: { className?: string }) => (
-  <Icon icon={Gear} className={className} weight="duotone" />
+  <Icon icon={Gear} className={className} weight="fill" />
 );
 import { motion, useReducedMotion } from 'motion/react';
 import { Capacitor } from '@capacitor/core';
@@ -1033,7 +1033,7 @@ function proxyErrorMessage(data: AuthSessionPayload | null, status: number): str
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png?v=83"
+      src="icons/icon-192.png?v=84"
       alt=""
       aria-hidden="true"
       width={size}
@@ -4670,33 +4670,33 @@ export default function App() {
         <div className="space-y-2 p-3">
           <button
             onClick={startNewChat}
-            className="flex w-full items-center justify-between rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elev)]/40 px-3 py-2.5 text-sm text-[var(--text-main)] shadow-sm transition-all duration-200 hover:bg-[var(--bg-elev)] hover:shadow"
+            className="flex w-full items-center justify-between rounded-2xl border border-emerald-500/30 bg-gradient-to-l from-emerald-500/20 to-teal-500/10 px-3.5 py-3 text-sm font-semibold text-[var(--text-main)] shadow-[0_0_18px_rgba(16,185,129,0.18)] transition-all duration-200 hover:shadow-[0_0_24px_rgba(16,185,129,0.3)]"
           >
             <span>محادثة جديدة</span>
-            <DuotoneNewChat className="h-4 w-4" />
+            <DuotoneNewChat className="h-6 w-6 text-emerald-300" />
           </button>
           <button
             onClick={startTempChat}
-            className={`flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-xs transition-colors ${isTempChat ? 'bg-[var(--bg-elev)] text-amber-600 dark:text-amber-300' : 'text-[var(--text-muted)] hover:bg-[var(--bg-elev)]'}`}
+            className={`flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-xs transition-colors ${isTempChat ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300' : 'text-[var(--text-muted)] hover:bg-[var(--bg-elev)]'}`}
           >
-            <Icon icon={Ghost} className="h-3.5 w-3.5" />
+            <Icon icon={Ghost} weight="fill" className="h-5 w-5 text-amber-300" />
             دردشة مؤقتة (بدون حفظ)
           </button>
           <button
             onClick={() => { setGalleryOpen(true); setSidebarOpen(false); }}
-            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm text-[var(--text-main)] transition-colors hover:bg-[var(--bg-elev)]"
+            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm text-[var(--text-main)] transition-colors hover:bg-[var(--bg-elev)]"
           >
-            <Icon icon={ImageIcon} className="h-4 w-4" />
+            <Icon icon={ImageIcon} weight="fill" className="h-[22px] w-[22px] text-violet-400" />
             <span>معرض صوري</span>
-            <span className="mr-auto rounded-full bg-[var(--bg-elev)] px-1.5 text-[10px] text-[var(--text-muted)]">{galleryImages.length}</span>
+            <span className="mr-auto rounded-full bg-violet-500/20 px-1.5 text-[10px] text-violet-300">{galleryImages.length}</span>
           </button>
           <button
             onClick={() => { setTasksOpen(true); setSidebarOpen(false); }}
-            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm text-[var(--text-main)] transition-colors hover:bg-[var(--bg-elev)]"
+            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm text-[var(--text-main)] transition-colors hover:bg-[var(--bg-elev)]"
           >
-            <DuotoneTasks className="h-4 w-4" />
+            <DuotoneTasks className="h-[22px] w-[22px] text-emerald-400" />
             <span>المهام المجدولة</span>
-            <span className="mr-auto rounded-full bg-emerald-500/15 px-1.5 text-[10px] text-emerald-600 dark:text-emerald-300">AI</span>
+            <span className="mr-auto rounded-full bg-emerald-500/20 px-1.5 text-[10px] text-emerald-300">AI</span>
           </button>
           {installEvent && (
             <button
@@ -4757,9 +4757,9 @@ export default function App() {
             <button
               onClick={() => setSettingsOpen(true)}
               title="الإعدادات والأمان"
-              className="rounded-lg px-2 py-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elev)] hover:text-[var(--text-strong)]"
+              className="tool-capsule h-9 w-9 bg-[var(--bg-elev)] text-[var(--text-soft)] shadow-sm transition-colors hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]"
             >
-              <DuotoneSettings className="h-4 w-4" />
+              <DuotoneSettings className="h-[22px] w-[22px]" />
             </button>
           </div>
           <button
@@ -4825,16 +4825,35 @@ export default function App() {
         <main ref={scrollRef} onScroll={handleChatScroll} className="flex-1 overflow-y-auto">
           <div className="mx-auto flex min-h-full max-w-3xl flex-col px-4 pb-6 pt-4">
             {displayedMessages.length === 0 && !isLoading ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-3 py-16 text-center">
-                <VeloxLogo size={52} />
-                <h2 className="font-display text-2xl font-semibold text-[var(--text-strong)]">مرحباً {currentUser.name}</h2>
+              <div className="flex flex-1 flex-col items-center justify-center gap-4 py-10 text-center">
+                <VeloxLogo size={72} />
+                <h2 className="font-display text-[26px] font-bold leading-tight text-[var(--text-strong)]">مرحباً {currentUser.name}</h2>
+                <p className="max-w-sm text-sm leading-relaxed text-[var(--text-muted)]">كيف أقدر أساعدك اليوم؟ اسأل، لخّص، ترجم، أو أنشئ صورة…</p>
+                <div className="mt-2 grid w-full max-w-md grid-cols-2 gap-2.5">
+                  {[
+                    { icon: ImageIcon, label: 'أنشئ صورة', hint: 'صف أي مشهد ويُرسَم فوراً', cls: 'border-violet-400/30 bg-violet-500/10 text-violet-300 shadow-[0_0_18px_rgba(167,139,250,0.18)]', prompt: 'أنشئ صورة لـ ' },
+                    { icon: Lightbulb, label: 'اشرح فكرة', hint: 'تبسيط أي موضوع معقد', cls: 'border-amber-400/30 bg-amber-500/10 text-amber-300 shadow-[0_0_18px_rgba(245,158,11,0.18)]', prompt: 'اشرح لي ببساطة: ' },
+                    { icon: Translate, label: 'ترجم وُلخّص', hint: 'نصوص ومستندات بأي لغة', cls: 'border-sky-400/30 bg-sky-500/10 text-sky-300 shadow-[0_0_18px_rgba(56,189,248,0.18)]', prompt: 'لخّص وترجم لي هذا النص: ' },
+                    { icon: Code, label: 'اكتب كوداً', hint: 'برمجة وتصحيح أخطاء', cls: 'border-emerald-400/30 bg-emerald-500/10 text-emerald-300 shadow-[0_0_18px_rgba(16,185,129,0.18)]', prompt: 'اكتب كوداً لـ ' },
+                  ].map((c) => (
+                    <button
+                      key={c.label}
+                      onClick={() => setInput(c.prompt)}
+                      className={`welcome-card flex flex-col items-start gap-1.5 rounded-2xl border px-3.5 py-3 text-right ${c.cls}`}
+                    >
+                      <Icon icon={c.icon} weight="fill" className="h-7 w-7" />
+                      <span className="text-sm font-semibold text-[var(--text-strong)]">{c.label}</span>
+                      <span className="text-[11px] leading-snug text-[var(--text-muted)]">{c.hint}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
             ) : (
               <div className="flex flex-col gap-6">
                 {displayedMessages.map((m) =>
                   m.role === 'user' ? (
                     <div key={m.id} data-mid={m.id} className="flex justify-start">
-                      <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-[22px] rounded-br-md bg-gradient-to-b from-[var(--bg-elev)] to-[var(--bg-elev-2)] px-5 py-2.5 text-[15px] leading-relaxed text-[var(--text-main)] shadow-sm">
+                      <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-[24px] rounded-br-md border border-emerald-400/20 bg-gradient-to-br from-emerald-600/90 via-emerald-700/70 to-teal-800/80 px-5 py-3 text-[15px] leading-relaxed text-white shadow-[0_8px_24px_rgba(16,185,129,0.25)]">
                         {m.content}
                         {m.image && (
                           <img src={m.image} alt={m.fileName || 'مرفق'} className="mt-2 max-h-60 max-w-full rounded-xl border border-[var(--border-color)] object-contain" />
@@ -4879,7 +4898,7 @@ export default function App() {
                             </div>
                           </>
                         ) : (
-                          <div className="text-[15px] leading-relaxed text-[var(--text-main)]">
+                          <div className="rounded-[24px] rounded-tl-md border border-[var(--border-color)] bg-gradient-to-b from-[var(--bg-elev)]/70 to-[var(--bg-elev-2)]/50 px-5 py-3.5 text-[15px] leading-relaxed text-[var(--text-main)] shadow-sm">
                             <MarkdownRenderer content={displayedContent(m)} />
                             {revealingId === m.id && (
                               <span aria-hidden="true" className="ml-0.5 inline-block animate-pulse text-emerald-400 align-middle">●</span>
@@ -5091,14 +5110,14 @@ export default function App() {
                 ) : null}
               </div>
             )}
-            <div className="floating-pill border border-[var(--border-color)] bg-[var(--bg-elev)]/90 px-2.5 py-2">
-              <div className="flex items-end gap-1">
+            <div className="composer-glow px-3 py-2.5">
+              <div className="flex items-end gap-1.5">
                 <button
                   onClick={() => fileInputRef.current?.click()}
                   title="إرفاق صورة أو مستند (PDF, DOCX, TXT, CSV...)"
-                  className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]"
+                  className="tool-capsule mb-1 h-10 w-10 shrink-0 bg-sky-500/15 text-sky-400 shadow-[0_0_14px_rgba(56,189,248,0.25)] transition-colors hover:bg-sky-500/25"
                 >
-                  <DuotoneAttach className="h-4 w-4" />
+                  <DuotoneAttach className="h-[22px] w-[22px]" />
                 </button>
                 <input
                   ref={fileInputRef}
@@ -5110,30 +5129,28 @@ export default function App() {
                 <button
                   onClick={() => setPromptLibOpen(true)}
                   title="مكتبة القوالب والبرومبتات"
-                  className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]"
+                  className="tool-capsule mb-1 h-10 w-10 shrink-0 bg-cyan-500/15 text-cyan-300 shadow-[0_0_14px_rgba(34,211,238,0.22)] transition-colors hover:bg-cyan-500/25"
                 >
-                  <Icon icon={BookOpen} className="h-4 w-4" />
+                  <Icon icon={BookOpen} weight="fill" className="h-[22px] w-[22px]" />
                 </button>
                 <button
                   onClick={() => setImageMode((v) => !v)}
                   title={imageMode ? 'وضع إنشاء الصور مفعّل' : 'تبديل إنشاء صورة'}
-                  className={`mb-1 flex h-8 shrink-0 items-center justify-center rounded-full px-2.5 transition-colors ${
-                    imageMode
-                      ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-600 dark:text-emerald-300'
-                      : 'text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]'
+                  className={`tool-capsule mb-1 h-10 px-3 text-violet-300 shadow-[0_0_16px_rgba(167,139,250,0.35)] transition-colors ${
+                    imageMode ? 'bg-violet-500/35' : 'bg-violet-500/15 hover:bg-violet-500/25'
                   }`}
                 >
-                  <DuotoneImage className="h-4 w-4" />
+                  <DuotoneImage className="h-[22px] w-[22px]" />
                 </button>
                 <button
                   onClick={enhanceInputPrompt}
                   disabled={enhancing || !input.trim()}
                   title={enhancing ? 'جارٍ تحسين البرومبت...' : 'تحسين البرومبت بالذكاء الاصطناعي'}
-                  className={`mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                    enhancing ? 'animate-pulse text-amber-600 dark:text-amber-300' : 'text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]'
+                  className={`tool-capsule mb-1 h-10 w-10 shrink-0 transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                    enhancing ? 'animate-pulse bg-amber-500/30 text-amber-300 shadow-[0_0_16px_rgba(245,158,11,0.4)]' : 'bg-amber-500/15 text-amber-300 shadow-[0_0_14px_rgba(245,158,11,0.22)] hover:bg-amber-500/25'
                   }`}
                 >
-                  <Icon icon={Sparkle} className="h-4 w-4" />
+                  <Icon icon={Sparkle} weight="fill" className="h-[22px] w-[22px]" />
                 </button>
                 <textarea
                   ref={textareaRef}
@@ -5153,33 +5170,33 @@ export default function App() {
                 <button
                   onClick={toggleDictation}
                   title={dictating ? 'إيقاف الإملاء الصوتي' : 'إملاء صوتي'}
-                  className={`mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${dictating ? 'text-red-500 dark:text-red-400' : 'text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]'}`}
+                  className={`tool-capsule mb-1 h-10 w-10 shrink-0 transition-colors ${dictating ? 'bg-red-500/30 text-red-300 shadow-[0_0_16px_rgba(239,68,68,0.4)]' : 'bg-amber-500/15 text-amber-300 shadow-[0_0_14px_rgba(245,158,11,0.22)] hover:bg-amber-500/25'}`}
                 >
-                  {dictating ? <Icon icon={Square} className="h-4 w-4" /> : <DuotoneMic className="h-4 w-4" />}
+                  {dictating ? <Icon icon={Square} weight="fill" className="h-5 w-5" /> : <DuotoneMic className="h-[22px] w-[22px]" />}
                 </button>
                 <button
                   onClick={() => { stopSpeaking(); setSpeakingId(null); setLiveOpen(true); }}
                   title="محادثة صوتية مباشرة"
-                  className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--hover-tint)] hover:text-[var(--text-strong)]"
+                  className="tool-capsule mb-1 h-10 w-10 shrink-0 bg-emerald-500/15 text-emerald-300 shadow-[0_0_14px_rgba(16,185,129,0.25)] transition-colors hover:bg-emerald-500/25"
                 >
-                  <Icon icon={PhoneCall} className="h-4 w-4" />
+                  <Icon icon={PhoneCall} weight="fill" className="h-[22px] w-[22px]" />
                 </button>
                 {revealingId ? (
                   <button
                     onClick={stopReveal}
                     title="إيقاف العرض"
-                    className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-red-600 text-white transition-colors hover:bg-red-500"
+                    className="tool-capsule mb-1 h-10 w-10 shrink-0 bg-red-600 text-white shadow-[0_0_18px_rgba(239,68,68,0.5)] transition-colors hover:bg-red-500"
                   >
-                    <Icon icon={Square} className="h-4 w-4" />
+                    <Icon icon={Square} weight="fill" className="h-5 w-5" />
                   </button>
                 ) : (
                   <button
                     onClick={handleSend}
                     disabled={isLoading || attachmentBusy || (!input.trim() && !attachment)}
                     title="إرسال"
-                    className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--inverse-bg)] text-[var(--inverse-text)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
+                    className="tool-capsule mb-1 h-11 w-11 shrink-0 bg-gradient-to-br from-emerald-400 via-teal-500 to-cyan-500 text-white shadow-[0_0_20px_rgba(52,211,153,0.55)] transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-30"
                   >
-                    <DuotoneSend className="h-4 w-4" />
+                    <DuotoneSend className="h-[22px] w-[22px]" />
                   </button>
                 )}
               </div>

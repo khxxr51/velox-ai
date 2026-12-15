@@ -45,7 +45,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
           }}
         >
           <img
-            src="icons/icon-192.png?v=83"
+            src="icons/icon-192.png?v=84"
             alt=""
             width={56}
             height={56}
