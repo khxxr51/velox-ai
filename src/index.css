@@ -150,7 +150,7 @@
 /* Solar icons (see src/components/VeloxIcon.tsx): silver at rest,
    electric blue when the toggle carries `velox-icon-active`. */
 .velox-solar-icon {
-  color: #94a3b8;
+  /* Color inherited: each button paints its icon (text-white, text-sky-400, ...). */
   vertical-align: middle;
   flex-shrink: 0;
 }

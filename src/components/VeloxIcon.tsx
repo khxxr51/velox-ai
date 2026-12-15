@@ -1,123 +1,125 @@
 import { Icon as IconifyIcon } from '@iconify/react';
 import type { IconifyIcon as IconifyIconType } from '@iconify/react';
-import AddCircleLinear from '@iconify/icons-solar/add-circle-linear';
-import ArrowDownLinear from '@iconify/icons-solar/arrow-down-linear';
-import RefreshLinear from '@iconify/icons-solar/refresh-linear';
-import BellLinear from '@iconify/icons-solar/bell-linear';
-import BellOffLinear from '@iconify/icons-solar/bell-off-linear';
-import BookLinear from '@iconify/icons-solar/book-linear';
-import BookBookmarkLinear from '@iconify/icons-solar/book-bookmark-linear';
-import CalendarMarkLinear from '@iconify/icons-solar/calendar-mark-linear';
-import CameraLinear from '@iconify/icons-solar/camera-linear';
-import ChartSquareLinear from '@iconify/icons-solar/chart-square-linear';
-import CheckCircleLinear from '@iconify/icons-solar/check-circle-linear';
-import CheckReadLinear from '@iconify/icons-solar/check-read-linear';
-import CodeSquareLinear from '@iconify/icons-solar/code-square-linear';
-import CopyLinear from '@iconify/icons-solar/copy-linear';
-import DownloadMinimalisticLinear from '@iconify/icons-solar/download-minimalistic-linear';
-import DocumentTextLinear from '@iconify/icons-solar/document-text-linear';
-import DocumentLinear from '@iconify/icons-solar/document-linear';
-import PlayLinear from '@iconify/icons-solar/play-linear';
-import GhostLinear from '@iconify/icons-solar/ghost-linear';
-import EarthLinear from '@iconify/icons-solar/earth-linear';
-import SquareAcademicCapLinear from '@iconify/icons-solar/square-academic-cap-linear';
-import GalleryWideLinear from '@iconify/icons-solar/gallery-wide-linear';
-import LightbulbLinear from '@iconify/icons-solar/lightbulb-linear';
-import LinkLinear from '@iconify/icons-solar/link-linear';
-import ClipboardListLinear from '@iconify/icons-solar/clipboard-list-linear';
-import LockLinear from '@iconify/icons-solar/lock-linear';
-import MagniferLinear from '@iconify/icons-solar/magnifer-linear';
-import MicrophoneLargeLinear from '@iconify/icons-solar/microphone-large-linear';
-import MoonLinear from '@iconify/icons-solar/moon-linear';
-import MoonStarsLinear from '@iconify/icons-solar/moon-stars-linear';
-import PaletteLinear from '@iconify/icons-solar/palette-linear';
-import PaperclipLinear from '@iconify/icons-solar/paperclip-linear';
-import PenNewSquareLinear from '@iconify/icons-solar/pen-new-square-linear';
-import PhoneCallingLinear from '@iconify/icons-solar/phone-calling-linear';
-import PlayCircleLinear from '@iconify/icons-solar/play-circle-linear';
-import PinLinear from '@iconify/icons-solar/pin-linear';
-import ShieldCheckLinear from '@iconify/icons-solar/shield-check-linear';
-import Logout2Linear from '@iconify/icons-solar/logout-2-linear';
-import StarsLinear from '@iconify/icons-solar/stars-linear';
-import StopLinear from '@iconify/icons-solar/stop-linear';
-import SunLinear from '@iconify/icons-solar/sun-linear';
-import ClockCircleLinear from '@iconify/icons-solar/clock-circle-linear';
-import TranslationLinear from '@iconify/icons-solar/translation-linear';
-import TrashBinTrashLinear from '@iconify/icons-solar/trash-bin-trash-linear';
-import UserLinear from '@iconify/icons-solar/user-linear';
-import VolumeLoudLinear from '@iconify/icons-solar/volume-loud-linear';
-import SettingsLinear from '@iconify/icons-solar/settings-linear';
-import Plain3Linear from '@iconify/icons-solar/plain-3-linear';
-import LetterLinear from '@iconify/icons-solar/letter-linear';
-import HamburgerMenuLinear from '@iconify/icons-solar/hamburger-menu-linear';
-import FlagLinear from '@iconify/icons-solar/flag-linear';
-import CloseCircleLinear from '@iconify/icons-solar/close-circle-linear';
-import UndoLeftRoundLinear from '@iconify/icons-solar/undo-left-round-linear';
-import BookmarkLinear from '@iconify/icons-solar/bookmark-linear';
-import RestartLinear from '@iconify/icons-solar/restart-linear';
+import AddCircleBold from '@iconify/icons-solar/add-circle-bold';
+import ArrowDownBold from '@iconify/icons-solar/arrow-down-bold';
+import RefreshBold from '@iconify/icons-solar/refresh-bold';
+import BellBold from '@iconify/icons-solar/bell-bold';
+import BellOffBold from '@iconify/icons-solar/bell-off-bold';
+import BookBold from '@iconify/icons-solar/book-bold';
+import BookBookmarkBold from '@iconify/icons-solar/book-bookmark-bold';
+import CalendarMarkBold from '@iconify/icons-solar/calendar-mark-bold';
+import CameraBold from '@iconify/icons-solar/camera-bold';
+import ChartSquareBold from '@iconify/icons-solar/chart-square-bold';
+import CheckCircleBold from '@iconify/icons-solar/check-circle-bold';
+import CheckReadBold from '@iconify/icons-solar/check-read-bold';
+import CodeSquareBold from '@iconify/icons-solar/code-square-bold';
+import CopyBold from '@iconify/icons-solar/copy-bold';
+import DownloadMinimalisticBold from '@iconify/icons-solar/download-minimalistic-bold';
+import DocumentTextBold from '@iconify/icons-solar/document-text-bold';
+import DocumentBold from '@iconify/icons-solar/document-bold';
+import PlayBold from '@iconify/icons-solar/play-bold';
+import GhostBold from '@iconify/icons-solar/ghost-bold';
+import EarthBold from '@iconify/icons-solar/earth-bold';
+import SquareAcademicCapBold from '@iconify/icons-solar/square-academic-cap-bold';
+import GalleryWideBold from '@iconify/icons-solar/gallery-wide-bold';
+import LightbulbBold from '@iconify/icons-solar/lightbulb-bold';
+import LinkBold from '@iconify/icons-solar/link-bold';
+import ClipboardListBold from '@iconify/icons-solar/clipboard-list-bold';
+import LockBold from '@iconify/icons-solar/lock-bold';
+import MagniferBold from '@iconify/icons-solar/magnifer-bold';
+import MicrophoneLargeBold from '@iconify/icons-solar/microphone-large-bold';
+import MoonBold from '@iconify/icons-solar/moon-bold';
+import MoonStarsBold from '@iconify/icons-solar/moon-stars-bold';
+import PaletteBold from '@iconify/icons-solar/palette-bold';
+import PaperclipBold from '@iconify/icons-solar/paperclip-bold';
+import PenNewSquareBold from '@iconify/icons-solar/pen-new-square-bold';
+import PhoneCallingBold from '@iconify/icons-solar/phone-calling-bold';
+import PlayCircleBold from '@iconify/icons-solar/play-circle-bold';
+import PinBold from '@iconify/icons-solar/pin-bold';
+import ShieldCheckBold from '@iconify/icons-solar/shield-check-bold';
+import Logout2Bold from '@iconify/icons-solar/logout-2-bold';
+import StarsBold from '@iconify/icons-solar/stars-bold';
+import StopBold from '@iconify/icons-solar/stop-bold';
+import SunBold from '@iconify/icons-solar/sun-bold';
+import ClockCircleBold from '@iconify/icons-solar/clock-circle-bold';
+import TranslationBold from '@iconify/icons-solar/translation-bold';
+import TrashBinTrashBold from '@iconify/icons-solar/trash-bin-trash-bold';
+import UserBold from '@iconify/icons-solar/user-bold';
+import VolumeLoudBold from '@iconify/icons-solar/volume-loud-bold';
+import SettingsBold from '@iconify/icons-solar/settings-bold';
+import Plain3BoldDuotone from '@iconify/icons-solar/plain-3-bold-duotone';
+import LetterBold from '@iconify/icons-solar/letter-bold';
+import HamburgerMenuBold from '@iconify/icons-solar/hamburger-menu-bold';
+import FlagBold from '@iconify/icons-solar/flag-bold';
+import CloseCircleBold from '@iconify/icons-solar/close-circle-bold';
+import UndoLeftRoundBold from '@iconify/icons-solar/undo-left-round-bold';
+import BookmarkBold from '@iconify/icons-solar/bookmark-bold';
+import RestartBold from '@iconify/icons-solar/restart-bold';
 
-// Solar geometric line identity: silver #94A3B8 at rest, electric blue #38BDF8
-// when active. The active state is class-driven (`velox-icon-active`) so any
-// toggle can light up without re-rendering a different glyph.
+// Solar bold identity: filled geometric glyphs that stay legible at small
+// sizes. Color is inherited from the parent button (text-white, text-sky-400,
+// text-amber-300, ...) — never forced here — so each control keeps the bright
+// tint its label already declares. The send plane uses bold-duotone so it
+// reads as a solid white paper plane on the electric gradient.
 export type VeloxIconType = IconifyIconType;
 
 export const VeloxIcons = {
-  Refresh: RefreshLinear,
-  Undo: UndoLeftRoundLinear,
-  Restart: RestartLinear,
-  ArrowDown: ArrowDownLinear,
-  Bell: BellLinear,
-  BellOff: BellOffLinear,
-  Book: BookLinear,
-  BookOpen: BookBookmarkLinear,
-  CalendarCheck: CalendarMarkLinear,
-  Camera: CameraLinear,
-  Chart: ChartSquareLinear,
-  Check: CheckReadLinear,
-  CheckCircle: CheckCircleLinear,
-  Code: CodeSquareLinear,
-  Copy: CopyLinear,
-  Download: DownloadMinimalisticLinear,
-  FileText: DocumentTextLinear,
-  File: DocumentLinear,
-  Play: PlayLinear,
-  Ghost: GhostLinear,
-  Globe: EarthLinear,
-  Study: SquareAcademicCapLinear,
-  Image: GalleryWideLinear,
-  Lightbulb: LightbulbLinear,
-  Link: LinkLinear,
-  ListChecks: ClipboardListLinear,
-  Lock: LockLinear,
-  Search: MagniferLinear,
-  Mic: MicrophoneLargeLinear,
-  Moon: MoonLinear,
-  MoonStars: MoonStarsLinear,
-  Palette: PaletteLinear,
-  Paperclip: PaperclipLinear,
-  Pencil: PenNewSquareLinear,
-  PhoneCall: PhoneCallingLinear,
-  PlayCircle: PlayCircleLinear,
-  Plus: AddCircleLinear,
-  Pin: PinLinear,
-  PinOff: BookmarkLinear,
-  Shield: ShieldCheckLinear,
-  SignOut: Logout2Linear,
-  Sparkle: StarsLinear,
-  Square: StopLinear,
-  Sun: SunLinear,
-  Timer: ClockCircleLinear,
-  Translate: TranslationLinear,
-  Trash: TrashBinTrashLinear,
-  User: UserLinear,
-  Speaker: VolumeLoudLinear,
-  Gear: SettingsLinear,
-  Send: Plain3Linear,
-  Envelope: LetterLinear,
-  Menu: HamburgerMenuLinear,
-  Flag: FlagLinear,
-  X: CloseCircleLinear,
-  CloseCircle: CloseCircleLinear,
+  Refresh: RefreshBold,
+  Undo: UndoLeftRoundBold,
+  Restart: RestartBold,
+  ArrowDown: ArrowDownBold,
+  Bell: BellBold,
+  BellOff: BellOffBold,
+  Book: BookBold,
+  BookOpen: BookBookmarkBold,
+  CalendarCheck: CalendarMarkBold,
+  Camera: CameraBold,
+  Chart: ChartSquareBold,
+  Check: CheckReadBold,
+  CheckCircle: CheckCircleBold,
+  Code: CodeSquareBold,
+  Copy: CopyBold,
+  Download: DownloadMinimalisticBold,
+  FileText: DocumentTextBold,
+  File: DocumentBold,
+  Play: PlayBold,
+  Ghost: GhostBold,
+  Globe: EarthBold,
+  Study: SquareAcademicCapBold,
+  Image: GalleryWideBold,
+  Lightbulb: LightbulbBold,
+  Link: LinkBold,
+  ListChecks: ClipboardListBold,
+  Lock: LockBold,
+  Search: MagniferBold,
+  Mic: MicrophoneLargeBold,
+  Moon: MoonBold,
+  MoonStars: MoonStarsBold,
+  Palette: PaletteBold,
+  Paperclip: PaperclipBold,
+  Pencil: PenNewSquareBold,
+  PhoneCall: PhoneCallingBold,
+  PlayCircle: PlayCircleBold,
+  Plus: AddCircleBold,
+  Pin: PinBold,
+  PinOff: BookmarkBold,
+  Shield: ShieldCheckBold,
+  SignOut: Logout2Bold,
+  Sparkle: StarsBold,
+  Square: StopBold,
+  Sun: SunBold,
+  Timer: ClockCircleBold,
+  Translate: TranslationBold,
+  Trash: TrashBinTrashBold,
+  User: UserBold,
+  Speaker: VolumeLoudBold,
+  Gear: SettingsBold,
+  Send: Plain3BoldDuotone,
+  Envelope: LetterBold,
+  Menu: HamburgerMenuBold,
+  Flag: FlagBold,
+  X: CloseCircleBold,
+  CloseCircle: CloseCircleBold,
 } as const;
 
 export function VeloxIcon({ icon, className }: { icon: VeloxIconType; className?: string }) {

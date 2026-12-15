@@ -1163,13 +1163,13 @@ function GoogleIcon({ size = 20 }: { size?: number }) {
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png?v=92"
+      src="icons/icon-192.png?v=93"
       alt=""
       aria-hidden="true"
       width={size}
       height={size}
       draggable={false}
-      className="shrink-0"
+      className="shrink-0 rounded-full object-contain"
       style={{ width: size, height: size }}
     />
   );
@@ -2611,7 +2611,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                   disabled={saving}
                   className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:opacity-60"
                 >
-                  {saving ? <Icon icon={CircleNotch} className="h-3.5 w-3.5 animate-spin" /> : <Icon icon={Plus} className="h-3.5 w-3.5" />}
+                  {saving ? <Icon icon={CircleNotch} className="h-3.5 w-3.5 animate-spin" /> : <Icon icon={Plus} className="h-4.5 w-4.5" />}
                   {saving ? 'جارٍ الإنشاء…' : 'إنشاء المهمة'}
                 </button>
                 {/* Inline failure surface: the modal-level banner can sit above the fold on
@@ -2653,14 +2653,14 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
 
                     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[var(--text-dim)]">
                       <span className="inline-flex items-center gap-1">
-                        <Icon icon={ArrowClockwise} className="h-3 w-3" /> آخر تشغيل: {formatTaskTime(task.last_run_at)}
+                        <Icon icon={ArrowClockwise} className="h-4 w-4" /> آخر تشغيل: {formatTaskTime(task.last_run_at)}
                       </span>
                       <span className="inline-flex items-center gap-1">
-                        <Icon icon={Timer} className="h-3 w-3" /> القادم: {task.is_active ? formatTaskTime(task.next_run_at) : 'موقوفة'}
+                        <Icon icon={Timer} className="h-4 w-4" /> القادم: {task.is_active ? formatTaskTime(task.next_run_at) : 'موقوفة'}
                       </span>
                       {task.webhook_url && (
                         <span className="inline-flex items-center gap-1" title={task.webhook_url}>
-                          <Icon icon={Link} className="h-3 w-3" /> Webhook{task.last_webhook_status ? ` (${task.last_webhook_status})` : ''}
+                          <Icon icon={Link} className="h-4 w-4" /> Webhook{task.last_webhook_status ? ` (${task.last_webhook_status})` : ''}
                         </span>
                       )}
                     </div>
@@ -2680,7 +2680,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                             onClick={() => void copyResult(task)}
                             className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]"
                           >
-                            {copiedId === task.id ? <Icon icon={Check} className="h-3 w-3 text-[#38BDF8]" /> : <Icon icon={Copy} className="h-3 w-3" />}
+                            {copiedId === task.id ? <Icon icon={Check} className="h-3 w-3 text-[#38BDF8]" /> : <Icon icon={Copy} className="h-4 w-4" />}
                             {copiedId === task.id ? 'تم النسخ' : 'نسخ'}
                           </button>
                         </div>
@@ -2705,7 +2705,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                                 onClick={() => void copyImage(task)}
                                 className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] px-2 py-1 text-[10px] text-[var(--text-soft)] hover:bg-[var(--bg-elev)]"
                               >
-                                {copiedId === `img-${task.id}` ? <Icon icon={Check} className="h-3 w-3 text-[#38BDF8]" /> : <Icon icon={Copy} className="h-3 w-3" />}
+                                {copiedId === `img-${task.id}` ? <Icon icon={Check} className="h-3 w-3 text-[#38BDF8]" /> : <Icon icon={Copy} className="h-4 w-4" />}
                                 {copiedId === `img-${task.id}` ? 'تم النسخ' : 'نسخ الصورة'}
                               </button>
                               <a
@@ -2713,7 +2713,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                                 download={`velox-task-${task.id}.png`}
                                 className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] px-2 py-1 text-[10px] text-[var(--text-soft)] hover:bg-[var(--bg-elev)]"
                               >
-                                <Icon icon={DownloadSimple} className="h-3 w-3" /> تنزيل
+                                <Icon icon={DownloadSimple} className="h-4 w-4" /> تنزيل
                               </a>
                             </div>
                           </div>
@@ -2723,7 +2723,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                             onClick={() => void loadDetail(task.id)}
                             className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] px-2 py-1 text-[10px] text-[var(--text-soft)] hover:bg-[var(--bg-elev)]"
                           >
-                            <Icon icon={ImageIcon} className="h-3 w-3" /> عرض صورة آخر نتيجة
+                            <Icon icon={ImageIcon} className="h-4 w-4" /> عرض صورة آخر نتيجة
                           </button>
                         )}
                       </div>
@@ -2736,7 +2736,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                         disabled={running || !task.is_active}
                         className="inline-flex items-center gap-1 rounded-lg bg-[#2563EB] px-2.5 py-1 text-[10px] font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:opacity-50"
                       >
-                        {running ? <Icon icon={CircleNotch} className="h-3 w-3 animate-spin" /> : <Icon icon={Play} className="h-3 w-3" />}
+                        {running ? <Icon icon={CircleNotch} className="h-3 w-3 animate-spin" /> : <Icon icon={Play} className="h-4 w-4" />}
                         {running ? 'جارٍ التشغيل…' : 'تشغيل الآن'}
                       </button>
                       <button
@@ -2744,14 +2744,14 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                         onClick={() => void toggleActive(task)}
                         className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] px-2.5 py-1 text-[10px] text-[var(--text-soft)] hover:bg-[var(--bg-elev)]"
                       >
-                        <Icon icon={ArrowClockwise} className="h-3 w-3" /> {task.is_active ? 'إيقاف' : 'تفعيل'}
+                        <Icon icon={ArrowClockwise} className="h-4 w-4" /> {task.is_active ? 'إيقاف' : 'تفعيل'}
                       </button>
                       <button
                         type="button"
                         onClick={() => void deleteTask(task)}
                         className="mr-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[10px] text-red-500 hover:bg-red-500/10 dark:text-red-400"
                       >
-                        <Icon icon={Trash} className="h-3 w-3" /> حذف
+                        <Icon icon={Trash} className="h-4 w-4" /> حذف
                       </button>
                     </div>
                   </div>
@@ -4890,7 +4890,7 @@ export default function App() {
           {vaultError && <p className="text-xs text-red-500 dark:text-red-400">{vaultError}</p>}
           {pinLockRemaining > 0 && (
             <p className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
-              <Icon icon={Lock} className="h-3.5 w-3.5" /> الإدخال مقفل — انتظر {pinLockRemaining} ثانية.
+              <Icon icon={Lock} className="h-4.5 w-4.5" /> الإدخال مقفل — انتظر {pinLockRemaining} ثانية.
             </p>
           )}
           <button
@@ -4957,7 +4957,7 @@ export default function App() {
             )}
             {loginLockRemaining > 0 && (
               <p className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
-                <Icon icon={Lock} className="h-3.5 w-3.5" /> الدخول مقفل — انتظر {loginLockRemaining} ثانية.
+                <Icon icon={Lock} className="h-4.5 w-4.5" /> الدخول مقفل — انتظر {loginLockRemaining} ثانية.
               </p>
             )}
             <button
@@ -5000,7 +5000,7 @@ export default function App() {
           />
           {pinLockRemaining > 0 && (
             <p className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
-              <Icon icon={Lock} className="h-3.5 w-3.5" /> الإدخال مقفل — انتظر {pinLockRemaining} ثانية.
+              <Icon icon={Lock} className="h-4.5 w-4.5" /> الإدخال مقفل — انتظر {pinLockRemaining} ثانية.
             </p>
           )}
           <div className="flex gap-2">
@@ -5048,13 +5048,13 @@ export default function App() {
       )}
       <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex" onClick={(e) => e.stopPropagation()}>
         <button title="إعادة تسمية" onClick={() => { setRenamingId(s.id); setRenameValue(s.title); }} className="rounded p-1 text-[var(--text-muted)] opacity-70 hover:opacity-100">
-          <Icon icon={PencilSimple} className="h-3.5 w-3.5" />
+          <Icon icon={PencilSimple} className="h-4.5 w-4.5" />
         </button>
         <button title={s.pinned ? 'إلغاء التثبيت' : 'تثبيت'} onClick={() => updateCurrentUser((u) => ({ ...u, sessions: u.sessions.map((x) => (x.id === s.id ? { ...x, pinned: !x.pinned } : x)) }))} className="rounded p-1 text-[var(--text-muted)] opacity-70 hover:opacity-100">
-          {s.pinned ? <Icon icon={PushPinSlash} className="h-3.5 w-3.5" /> : <Icon icon={PushPin} className="h-3.5 w-3.5" />}
+          {s.pinned ? <Icon icon={PushPinSlash} className="h-4.5 w-4.5" /> : <Icon icon={PushPin} className="h-4.5 w-4.5" />}
         </button>
         <button title="حذف" onClick={() => { if (activeSessionId === s.id) setActiveSessionId(null); updateCurrentUser((u) => ({ ...u, sessions: u.sessions.filter((x) => x.id !== s.id) })); }} className="rounded p-1 text-[var(--text-muted)] opacity-70 hover:text-red-500 hover:opacity-100">
-          <Icon icon={Trash} className="h-3.5 w-3.5" />
+          <Icon icon={Trash} className="h-4.5 w-4.5" />
         </button>
       </div>
     </div>
@@ -5172,7 +5172,7 @@ export default function App() {
             onClick={() => { setShowLogoutConfirm(true); setSidebarOpen(false); }}
             className="inline-flex w-full items-center gap-1.5 rounded-lg px-3 py-1.5 text-left text-xs text-red-500 dark:text-red-400 transition-colors hover:bg-red-500/10"
           >
-            <Icon icon={SignOut} className="h-3.5 w-3.5" /> تسجيل الخروج
+            <Icon icon={SignOut} className="h-4.5 w-4.5" /> تسجيل الخروج
           </button>
         </div>
       </aside>
@@ -5220,7 +5220,7 @@ export default function App() {
                       : 'border-transparent text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
                   }`}
                 >
-                  <Icon icon={PersonaIcon} className="h-3.5 w-3.5" />
+                  <Icon icon={PersonaIcon} className="h-4.5 w-4.5" />
                   {persona.label}
                 </button>
               );
@@ -5295,13 +5295,13 @@ export default function App() {
                                     onClick={() => pinImageForEdit(m.image!)}
                                     className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#2563EB] px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8]"
                                   >
-                                    <Icon icon={PencilSimple} className="h-3.5 w-3.5" /> عدّل هذه الصورة
+                                    <Icon icon={PencilSimple} className="h-4.5 w-4.5" /> عدّل هذه الصورة
                                   </button>
                                   <button
                                     onClick={() => downloadImage(m.image!, `velox-image-${m.id}`)}
                                     className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--inverse-bg)] px-2.5 py-1 text-xs font-semibold text-[var(--inverse-text)] transition-colors hover:opacity-90"
                                   >
-                                    <Icon icon={DownloadSimple} className="h-3.5 w-3.5" /> تحميل
+                                    <Icon icon={DownloadSimple} className="h-4.5 w-4.5" /> تحميل
                                   </button>
                                 </div>
                               </div>
@@ -5323,29 +5323,29 @@ export default function App() {
                               </>
                             ) : (
                               <>
-                                <Icon icon={Copy} className="h-3.5 w-3.5" /> نسخ
+                                <Icon icon={Copy} className="h-4.5 w-4.5" /> نسخ
                               </>
                             )}
                           </MsgAction>
                           <MsgAction onClick={() => toggleSpeak(m)} title={speakingId === m.id ? 'إيقاف القراءة' : 'قراءة الرد صوتياً'}>
                             {speakingId === m.id ? (
                               <>
-                                <Icon icon={Square} className="h-3.5 w-3.5" /> إيقاف
+                                <Icon icon={Square} className="h-4.5 w-4.5" /> إيقاف
                               </>
                             ) : (
                               <>
-                                <Icon icon={SpeakerHigh} className="h-3.5 w-3.5" /> استماع
+                                <Icon icon={SpeakerHigh} className="h-4.5 w-4.5" /> استماع
                               </>
                             )}
                           </MsgAction>
                           <MsgAction onClick={() => regenerate(m.id)} title="إعادة التوليد">
-                            <Icon icon={ArrowCounterClockwise} className="h-3.5 w-3.5" /> إعادة
+                            <Icon icon={ArrowCounterClockwise} className="h-4.5 w-4.5" /> إعادة
                           </MsgAction>
                           <MsgAction
                             onClick={() => { if (!reportedIds.has(m.id)) setReportTarget(m); }}
                             title={reportedIds.has(m.id) ? 'تم الإبلاغ عن هذا المحتوى' : 'إبلاغ عن محتوى مسيء'}
                           >
-                            <Icon icon={Flag} className="h-3.5 w-3.5" /> {reportedIds.has(m.id) ? 'بُلّغ عنه' : 'إبلاغ'}
+                            <Icon icon={Flag} className="h-4.5 w-4.5" /> {reportedIds.has(m.id) ? 'بُلّغ عنه' : 'إبلاغ'}
                           </MsgAction>
                         </div>
                       </div>
@@ -5362,7 +5362,7 @@ export default function App() {
                         <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--text-muted)]" />
                       </span>
                       <span className={`inline-flex items-center gap-1.5 animate-pulse ${statusText.includes('الإنترنت') ? 'text-[#0284C7] dark:text-[#7DD3FC]' : ''}`}>
-                        {statusText.includes('الإنترنت') && <Icon icon={Globe} className="h-3.5 w-3.5" />}
+                        {statusText.includes('الإنترنت') && <Icon icon={Globe} className="h-4.5 w-4.5" />}
                         {statusText || 'يفكر...'}
                       </span>
                     </div>
@@ -5390,7 +5390,7 @@ export default function App() {
             {!isLoading && (attachment || input.trim().length >= 400) && (
               <div className="mb-2 flex flex-wrap items-center gap-1.5">
                 <span className="inline-flex items-center gap-1 px-1 text-[11px] text-[var(--text-dim)]">
-                  <Icon icon={Sparkle} className="h-3 w-3" /> إجراءات سريعة
+                  <Icon icon={Sparkle} className="h-4 w-4" /> إجراءات سريعة
                 </span>
                 {SMART_ACTIONS.map((action) => {
                   const ActionIcon = action.icon;
@@ -5400,7 +5400,7 @@ export default function App() {
                       onClick={() => void runSmartAction(action)}
                       className="inline-flex items-center gap-1 rounded-full border border-sky-400/30 bg-sky-400/10 px-2.5 py-1 text-[11px] text-[#0284C7] dark:text-[#7DD3FC] transition-colors hover:bg-sky-400/25"
                     >
-                      <Icon icon={ActionIcon} className="h-3 w-3" /> {action.label}
+                      <Icon icon={ActionIcon} className="h-4 w-4" /> {action.label}
                     </button>
                   );
                 })}
@@ -5415,7 +5415,7 @@ export default function App() {
               <div className="mb-2 flex flex-col gap-1.5 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elev-2)] px-2.5 py-2 shadow-lg shadow-black/10">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="inline-flex shrink-0 items-center gap-1 px-1 text-[11px] text-[var(--text-muted)]">
-                    <Icon icon={ImageIcon} className="h-3 w-3" /> المقاس
+                    <Icon icon={ImageIcon} className="h-4 w-4" /> المقاس
                   </span>
                   {IMAGE_SIZES.map((size) => (
                     <button
@@ -5434,7 +5434,7 @@ export default function App() {
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-color)] pt-1.5">
                   <span className="inline-flex shrink-0 items-center gap-1 px-1 text-[11px] text-[var(--text-muted)]">
-                    <Icon icon={Palette} weight="bold" className="h-3 w-3" /> النمط
+                    <Icon icon={Palette} weight="bold" className="h-4 w-4" /> النمط
                   </span>
                   {IMAGE_STYLES.map((style) => (
                     <button
@@ -5453,7 +5453,7 @@ export default function App() {
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-color)] pt-1.5">
                   <span className="inline-flex shrink-0 items-center gap-1 px-1 text-[11px] text-[var(--text-muted)]">
-                    <Icon icon={Sparkle} className="h-3 w-3" /> المحرك
+                    <Icon icon={Sparkle} className="h-4 w-4" /> المحرك
                   </span>
                   {IMAGE_MODELS.map((model) => (
                     <button
@@ -5486,13 +5486,13 @@ export default function App() {
                   </div>
                 ) : attachment.isPdf ? (
                   <div className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-3 py-2 text-xs text-[var(--text-main)]">
-                    <Icon icon={FileText} weight="bold" className="h-3.5 w-3.5" /> {attachment.name}
+                    <Icon icon={FileText} weight="bold" className="h-4.5 w-4.5" /> {attachment.name}
                   </div>
                 ) : (
                   <img src={attachment.dataUrl} alt="معاينة المرفق" className="h-16 w-16 rounded-xl border border-[var(--border-color)] object-cover" />
                 )}
                 <button onClick={() => setAttachment(null)} title="إلغاء المرفق" className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--bg-elev)] text-[var(--text-soft)] hover:bg-[var(--bg-hover)]">
-                  <Icon icon={X} className="h-3.5 w-3.5" />
+                  <Icon icon={X} className="h-4.5 w-4.5" />
                 </button>
               </div>
             )}
@@ -5510,7 +5510,7 @@ export default function App() {
                   }`}
                 >
                   <span className={`h-1.5 w-1.5 rounded-full ${webSearch ? 'animate-pulse bg-[#38BDF8]' : 'bg-gray-500'}`} />
-                  <Icon icon={Globe} className="h-3.5 w-3.5" />
+                  <Icon icon={Globe} className="h-4.5 w-4.5" />
                   بحث الويب
                 </button>
                 {isLoading && statusText.includes('الإنترنت') ? (
@@ -5664,7 +5664,7 @@ export default function App() {
                             onClick={() => void downloadImage(img.src, `velox-gallery-${img.id}`)}
                             className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-[var(--inverse-bg)] py-1 text-[10px] font-semibold text-[var(--inverse-text)] transition-colors hover:opacity-90"
                           >
-                            <Icon icon={DownloadSimple} className="h-3 w-3" /> تحميل
+                            <Icon icon={DownloadSimple} className="h-4 w-4" /> تحميل
                           </button>
                           <button
                             onClick={() => void copyPrompt(img.prompt, img.id)}
@@ -5672,11 +5672,11 @@ export default function App() {
                           >
                             {copiedId === img.id ? (
                               <>
-                                <Icon icon={Check} className="h-3 w-3" /> تم النسخ
+                                <Icon icon={Check} className="h-4 w-4" /> تم النسخ
                               </>
                             ) : (
                               <>
-                                <Icon icon={Copy} className="h-3 w-3" /> البرومبت
+                                <Icon icon={Copy} className="h-4 w-4" /> البرومبت
                               </>
                             )}
                           </button>
@@ -5795,13 +5795,13 @@ export default function App() {
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600/20 px-3 py-1.5 text-xs text-blue-600 dark:text-blue-300 hover:bg-blue-600/30"
               >
-                <Icon icon={DownloadSimple} className="h-3.5 w-3.5" /> تصدير نسخة
+                <Icon icon={DownloadSimple} className="h-4.5 w-4.5" /> تصدير نسخة
               </button>
               <button
                 onClick={() => { if (confirm('حذف كل السجل؟')) { setActiveSessionId(null); updateCurrentUser((u) => ({ ...u, sessions: [] })); } }}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-red-600/20 px-3 py-1.5 text-xs text-red-500 dark:text-red-300 hover:bg-red-600/30"
               >
-                <Icon icon={Trash} className="h-3.5 w-3.5" /> حذف السجل
+                <Icon icon={Trash} className="h-4.5 w-4.5" /> حذف السجل
               </button>
               <button onClick={() => setSettingsOpen(false)} className="mr-auto rounded-lg bg-[#2563EB] px-4 py-1.5 text-xs text-white hover:bg-[#1D4ED8]">تم</button>
             </div>
@@ -6021,7 +6021,7 @@ export default function App() {
             <Icon icon={XCircle} className="h-4 w-4 shrink-0" />
             <span className="flex-1">{saveError}</span>
             <button onClick={() => setSaveError('')} className="shrink-0 rounded p-0.5 opacity-60 hover:opacity-100">
-              <Icon icon={X} className="h-3.5 w-3.5" />
+              <Icon icon={X} className="h-4.5 w-4.5" />
             </button>
           </div>
         </div>
