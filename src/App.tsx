@@ -1171,7 +1171,7 @@ function GoogleIcon({ size = 20 }: { size?: number }) {
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png?v=90"
+      src="icons/icon-192.png?v=91"
       alt=""
       aria-hidden="true"
       width={size}
