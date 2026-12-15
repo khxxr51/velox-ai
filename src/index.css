@@ -112,6 +112,7 @@
     background-color: var(--bg-main);
     color: var(--text-main);
     letter-spacing: 0.005em;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 }
 

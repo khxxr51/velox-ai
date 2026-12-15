@@ -1033,7 +1033,7 @@ function proxyErrorMessage(data: AuthSessionPayload | null, status: number): str
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png?v=84"
+      src="icons/icon-192.png?v=85"
       alt=""
       aria-hidden="true"
       width={size}
@@ -2742,6 +2742,9 @@ export default function App() {
   useEffect(() => {
     if (!vaultReady || vaultLocked || !currentUser) return;
     if (currentUser.settings.pinCode && !isUnlocked) return;
+    // Never overwrite the sealed vault with a fresh empty account before the
+    // initial cloud fetch settles — that erased chats after re-login.
+    if (!cloudReadyRef.current.has(currentUser.id)) return;
     const snapshot = accounts;
     const pin = vaultPinRef.current;
     writeVaultMeta({ pinRequired: pin !== '' });
@@ -3081,8 +3084,29 @@ export default function App() {
       payload = JSON.stringify(sessions);
     }
     if (payload.length > CLOUD_CHAT_ROW_LIMIT * 4) {
-      console.warn('[auth-proxy] chats payload too large to sync');
-      return;
+      // Text is still too large even without images: keep the newest sessions
+      // instead of silently refusing the whole sync (local vault keeps everything).
+      const stripped = sessions.map((session) => ({
+        ...session,
+        messages: session.messages.map((message) => (message.image ? { ...message, image: undefined } : message)),
+      }));
+      let trimmed = '';
+      const kept: ChatSession[] = [];
+      for (const session of stripped) {
+        const candidate = [...kept, session];
+        const candidateJson = JSON.stringify(candidate);
+        if (candidateJson.length > CLOUD_CHAT_ROW_LIMIT * 4) break;
+        kept.push(session);
+        trimmed = candidateJson;
+      }
+      if (kept.length > 0) {
+        sessions = kept;
+        payload = trimmed;
+        console.warn('[auth-proxy] chats payload trimmed to newest sessions for cloud sync');
+      } else {
+        console.warn('[auth-proxy] chats payload too large to sync');
+        return;
+      }
     }
     const { ok, data } = await callAuthProxy<{ error?: string }>(
       {
@@ -3101,11 +3125,41 @@ export default function App() {
     const metaName = typeof user.user_metadata?.username === 'string' ? user.user_metadata.username : '';
     const displayName =
       sanitizeText(metaName || (user.email || '').split('@')[0] || 'مستخدم').trim().slice(0, 64) || 'مستخدم';
-    setAccounts((prev) =>
-      prev.some((account) => account.id === user.id)
-        ? prev
-        : [...prev, { id: user.id, name: displayName, settings: { ...DEFAULT_SETTINGS }, sessions: [] }],
-    );
+    // Restore this account's sealed-vault copy synchronously when possible so
+    // re-login after sign-out never starts from an empty session list. The
+    // vault is AES-GCM sealed, so only a no-PIN payload can be read here
+    // without blocking; PIN vaults restore on unlock, and the cloud fetch
+    // below merges by session id either way.
+    let restored: UserAccount | null = null;
+    try {
+      const raw = safeStorageGet(STORAGE_KEY);
+      if (raw && !isEncrypted(raw)) {
+        const parsed = JSON.parse(raw) as UserAccount[];
+        restored = Array.isArray(parsed) ? (parsed.find((a) => a.id === user.id) ?? null) : null;
+      }
+    } catch {}
+    if (!restored) {
+      void (async () => {
+        try {
+          const raw = safeStorageGet(STORAGE_KEY);
+          if (!raw) return;
+          const decoded = await decryptJson<UserAccount[]>(raw, vaultPinRef.current);
+          if (!Array.isArray(decoded)) return;
+          const found = decoded.find((a) => a.id === user.id);
+          if (!found) return;
+          setAccounts((prev) =>
+            prev.some((account) => account.id === user.id && account.sessions.length > 0)
+              ? prev
+              : prev.map((account) => (account.id === user.id ? { ...account, settings: { ...DEFAULT_SETTINGS, ...(account.settings || {}) }, sessions: mergeSessions(account.sessions, found.sessions) } : account)),
+          );
+        } catch {}
+      })();
+    }
+    setAccounts((prev) => {
+      if (prev.some((account) => account.id === user.id)) return prev;
+      const base: UserAccount = restored ?? { id: user.id, name: displayName, settings: { ...DEFAULT_SETTINGS }, sessions: [] };
+      return [...prev, { ...base, name: base.name || displayName, settings: { ...DEFAULT_SETTINGS, ...(base.settings || {}) } }];
+    });
     setActiveUserId(user.id);
     // Always land on an empty new chat at startup: loading local/cloud chats must never
     // auto-select a saved session. Manual sidebar selection stays the only way back in.
@@ -4659,7 +4713,7 @@ export default function App() {
   );
 
   return (
-    <div dir="rtl" className="flex h-screen overflow-hidden bg-[var(--bg-main)] text-[var(--text-main)]">
+    <div dir="rtl" className="flex h-dvh overflow-hidden bg-[var(--bg-main)] text-[var(--text-main)]">
       {sidebarOpen && <div className="fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => setSidebarOpen(false)} />}
       <aside className={`fixed inset-y-0 right-0 z-40 flex w-[260px] flex-col bg-[var(--bg-panel)]/95 backdrop-blur-xl transition-transform duration-300 ease-out md:static md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : 'translate-x-full md:translate-x-0'}`}>
         <div className="flex items-center gap-2 px-4 pb-1 pt-4">
@@ -5110,95 +5164,99 @@ export default function App() {
                 ) : null}
               </div>
             )}
-            <div className="composer-glow px-3 py-2.5">
-              <div className="flex items-end gap-1.5">
-                <button
-                  onClick={() => fileInputRef.current?.click()}
-                  title="إرفاق صورة أو مستند (PDF, DOCX, TXT, CSV...)"
-                  className="tool-capsule mb-1 h-10 w-10 shrink-0 bg-sky-500/15 text-sky-400 shadow-[0_0_14px_rgba(56,189,248,0.25)] transition-colors hover:bg-sky-500/25"
-                >
-                  <DuotoneAttach className="h-[22px] w-[22px]" />
-                </button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept={`image/*,${Array.from(DOC_EXTENSIONS).map((ext) => `.${ext}`).join(',')}`}
-                  onChange={handleFileSelect}
-                  className="hidden"
-                />
-                <button
-                  onClick={() => setPromptLibOpen(true)}
-                  title="مكتبة القوالب والبرومبتات"
-                  className="tool-capsule mb-1 h-10 w-10 shrink-0 bg-cyan-500/15 text-cyan-300 shadow-[0_0_14px_rgba(34,211,238,0.22)] transition-colors hover:bg-cyan-500/25"
-                >
-                  <Icon icon={BookOpen} weight="fill" className="h-[22px] w-[22px]" />
-                </button>
-                <button
-                  onClick={() => setImageMode((v) => !v)}
-                  title={imageMode ? 'وضع إنشاء الصور مفعّل' : 'تبديل إنشاء صورة'}
-                  className={`tool-capsule mb-1 h-10 px-3 text-violet-300 shadow-[0_0_16px_rgba(167,139,250,0.35)] transition-colors ${
-                    imageMode ? 'bg-violet-500/35' : 'bg-violet-500/15 hover:bg-violet-500/25'
-                  }`}
-                >
-                  <DuotoneImage className="h-[22px] w-[22px]" />
-                </button>
-                <button
-                  onClick={enhanceInputPrompt}
-                  disabled={enhancing || !input.trim()}
-                  title={enhancing ? 'جارٍ تحسين البرومبت...' : 'تحسين البرومبت بالذكاء الاصطناعي'}
-                  className={`tool-capsule mb-1 h-10 w-10 shrink-0 transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                    enhancing ? 'animate-pulse bg-amber-500/30 text-amber-300 shadow-[0_0_16px_rgba(245,158,11,0.4)]' : 'bg-amber-500/15 text-amber-300 shadow-[0_0_14px_rgba(245,158,11,0.22)] hover:bg-amber-500/25'
-                  }`}
-                >
-                  <Icon icon={Sparkle} weight="fill" className="h-[22px] w-[22px]" />
-                </button>
-                <textarea
-                  ref={textareaRef}
-                  rows={1}
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      void handleSend();
-                    }
-                  }}
-                  onPaste={handlePaste}
-                  placeholder={imageMode ? 'صف الصورة التي تريد إنشاءها...' : 'اكتب رسالة إلى Velox AI...'}
-                  className="max-h-48 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-relaxed text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none"
-                />
-                <button
-                  onClick={toggleDictation}
-                  title={dictating ? 'إيقاف الإملاء الصوتي' : 'إملاء صوتي'}
-                  className={`tool-capsule mb-1 h-10 w-10 shrink-0 transition-colors ${dictating ? 'bg-red-500/30 text-red-300 shadow-[0_0_16px_rgba(239,68,68,0.4)]' : 'bg-amber-500/15 text-amber-300 shadow-[0_0_14px_rgba(245,158,11,0.22)] hover:bg-amber-500/25'}`}
-                >
-                  {dictating ? <Icon icon={Square} weight="fill" className="h-5 w-5" /> : <DuotoneMic className="h-[22px] w-[22px]" />}
-                </button>
-                <button
-                  onClick={() => { stopSpeaking(); setSpeakingId(null); setLiveOpen(true); }}
-                  title="محادثة صوتية مباشرة"
-                  className="tool-capsule mb-1 h-10 w-10 shrink-0 bg-emerald-500/15 text-emerald-300 shadow-[0_0_14px_rgba(16,185,129,0.25)] transition-colors hover:bg-emerald-500/25"
-                >
-                  <Icon icon={PhoneCall} weight="fill" className="h-[22px] w-[22px]" />
-                </button>
-                {revealingId ? (
+            <div className="composer-glow px-3 pb-2.5 pt-3 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept={`image/*,${Array.from(DOC_EXTENSIONS).map((ext) => `.${ext}`).join(',')}`}
+                onChange={handleFileSelect}
+                className="hidden"
+              />
+              <textarea
+                ref={textareaRef}
+                rows={2}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void handleSend();
+                  }
+                }}
+                onPaste={handlePaste}
+                placeholder={imageMode ? 'صف الصورة التي تريد إنشاءها...' : 'اكتب رسالة إلى Velox AI...'}
+                className="max-h-48 min-h-[3.25rem] w-full resize-none bg-transparent px-1.5 py-2 text-[16px] leading-relaxed text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none"
+              />
+              <div className="mt-1.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
                   <button
-                    onClick={stopReveal}
-                    title="إيقاف العرض"
-                    className="tool-capsule mb-1 h-10 w-10 shrink-0 bg-red-600 text-white shadow-[0_0_18px_rgba(239,68,68,0.5)] transition-colors hover:bg-red-500"
+                    onClick={() => fileInputRef.current?.click()}
+                    title="إرفاق صورة أو مستند (PDF, DOCX, TXT, CSV...)"
+                    className="tool-capsule h-10 w-10 shrink-0 bg-sky-500/15 text-sky-400 shadow-[0_0_14px_rgba(56,189,248,0.25)] transition-colors hover:bg-sky-500/25"
                   >
-                    <Icon icon={Square} weight="fill" className="h-5 w-5" />
+                    <DuotoneAttach className="h-[22px] w-[22px]" />
                   </button>
-                ) : (
                   <button
-                    onClick={handleSend}
-                    disabled={isLoading || attachmentBusy || (!input.trim() && !attachment)}
-                    title="إرسال"
-                    className="tool-capsule mb-1 h-11 w-11 shrink-0 bg-gradient-to-br from-emerald-400 via-teal-500 to-cyan-500 text-white shadow-[0_0_20px_rgba(52,211,153,0.55)] transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-30"
+                    onClick={() => setPromptLibOpen(true)}
+                    title="مكتبة القوالب والبرومبتات"
+                    className="tool-capsule h-10 w-10 shrink-0 bg-cyan-500/15 text-cyan-300 shadow-[0_0_14px_rgba(34,211,238,0.22)] transition-colors hover:bg-cyan-500/25"
                   >
-                    <DuotoneSend className="h-[22px] w-[22px]" />
+                    <Icon icon={BookOpen} weight="fill" className="h-[22px] w-[22px]" />
                   </button>
-                )}
+                  <button
+                    onClick={() => setImageMode((v) => !v)}
+                    title={imageMode ? 'وضع إنشاء الصور مفعّل' : 'تبديل إنشاء صورة'}
+                    className={`tool-capsule h-10 px-3 text-violet-300 shadow-[0_0_16px_rgba(167,139,250,0.35)] transition-colors ${
+                      imageMode ? 'bg-violet-500/35' : 'bg-violet-500/15 hover:bg-violet-500/25'
+                    }`}
+                  >
+                    <DuotoneImage className="h-[22px] w-[22px]" />
+                  </button>
+                  <button
+                    onClick={enhanceInputPrompt}
+                    disabled={enhancing || !input.trim()}
+                    title={enhancing ? 'جارٍ تحسين البرومبت...' : 'تحسين البرومبت بالذكاء الاصطناعي'}
+                    className={`tool-capsule h-10 w-10 shrink-0 transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                      enhancing ? 'animate-pulse bg-amber-500/30 text-amber-300 shadow-[0_0_16px_rgba(245,158,11,0.4)]' : 'bg-amber-500/15 text-amber-300 shadow-[0_0_14px_rgba(245,158,11,0.22)] hover:bg-amber-500/25'
+                    }`}
+                  >
+                    <Icon icon={Sparkle} weight="fill" className="h-[22px] w-[22px]" />
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={toggleDictation}
+                    title={dictating ? 'إيقاف الإملاء الصوتي' : 'إملاء صوتي'}
+                    className={`tool-capsule h-10 w-10 shrink-0 transition-colors ${dictating ? 'bg-red-500/30 text-red-300 shadow-[0_0_16px_rgba(239,68,68,0.4)]' : 'bg-amber-500/15 text-amber-300 shadow-[0_0_14px_rgba(245,158,11,0.22)] hover:bg-amber-500/25'}`}
+                  >
+                    {dictating ? <Icon icon={Square} weight="fill" className="h-5 w-5" /> : <DuotoneMic className="h-[22px] w-[22px]" />}
+                  </button>
+                  <button
+                    onClick={() => { stopSpeaking(); setSpeakingId(null); setLiveOpen(true); }}
+                    title="محادثة صوتية مباشرة"
+                    className="tool-capsule h-10 w-10 shrink-0 bg-emerald-500/15 text-emerald-300 shadow-[0_0_14px_rgba(16,185,129,0.25)] transition-colors hover:bg-emerald-500/25"
+                  >
+                    <Icon icon={PhoneCall} weight="fill" className="h-[22px] w-[22px]" />
+                  </button>
+                  {revealingId ? (
+                    <button
+                      onClick={stopReveal}
+                      title="إيقاف العرض"
+                      className="tool-capsule h-10 w-10 shrink-0 bg-red-600 text-white shadow-[0_0_18px_rgba(239,68,68,0.5)] transition-colors hover:bg-red-500"
+                    >
+                      <Icon icon={Square} weight="fill" className="h-5 w-5" />
+                    </button>
+                  ) : (
+                    <button
+                      onClick={handleSend}
+                      disabled={isLoading || attachmentBusy || (!input.trim() && !attachment)}
+                      title="إرسال"
+                      className="tool-capsule h-11 w-11 shrink-0 bg-gradient-to-br from-emerald-400 via-teal-500 to-cyan-500 text-white shadow-[0_0_20px_rgba(52,211,153,0.55)] transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-30"
+                    >
+                      <DuotoneSend className="h-[22px] w-[22px]" />
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
             <p className="mt-2 text-center text-[11px] text-[var(--text-dim)]">Velox AI قد يرتكب أخطاء. تحقّق من المعلومات المهمة.</p>
