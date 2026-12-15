@@ -193,3 +193,37 @@ svg[class*="phosphor"],
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Mobile Compact Layout (v86): screens <640px get denser spacing so chat
+   reading area wins; desktop at >=640px keeps the spacious sizes. */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+@media (max-width: 640px) {
+  .app-header { height: 40px; }
+  .persona-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+  .chat-scroll-inner { padding: 10px 10px 12px; }
+  .welcome-wrap { padding-top: 20px; padding-bottom: 20px; gap: 12px; }
+  .welcome-wrap > img { width: 56px !important; height: 56px !important; }
+  .welcome-title { font-size: 20px; }
+  .welcome-card { padding: 10px; }
+  .welcome-card svg { width: 20px; height: 20px; }
+  .msg-user-bubble {
+    max-width: 92%;
+    padding: 10px 14px;
+    font-size: 14px;
+  }
+  .msg-assistant-bubble { padding: 10px 14px; font-size: 14px; }
+  .composer-glow textarea { min-height: 42px; }
+  .composer-glow .tool-capsule { height: 36px; min-width: 36px; }
+  .composer-glow .tool-capsule svg { width: 20px; height: 20px; }
+  .composer-footer-bar { padding-bottom: 8px; }
+}

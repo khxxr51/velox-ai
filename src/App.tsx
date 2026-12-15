@@ -1033,7 +1033,7 @@ function proxyErrorMessage(data: AuthSessionPayload | null, status: number): str
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png?v=85"
+      src="icons/icon-192.png?v=86"
       alt=""
       aria-hidden="true"
       width={size}
@@ -4826,7 +4826,7 @@ export default function App() {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-12 shrink-0 items-center gap-2 px-3 md:px-4">
+        <header className="app-header flex h-12 shrink-0 items-center gap-2 px-3 md:px-4">
           <button
             onClick={() => setSidebarOpen(true)}
             className="rounded-lg px-2 py-1.5 text-[var(--text-soft)] hover:bg-[var(--bg-elev)] md:hidden"
@@ -4853,7 +4853,7 @@ export default function App() {
         </header>
 
         <div className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-1.5">
-          <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-1.5">
+          <div className="persona-row no-scrollbar mx-auto flex max-w-3xl flex-wrap items-center gap-1.5 whitespace-nowrap overflow-x-auto">
             <Icon icon={Sparkle} className="h-3.5 w-3.5 shrink-0 text-[var(--text-dim)]" />
             {PERSONAS.map((persona) => {
               const PersonaIcon = persona.icon;
@@ -4877,11 +4877,11 @@ export default function App() {
         </div>
 
         <main ref={scrollRef} onScroll={handleChatScroll} className="flex-1 overflow-y-auto">
-          <div className="mx-auto flex min-h-full max-w-3xl flex-col px-4 pb-6 pt-4">
+          <div className="chat-scroll-inner mx-auto flex min-h-full max-w-3xl flex-col px-4 pb-6 pt-4">
             {displayedMessages.length === 0 && !isLoading ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-4 py-10 text-center">
+              <div className="welcome-wrap flex flex-1 flex-col items-center justify-center gap-4 py-10 text-center">
                 <VeloxLogo size={72} />
-                <h2 className="font-display text-[26px] font-bold leading-tight text-[var(--text-strong)]">مرحباً {currentUser.name}</h2>
+                <h2 className="welcome-title font-display text-[26px] font-bold leading-tight text-[var(--text-strong)]">مرحباً {currentUser.name}</h2>
                 <p className="max-w-sm text-sm leading-relaxed text-[var(--text-muted)]">كيف أقدر أساعدك اليوم؟ اسأل، لخّص، ترجم، أو أنشئ صورة…</p>
                 <div className="mt-2 grid w-full max-w-md grid-cols-2 gap-2.5">
                   {[
@@ -4907,7 +4907,7 @@ export default function App() {
                 {displayedMessages.map((m) =>
                   m.role === 'user' ? (
                     <div key={m.id} data-mid={m.id} className="flex justify-start">
-                      <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-[24px] rounded-br-md border border-emerald-400/20 bg-gradient-to-br from-emerald-600/90 via-emerald-700/70 to-teal-800/80 px-5 py-3 text-[15px] leading-relaxed text-white shadow-[0_8px_24px_rgba(16,185,129,0.25)]">
+                      <div className="msg-user-bubble max-w-[85%] whitespace-pre-wrap break-words rounded-[24px] rounded-br-md border border-emerald-400/20 bg-gradient-to-br from-emerald-600/90 via-emerald-700/70 to-teal-800/80 px-5 py-3 text-[15px] leading-relaxed text-white shadow-[0_8px_24px_rgba(16,185,129,0.25)]">
                         {m.content}
                         {m.image && (
                           <img src={m.image} alt={m.fileName || 'مرفق'} className="mt-2 max-h-60 max-w-full rounded-xl border border-[var(--border-color)] object-contain" />
@@ -4952,7 +4952,7 @@ export default function App() {
                             </div>
                           </>
                         ) : (
-                          <div className="rounded-[24px] rounded-tl-md border border-[var(--border-color)] bg-gradient-to-b from-[var(--bg-elev)]/70 to-[var(--bg-elev-2)]/50 px-5 py-3.5 text-[15px] leading-relaxed text-[var(--text-main)] shadow-sm">
+                          <div className="msg-assistant-bubble rounded-[24px] rounded-tl-md border border-[var(--border-color)] bg-gradient-to-b from-[var(--bg-elev)]/70 to-[var(--bg-elev-2)]/50 px-5 py-3.5 text-[15px] leading-relaxed text-[var(--text-main)] shadow-sm">
                             <MarkdownRenderer content={displayedContent(m)} />
                             {revealingId === m.id && (
                               <span aria-hidden="true" className="ml-0.5 inline-block animate-pulse text-emerald-400 align-middle">●</span>
