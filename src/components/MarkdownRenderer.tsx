@@ -1,5 +1,11 @@
 import React, { useState } from "react";
-import { ChartBar, Check, Copy, File, Table } from "@phosphor-icons/react";
+import { VeloxIcon, VeloxIcons } from './VeloxIcon';
+const ChartBar = VeloxIcons.Chart;
+const Check = VeloxIcons.Check;
+const Copy = VeloxIcons.Copy;
+const File = VeloxIcons.FileText;
+const Table = VeloxIcons.ListChecks;
+const IconChart = VeloxIcons.Chart;
 
 interface MarkdownRendererProps {
   content: string;
@@ -39,12 +45,12 @@ function CodeBlock({ language, code }: CodeBlockProps) {
         >
           {copied ? (
             <>
-              <Check weight="bold" className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="text-emerald-400">Copied</span>
+              <VeloxIcon icon={Check} className="h-3.5 w-3.5 text-[#38BDF8]" />
+              <span className="text-[#38BDF8]">Copied</span>
             </>
           ) : (
             <>
-              <Copy weight="bold" className="h-3.5 w-3.5" />
+              <VeloxIcon icon={Copy} className="h-3.5 w-3.5" />
               <span>Copy</span>
             </>
           )}
@@ -101,7 +107,7 @@ function renderInline(text: string): React.ReactNode[] {
             href={link[2]}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-emerald-500 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-400"
+            className="text-[#38BDF8] underline decoration-[#38BDF8]/40 underline-offset-2 transition-colors hover:text-[#38BDF8]"
           >
             {link[1]}
           </a>
@@ -225,7 +231,7 @@ function TableChart({
               onClick={() => onSelectColumn(col)}
               className={`rounded-full border px-2 py-0.5 text-[10px] transition-colors ${
                 col === activeColumn
-                  ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-600 dark:text-emerald-300"
+                  ? "border-[#38BDF8]/50 bg-[#38BDF8]/20 text-[#0284C7] dark:text-[#7DD3FC]"
                   : "border-[var(--md-border)] text-[var(--md-text-dim)] hover:bg-[var(--md-surface-2)]"
               }`}
             >
@@ -249,7 +255,7 @@ function TableChart({
                 {format(value)}
               </span>
               <div
-                className="w-full max-w-[64px] rounded-t-md bg-gradient-to-t from-emerald-600/80 to-emerald-400 transition-all duration-300 group-hover:from-emerald-500 group-hover:to-emerald-300 group-hover:shadow-lg group-hover:shadow-emerald-500/25"
+                className="w-full max-w-[64px] rounded-t-md bg-gradient-to-t from-[#2563EB]/80 to-[#38BDF8] transition-all duration-300 group-hover:from-[#38BDF8] group-hover:to-[#7DD3FC] group-hover:shadow-lg group-hover:shadow-[#2563EB]/25"
                 style={{ height }}
               />
               <span
@@ -280,7 +286,7 @@ function TableBlock({ headers, rows, blockKey }: TableBlockProps) {
     >
       <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--md-border)] px-2.5 py-1.5">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--md-text-dim)]">
-          <Table weight="bold" className="h-3.5 w-3.5" />
+          <VeloxIcon icon={Table} className="h-3.5 w-3.5" />
           جدول بيانات
         </span>
         <div className="mr-auto flex items-center gap-1.5">
@@ -288,9 +294,9 @@ function TableBlock({ headers, rows, blockKey }: TableBlockProps) {
             type="button"
             onClick={() => downloadCsv(headers, rows)}
             title="تحميل الجدول كملف Excel متوافق (.csv بترميز UTF-8)"
-            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-600 transition-colors hover:bg-emerald-500/25 dark:text-emerald-300"
+            className="inline-flex items-center gap-1 rounded-md border border-[#38BDF8]/40 bg-[#38BDF8]/15 px-2 py-1 text-[11px] font-medium text-[#0284C7] transition-colors hover:bg-[#38BDF8]/25 dark:text-[#7DD3FC]"
           >
-            <File weight="bold" className="h-3.5 w-3.5" />
+            <VeloxIcon icon={File} className="h-3.5 w-3.5" />
             Excel
           </button>
           {numericColumns.length > 0 && (
@@ -305,7 +311,7 @@ function TableBlock({ headers, rows, blockKey }: TableBlockProps) {
                   : "border-[var(--md-border)] text-[var(--md-text-dim)] hover:bg-[var(--md-surface-2)]"
               }`}
             >
-              <ChartBar weight="bold" className="h-3.5 w-3.5" />
+              <VeloxIcon icon={ChartBar} className="h-3.5 w-3.5" />
               رسم بياني
             </button>
           )}

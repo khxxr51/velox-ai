@@ -192,7 +192,7 @@ export function LiveVoiceModal({ onClose, onSend }: LiveVoiceModalProps) {
   const isThinking = phase === 'thinking';
   const isSpeaking = phase === 'speaking';
   const ringColor = isListening
-    ? 'bg-emerald-500/25'
+    ? 'bg-[#38BDF8]/25'
     : isThinking
       ? 'bg-sky-500/25'
       : isSpeaking
@@ -217,7 +217,7 @@ export function LiveVoiceModal({ onClose, onSend }: LiveVoiceModalProps) {
           <div
             className={`relative flex h-28 w-28 items-center justify-center rounded-full border text-4xl transition-colors duration-300 ${
               isListening
-                ? 'border-emerald-400/60 bg-emerald-500/15'
+                ? 'border-[#38BDF8]/60 bg-[#38BDF8]/15'
                 : isThinking
                   ? 'border-sky-400/60 bg-sky-500/15'
                   : isSpeaking
@@ -230,13 +230,13 @@ export function LiveVoiceModal({ onClose, onSend }: LiveVoiceModalProps) {
         </div>
 
         <p className="mt-4 text-sm font-medium text-slate-200">{PHASE_LABEL[phase]}</p>
-        {interim && <p className="mt-1 min-h-[1.25rem] text-xs text-emerald-300/90">{interim}</p>}
+        {interim && <p className="mt-1 min-h-[1.25rem] text-xs text-[#7DD3FC]/90">{interim}</p>}
         {errorText && <p className="mt-2 text-xs leading-relaxed text-amber-300">{errorText}</p>}
 
         <div className="mt-4 space-y-2 text-right">
           {lastUser && (
             <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-xs text-slate-300">
-              <span className="ml-1 text-emerald-400">أنت:</span>
+              <span className="ml-1 text-[#38BDF8]">أنت:</span>
               {lastUser}
             </div>
           )}

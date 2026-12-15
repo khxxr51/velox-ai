@@ -13,8 +13,7 @@ app.commandLine.appendSwitch('disk-cache-size', '268435456');
 const PROD_URL = 'https://velox-ai-five.vercel.app';
 // Same icon the desktop shortcut (Velox AI.lnk -> Velox-AI.exe,0) displays:
 // the dark circular atom logo embedded in Velox-AI.exe. Shipped as a real
-// multi-size .ico next to this file (favicon.ico is a JPEG in disguise and
-// public/icons/icon-512.png is different green artwork, so neither is used).
+// multi-size .ico next to this file (the transparent crystal mark,
 const ICON_PATH = path.join(__dirname, 'icon.ico');
 const SPLASH_ICON_PATH = path.join(__dirname, 'splash-icon.png');
 
@@ -31,7 +30,7 @@ html,body{margin:0;height:100%;background:#0f1115;color:#e5e7eb;font-family:'Seg
 .title{font-size:20px;font-weight:700;letter-spacing:.02em}
 .sub{font-size:13px;color:#9ca3af}
 .bar{width:160px;height:4px;border-radius:9999px;background:rgba(255,255,255,.08);overflow:hidden}
-.bar i{display:block;height:100%;width:40%;border-radius:9999px;background:linear-gradient(90deg,#34d399,#0d9488);animation:slide 1.1s ease-in-out infinite}
+.bar i{display:block;height:100%;width:40%;border-radius:9999px;background:linear-gradient(90deg,#2563EB,#4F46E5);animation:slide 1.1s ease-in-out infinite}
 @keyframes slide{0%{transform:translateX(160%)}100%{transform:translateX(-160%)}}
 </style></head><body><div class="wrap">
 <div class="logo"><img src="splash-icon.png" alt=""></div>
@@ -102,16 +101,14 @@ function createWindow() {
     mainWindow.loadURL(SPLASH_HTML).catch(() => {});
   }
 
-  // Prefer the locally bundled build so window.veloxDesktop is always present;
-  // fall back to the deployed site only when dist/ is missing or fails to load.
-  const indexPath = path.join(__dirname, '..', 'dist', 'index.html');
-  if (fs.existsSync(indexPath)) {
-    mainWindow.loadFile(indexPath).catch(() => {
-      mainWindow?.loadURL(PROD_URL).catch(() => {});
-    });
-  } else {
-    mainWindow.loadURL(PROD_URL).catch(() => {});
-  }
+  // Live UI first so every launch shows the freshly deployed interface;
+  // the local dist/ bundle is only a fallback when the network is down.
+  mainWindow.loadURL(PROD_URL).catch(() => {
+    const indexPath = path.join(__dirname, '..', 'dist', 'index.html');
+    if (fs.existsSync(indexPath)) {
+      mainWindow?.loadFile(indexPath).catch(() => {});
+    }
+  });
 
   mainWindow.webContents.on('did-finish-load', () => {
     if (pendingAuthUrl) {
@@ -248,6 +245,10 @@ if (!gotTheLock) {
     try {
       session.defaultSession.setCacheSize?.(268435456);
     } catch {}
+    // Clear stale HTTP/service-worker caches on every cold launch so the
+    // new Solar interface (velox-v92) renders immediately, never an old shell.
+    try { void session.defaultSession.clearCache(); } catch {}
+    try { void session.defaultSession.clearStorageData({ storages: ['cachestorage', 'serviceworkers'] }); } catch {}
     createWindow();
     createTray();
   });

@@ -27,7 +27,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
           alignItems: 'center',
           justifyContent: 'center',
           padding: '24px',
-          background: 'radial-gradient(circle at 30% 20%, #0f2e25 0%, #0b0f14 55%, #05070a 100%)',
+          background: 'radial-gradient(circle at 30% 20%, #0b1220 0%, #0b0f14 55%, #05070a 100%)',
           color: '#e5e7eb',
           fontFamily: "'Segoe UI', Tahoma, Arial, sans-serif",
         }}
@@ -38,14 +38,14 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
             maxWidth: '420px',
             textAlign: 'center',
             background: 'rgba(17, 24, 32, 0.92)',
-            border: '1px solid rgba(52, 211, 153, 0.25)',
+            border: '1px solid rgba(56, 189, 248, 0.35)',
             borderRadius: '20px',
             padding: '32px 24px',
             boxShadow: '0 24px 60px rgba(0, 0, 0, 0.45)',
           }}
         >
           <img
-            src="icons/icon-192.png?v=91"
+            src="icons/icon-192.png?v=92"
             alt=""
             width={56}
             height={56}
@@ -53,7 +53,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
               width: '56px',
               height: '56px',
               margin: '0 auto 16px',
-              borderRadius: '50%',
+              borderRadius: '16px',
               display: 'block',
               objectFit: 'cover',
             }}
@@ -73,8 +73,8 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
               border: 'none',
               borderRadius: '12px',
               padding: '12px 18px',
-              background: 'linear-gradient(135deg, #34d399, #10b981)',
-              color: '#052e22',
+              background: 'linear-gradient(135deg, #2563EB, #4F46E5)',
+              color: '#ffffff',
               fontSize: '14px',
               fontWeight: 700,
               cursor: 'pointer',
