@@ -30,3 +30,6 @@ backups/
 
 # Local diagnostic folders — never commit
 2026-12-*/
+
+# Extracted Electron build temp — never commit
+electron-dist-extracted/

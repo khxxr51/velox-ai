@@ -246,7 +246,7 @@ if (!gotTheLock) {
       session.defaultSession.setCacheSize?.(268435456);
     } catch {}
     // Clear stale HTTP/service-worker caches on every cold launch so the
-    // new Solar interface (velox-v92) renders immediately, never an old shell.
+    // new Solar interface (velox-v94) renders immediately, never an old shell.
     try { void session.defaultSession.clearCache(); } catch {}
     try { void session.defaultSession.clearStorageData({ storages: ['cachestorage', 'serviceworkers'] }); } catch {}
     createWindow();

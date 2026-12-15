@@ -237,6 +237,145 @@
     transition-duration: 0.01ms !important;
   }
   .velox-halo { animation: none; }
+  .plasma-orb, .plasma-orb::before, .plasma-orb::after, .velox-robot-float { animation: none !important; }
+}
+
+/* ---------- Reference design (Futuristic AI): auth sheet, plasma orb, bento ---------- */
+.auth-sheet {
+  background: linear-gradient(180deg, #141a2e 0%, #111522 40%, #0d1120 100%);
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 28px 28px 0 0;
+  box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+.auth-field {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
+  color: var(--text-main);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+.auth-field:focus-within {
+  border-color: rgba(56, 189, 248, 0.65);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.28);
+  background: rgba(255, 255, 255, 0.07);
+}
+.auth-field input {
+  background: transparent;
+  color: var(--text-main);
+  font-size: 14px;
+  width: 100%;
+  outline: none;
+}
+.auth-field input::placeholder { color: var(--text-dim); }
+.velox-robot-float { animation: velox-robot-bob 5s ease-in-out infinite; will-change: transform; }
+@keyframes velox-robot-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-8px); }
+}
+
+.plasma-orb {
+  position: relative;
+  border-radius: 9999px;
+  background:
+    radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.95) 0%, rgba(186, 230, 253, 0.75) 12%, transparent 42%),
+    radial-gradient(circle at 68% 78%, rgba(139, 92, 246, 0.85) 0%, transparent 55%),
+    radial-gradient(circle at 50% 55%, rgba(56, 189, 248, 0.95) 0%, rgba(37, 99, 235, 0.9) 38%, rgba(76, 29, 149, 0.95) 72%, rgba(30, 27, 75, 1) 100%);
+  box-shadow:
+    0 0 44px rgba(56, 189, 248, 0.65),
+    0 0 110px rgba(139, 92, 246, 0.45),
+    inset 0 -18px 34px rgba(15, 23, 42, 0.55),
+    inset 0 14px 26px rgba(255, 255, 255, 0.28);
+  animation: plasma-pulse 3.2s ease-in-out infinite;
+  will-change: transform, box-shadow;
+}
+.plasma-orb::before {
+  content: "";
+  position: absolute;
+  inset: -14%;
+  border-radius: inherit;
+  background: conic-gradient(from 0deg, transparent 0deg, rgba(56, 189, 248, 0.55) 55deg, transparent 120deg, rgba(236, 72, 153, 0.45) 200deg, transparent 265deg, rgba(139, 92, 246, 0.5) 320deg, transparent 360deg);
+  filter: blur(14px);
+  animation: plasma-spin 9s linear infinite;
+  z-index: -1;
+}
+.plasma-orb::after {
+  content: "";
+  position: absolute;
+  inset: 6%;
+  border-radius: inherit;
+  background: conic-gradient(from 140deg, rgba(255, 255, 255, 0.35), transparent 30%, transparent 60%, rgba(125, 211, 252, 0.35), transparent);
+  filter: blur(10px);
+  animation: plasma-spin-rev 7s linear infinite;
+  pointer-events: none;
+}
+@keyframes plasma-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.045); }
+}
+@keyframes plasma-spin { to { transform: rotate(360deg); } }
+@keyframes plasma-spin-rev { to { transform: rotate(-360deg); } }
+
+.persona-pill {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.03));
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 8px 24px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(14px) saturate(1.3);
+  -webkit-backdrop-filter: blur(14px) saturate(1.3);
+}
+.bento-card {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.025) 55%, rgba(37, 99, 235, 0.06));
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 22px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(16px) saturate(1.35);
+  -webkit-backdrop-filter: blur(16px) saturate(1.35);
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.bento-card:active { transform: scale(0.98); }
+.bento-icon-box {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 6px 16px rgba(0, 0, 0, 0.35);
+}
+.bento-arrow {
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+}
+.msg-bubble-dark {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.02));
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.composer-capsule {
+  background: linear-gradient(180deg, #171e33 0%, #131724 55%, #101423 100%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 24px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55), 0 0 26px rgba(37, 99, 235, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  backdrop-filter: blur(16px) saturate(1.35);
+  -webkit-backdrop-filter: blur(16px) saturate(1.35);
+}
+.glass-modal-dark {
+  background: linear-gradient(165deg, rgba(23, 30, 51, 0.97), rgba(17, 21, 34, 0.97) 55%, rgba(13, 17, 32, 0.98));
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(20px) saturate(1.4);
+  -webkit-backdrop-filter: blur(20px) saturate(1.4);
 }
 
 /* Mobile Compact Layout (v86): screens <640px get denser spacing so chat
