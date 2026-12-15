@@ -1033,7 +1033,7 @@ function proxyErrorMessage(data: AuthSessionPayload | null, status: number): str
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png?v=86"
+      src="icons/icon-192.png?v=87"
       alt=""
       aria-hidden="true"
       width={size}
@@ -4713,7 +4713,7 @@ export default function App() {
   );
 
   return (
-    <div dir="rtl" className="flex h-dvh overflow-hidden bg-[var(--bg-main)] text-[var(--text-main)]">
+    <div dir="rtl" className="flex h-dvh overflow-hidden bg-[var(--bg-main)] pt-[env(safe-area-inset-top,0px)] text-[var(--text-main)]">
       {sidebarOpen && <div className="fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => setSidebarOpen(false)} />}
       <aside className={`fixed inset-y-0 right-0 z-40 flex w-[260px] flex-col bg-[var(--bg-panel)]/95 backdrop-blur-xl transition-transform duration-300 ease-out md:static md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : 'translate-x-full md:translate-x-0'}`}>
         <div className="flex items-center gap-2 px-4 pb-1 pt-4">
