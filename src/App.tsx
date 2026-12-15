@@ -105,6 +105,7 @@ import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { Browser } from '@capacitor/browser';
 import { App as CapacitorApp } from '@capacitor/app';
+import { SocialLogin } from '@capgo/capacitor-social-login';
 import { LiveVoiceModal } from './LiveVoiceModal';
 import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
 import { decryptJson, encryptJson, isEncrypted, migrateStoredEnvelope, veloxAlarmPlugin } from './lib/cryptoStorage';
@@ -1051,6 +1052,7 @@ function googleRedirectForPlatform(platform: 'web' | 'android' | 'windows'): str
 type GoogleCallbackProof =
   | { type: 'code'; code: string }
   | { type: 'implicit'; accessToken: string; refreshToken: string }
+  | { type: 'idToken'; idToken: string }
   | { type: 'error'; message: string };
 
 // Accepts both the PKCE query form (?code=...) and the implicit fragment form
@@ -1169,7 +1171,7 @@ function GoogleIcon({ size = 20 }: { size?: number }) {
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png?v=89"
+      src="icons/icon-192.png?v=90"
       alt=""
       aria-hidden="true"
       width={size}
@@ -3698,9 +3700,10 @@ export default function App() {
   };
 
   // ---------- Google sign-in ----------
-  // Exchanges whichever proof arrived (PKCE code or implicit tokens) through the server,
-  // then adopts the returned Supabase user exactly like password sign-in: same
-  // user_chats sync (get_chats/save_chats keyed by user.id), same sealed session store.
+  // Exchanges whichever proof arrived (native idToken, PKCE code, or implicit tokens)
+  // through the server, then adopts the returned Supabase user exactly like password
+  // sign-in: same user_chats sync (get_chats/save_chats keyed by user.id), same sealed
+  // session store. The native Android idToken is verified server-side by Supabase.
   const finishGoogleSignIn = async (proof: GoogleCallbackProof): Promise<boolean> => {
     if (googleInFlightRef.current) return false;
     if (proof.type === 'error') {
@@ -3712,7 +3715,10 @@ export default function App() {
     setAuthError('');
     try {
       const body: Record<string, unknown> = { action: 'google_exchange' };
-      if (proof.type === 'code') {
+      if (proof.type === 'idToken') {
+        body.idToken = proof.idToken;
+        clearGoogleVerifier();
+      } else if (proof.type === 'code') {
         body.code = proof.code;
         const verifier = takeGoogleVerifier();
         if (verifier) body.codeVerifier = verifier;
@@ -3748,12 +3754,43 @@ export default function App() {
     }
   };
 
+  // Native Android Google sign-in (Credential Manager sheet inside the app, branded
+  // "Velox AI"): initialize once with the public Web client ID from public_config,
+  // then login() returns an idToken that the server exchanges via grant_type=id_token.
+  // Any native failure (missing client ID, cancelled sheet) falls back to the browser.
+  const handleNativeGoogleSignIn = async (): Promise<boolean> => {
+    try {
+      const { data } = await callAuthProxy<{ googleWebClientId?: string | null; googleConfigured?: boolean; error?: string }>(
+        { action: 'public_config' },
+        25_000,
+      );
+      const webClientId = typeof data?.googleWebClientId === 'string' ? data.googleWebClientId : '';
+      if (!webClientId) return false;
+      await SocialLogin.initialize({ google: { webClientId } });
+      const res = await SocialLogin.login({ provider: 'google', options: {} });
+      const result = (res as { result?: { idToken?: string | null } }).result;
+      const idToken = typeof result?.idToken === 'string' ? result.idToken : '';
+      if (!idToken) return false;
+      return await finishGoogleSignIn({ type: 'idToken', idToken });
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (code === 'USER_CANCELLED') {
+        setAuthError('تم إلغاء الدخول عبر Google.');
+        return true; // handled: user intent, no browser fallback needed
+      }
+      return false;
+    }
+  };
+
   const handleGoogleSignIn = async () => {
     if (googleBusy || authBusy || googleInFlightRef.current) return;
     setAuthError('');
     setGoogleBusy(true);
     try {
       const platform = googlePlatformName();
+      if (platform === 'android' && (await handleNativeGoogleSignIn())) {
+        return;
+      }
       const { data } = await callAuthProxy<{ url?: string; redirectTo?: string; error?: string }>(
         { action: 'google_oauth_url', platform },
         25_000,

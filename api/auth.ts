@@ -73,6 +73,17 @@ function resolveServiceRoleKey(): string {
 
 const SUPABASE_SERVICE_ROLE_KEY = resolveServiceRoleKey();
 
+// Public (non-secret) Google Web client ID used as the idToken audience by the native
+// Android flow. Returned by the public_config action so the app never hardcodes it;
+// the matching Android OAuth client (package + SHA-1) lives only in Google Cloud Console.
+function resolveGoogleWebClientId(): string {
+  const raw = cleanEnvValue(process.env.GOOGLE_WEB_CLIENT_ID || process.env.VITE_GOOGLE_WEB_CLIENT_ID);
+  if (raw && raw.length >= 20 && !/\s/.test(raw) && /apps\.googleusercontent\.com$/i.test(raw)) return raw;
+  return '';
+}
+
+const GOOGLE_WEB_CLIENT_ID = resolveGoogleWebClientId();
+
 const SUPABASE_URL = resolveSupabaseUrl();
 const SUPABASE_ANON_KEY = resolveSupabaseKey();
 const SUPABASE_NOT_CONFIGURED = !SUPABASE_URL || !SUPABASE_ANON_KEY;
@@ -434,21 +445,41 @@ async function googleOauthUrl(config: ProxyConfig, platform: GooglePlatform): Pr
   };
 }
 
-// Google OAuth exchange. Three accepted proofs, all verified by Supabase before any token
+// Google OAuth exchange. Four accepted proofs, all verified by Supabase before any token
 // is returned (the client never receives a secret, and nothing here trusts client claims):
-//  1. PKCE `code` + the `code_verifier` the client generated/stored -> /token?grant_type=pkce.
-//  2. Implicit `access_token`(+optional refresh_token) from the redirect fragment ->
+//  1. Native Android `idToken` (Credential Manager) -> /token?grant_type=id_token.
+//  2. PKCE `code` + the `code_verifier` the client generated/stored -> /token?grant_type=pkce.
+//  3. Implicit `access_token`(+optional refresh_token) from the redirect fragment ->
 //     re-verified against /auth/v1/user, then re-issued via the refresh grant so the
 //     returned access token is one Supabase minted in this call.
-//  3. `refresh_token` alone -> /token?grant_type=refresh_token (same as the refresh action).
+//  4. `refresh_token` alone -> /token?grant_type=refresh_token (same as the refresh action).
 async function googleExchange(
   config: ProxyConfig,
-  input: { code: string; codeVerifier: string; accessToken: string; refreshToken: string },
+  input: { code: string; codeVerifier: string; accessToken: string; refreshToken: string; idToken: string },
 ): Promise<ProxyResult> {
   const fail = (status: number, upstream?: UpstreamResult): ProxyResult => ({
     status,
     payload: { error: publicAuthError('google', status, upstream) },
   });
+
+  // Native Android (Credential Manager): Supabase verifies the Google JWT signature,
+  // issuer, expiry and audience itself; the idToken audience must be the Web client ID
+  // configured on the Supabase Google provider. Nothing client-claimed is trusted here.
+  if (input.idToken) {
+    const result = await callSupabase(`${config.url}/auth/v1/token?grant_type=id_token`, {
+      method: 'POST',
+      headers: authHeaders(config),
+      body: JSON.stringify({ provider: 'google', id_token: input.idToken }),
+    });
+    if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى خدمة المصادقة حالياً. أعد المحاولة.' } };
+    if (!result.ok) {
+      console.warn('[api/auth] google id_token exchange failed upstream:', describeUpstream(result).slice(0, 500));
+      return fail(401, result);
+    }
+    const payload = sessionPayload(result.data);
+    if (!payload) return fail(502);
+    return { status: 200, payload };
+  }
 
   if (input.code && input.codeVerifier) {
     const result = await callSupabase(`${config.url}/auth/v1/token?grant_type=pkce`, {
@@ -631,6 +662,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(result.status).json(result.payload);
     }
 
+    if (action === 'public_config') {
+      return res.status(200).json({
+        googleWebClientId: GOOGLE_WEB_CLIENT_ID || null,
+        googleConfigured: Boolean(GOOGLE_WEB_CLIENT_ID),
+      });
+    }
+
     if (action === 'google_oauth_url') {
       const platform = resolveGooglePlatform(body.platform);
       const result = await googleOauthUrl(config, platform);
@@ -645,15 +683,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const codeVerifier = typeof body.codeVerifier === 'string' ? body.codeVerifier.trim() : '';
       const exchangeAccessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
       const exchangeRefreshToken = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : '';
+      const exchangeIdToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
       if (
         (code && !isBoundedToken(code, 4096)) ||
         (codeVerifier && !isBoundedToken(codeVerifier, 256)) ||
         (exchangeAccessToken && !isBoundedToken(exchangeAccessToken)) ||
-        (exchangeRefreshToken && !isBoundedToken(exchangeRefreshToken))
+        (exchangeRefreshToken && !isBoundedToken(exchangeRefreshToken)) ||
+        (exchangeIdToken && !isBoundedToken(exchangeIdToken, 8192))
       ) {
         return res.status(400).json({ error: 'بيانات الدخول عبر Google غير صالحة.' });
       }
-      if (!code && !exchangeAccessToken && !exchangeRefreshToken) {
+      if (!exchangeIdToken && !code && !exchangeAccessToken && !exchangeRefreshToken) {
         return res.status(400).json({ error: 'بيانات الدخول عبر Google غير صالحة.' });
       }
       if (code && !codeVerifier) {
@@ -664,6 +704,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         codeVerifier,
         accessToken: exchangeAccessToken,
         refreshToken: exchangeRefreshToken,
+        idToken: exchangeIdToken,
       });
       return res.status(result.status).json(result.payload);
     }

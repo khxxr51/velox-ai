@@ -184,8 +184,21 @@ globalThis.fetch = async (input, init = {}) => {
   if (!parsed.hostname.endsWith('supabase.co')) return realFetch(input, init);
 
   // ---------- Google Play P0 handlers (delete-account / report) ----------
-  // Google OAuth stand-ins: PKCE exchange + refresh grant return a deterministic user the
-  // google_exchange checks below assert on (session shape + gmail identity preserved).
+  // Google OAuth stand-ins: id_token / PKCE / refresh grants return a deterministic user
+  // the google_exchange checks below assert on (session shape + gmail identity preserved).
+  if (parsed.pathname === '/auth/v1/token' && parsed.searchParams.get('grant_type') === 'id_token') {
+    const grantBody = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+    if (!grantBody.id_token || grantBody.id_token === 'bad-id-token' || grantBody.provider !== 'google') {
+      return jsonResponse(401, { error: 'invalid_grant' });
+    }
+    const token = makeJwt({ sub: 'google-user-0000000000000001', exp: nowSec + 3600 });
+    return jsonResponse(200, {
+      access_token: token,
+      refresh_token: 'google-refresh-token',
+      expires_in: 3600,
+      user: { id: 'google-user-0000000000000001', email: 'velox.user@gmail.com', user_metadata: { full_name: 'Velox User' } },
+    });
+  }
   if (parsed.pathname === '/auth/v1/token' && parsed.searchParams.get('grant_type') === 'pkce') {
     const grantBody = typeof init.body === 'string' ? JSON.parse(init.body) : {};
     if (!grantBody.auth_code || grantBody.auth_code === 'bad-code') return jsonResponse(401, { error: 'invalid_grant' });
@@ -1375,6 +1388,41 @@ check(
   '/api/auth google_exchange accepts a refresh-token-only proof',
   googleRefreshOnly.statusCode === 200 && googleRefreshOnly.payload?.user?.email === 'velox.user@gmail.com',
   `got ${googleRefreshOnly.statusCode}`,
+);
+
+const googleIdTokenOk = await callHandler(authHandler, {
+  body: { action: 'google_exchange', idToken: 'good-google-id-token' },
+});
+check(
+  '/api/auth google_exchange exchanges a native idToken into the standard session shape',
+  googleIdTokenOk.statusCode === 200 &&
+    typeof googleIdTokenOk.payload?.access_token === 'string' &&
+    googleIdTokenOk.payload?.user?.email === 'velox.user@gmail.com' &&
+    googleIdTokenOk.payload?.session?.access_token === googleIdTokenOk.payload?.access_token,
+  `got ${googleIdTokenOk.statusCode}`,
+);
+
+const googleIdTokenBad = await callHandler(authHandler, {
+  body: { action: 'google_exchange', idToken: 'bad-id-token' },
+});
+check('/api/auth google_exchange rejects a bad idToken (401)', googleIdTokenBad.statusCode === 401, `got ${googleIdTokenBad.statusCode}`);
+
+const publicConfig = await callHandler(authHandler, { body: { action: 'public_config' } });
+check(
+  '/api/auth public_config returns the public Google client config shape',
+  publicConfig.statusCode === 200 &&
+    typeof publicConfig.payload?.googleConfigured === 'boolean' &&
+    (!publicConfig.payload?.googleWebClientId || String(publicConfig.payload.googleWebClientId).endsWith('.apps.googleusercontent.com')),
+  JSON.stringify(publicConfig.payload || {}).slice(0, 200),
+);
+
+const appGoogleSource = (await readIfExists('src/App.tsx')) || '';
+check(
+  'App.tsx native Android Google path uses SocialLogin and exchanges idToken',
+  appGoogleSource.includes("from '@capgo/capacitor-social-login'") &&
+    appGoogleSource.includes("SocialLogin.login({ provider: 'google'") &&
+    appGoogleSource.includes("type: 'idToken'") &&
+    appGoogleSource.includes("action: 'public_config'"),
 );
 
 // ===================== local vault (web path) =====================
@@ -2907,12 +2955,12 @@ check(
 );
 
 const publicSw = (await readIfExists('public/sw.js')) || '';
-check("public/sw.js cache name is 'velox-v89'", /CACHE_NAME\s*=\s*'velox-v89'/.test(publicSw));
+check("public/sw.js cache name is 'velox-v90'", /CACHE_NAME\s*=\s*'velox-v90'/.test(publicSw));
 
 const androidSwPath = 'android/app/src/main/assets/public/sw.js';
 const androidSw = await readIfExists(androidSwPath);
 if (androidSw !== null) {
-  check('android web assets match public/sw.js cache version (velox-v89)', /CACHE_NAME\s*=\s*'velox-v89'/.test(androidSw));
+  check('android web assets match public/sw.js cache version (velox-v90)', /CACHE_NAME\s*=\s*'velox-v90'/.test(androidSw));
 } else {
   skipCount++;
   console.log('SKIP  Android web assets not present in this checkout (android assets/public/sw.js missing).');
