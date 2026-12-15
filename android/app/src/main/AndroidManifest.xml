@@ -22,6 +22,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Google OAuth return (Custom Tab -> com.veloxai.app://login-callback).
+                 Delivered to the WebView as App 'appUrlOpen'; the token exchange then
+                 goes through the server (/api/auth google_exchange). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.veloxai.app" android:host="login-callback" />
+            </intent-filter>
         </activity>
 
         <!-- LocalNotifications scheduled alarms (merged manifest also declares these;

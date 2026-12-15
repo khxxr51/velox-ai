@@ -103,6 +103,8 @@ const DuotoneSettings = ({ className }: { className?: string }) => (
 import { motion, useReducedMotion } from 'motion/react';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
+import { Browser } from '@capacitor/browser';
+import { App as CapacitorApp } from '@capacitor/app';
 import { LiveVoiceModal } from './LiveVoiceModal';
 import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
 import { decryptJson, encryptJson, isEncrypted, migrateStoredEnvelope, veloxAlarmPlugin } from './lib/cryptoStorage';
@@ -112,7 +114,7 @@ interface ChatSession { id: string; title: string; messages: Message[]; updatedA
 type ThemeMode = 'dark' | 'midnight' | 'light';
 interface UserSettings { customInstructions: string; assistantTone: string; theme: ThemeMode; pinCode: string; }
 interface UserAccount { id: string; name: string; settings: UserSettings; sessions: ChatSession[]; }
-interface AuthUserInfo { id: string; email?: string | null; user_metadata?: { username?: string } }
+interface AuthUserInfo { id: string; email?: string | null; user_metadata?: { username?: string; full_name?: string; name?: string; avatar_url?: string } }
 interface StoredSession { access_token: string; refresh_token: string; expires_at: number; user: AuthUserInfo }
 interface Attachment {
   dataUrl: string;
@@ -131,6 +133,10 @@ const STORAGE_KEY = 'velox_ai_profiles_v3';
 const ACTIVE_USER_KEY = 'velox_ai_active_user_v2';
 const AUTH_SESSION_KEY = 'velox_ai_auth_session_v1';
 const LOGIN_GUARD_KEY = 'velox_ai_login_guard_v1';
+// PKCE verifier for the in-flight Google flow (one-time, cleared on consume/cancel).
+const GOOGLE_PKCE_KEY = 'velox_ai_google_pkce_v1';
+const GOOGLE_ANDROID_REDIRECT = 'com.veloxai.app://login-callback';
+const GOOGLE_WINDOWS_REDIRECT = 'velox://login-callback';
 const VAULT_META_KEY = 'velox_ai_vault_meta_v1';
 const PIN_GUARD_KEY = 'velox_ai_pin_guard_v1';
 const PIN_LOCK_SEEN_KEY = 'velox_ai_pin_lock_seen_v1';
@@ -1025,15 +1031,145 @@ function sessionFromProxy(data: AuthSessionPayload | null): { session: StoredSes
   };
 }
 
+// ---------- Google OAuth (Supabase provider, via /api/auth) ----------
+// The server builds the authorize URL; this client only names its platform, generates a
+// PKCE pair, and exchanges whatever proof comes back. Tokens are never logged or shown.
+function googlePlatformName(): 'web' | 'android' | 'windows' {
+  try {
+    if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') return 'android';
+  } catch {}
+  if (isDesktopEnv()) return 'windows';
+  return 'web';
+}
+
+function googleRedirectForPlatform(platform: 'web' | 'android' | 'windows'): string {
+  if (platform === 'android') return GOOGLE_ANDROID_REDIRECT;
+  if (platform === 'windows') return GOOGLE_WINDOWS_REDIRECT;
+  return 'https://velox-ai-five.vercel.app/';
+}
+
+type GoogleCallbackProof =
+  | { type: 'code'; code: string }
+  | { type: 'implicit'; accessToken: string; refreshToken: string }
+  | { type: 'error'; message: string };
+
+// Accepts both the PKCE query form (?code=...) and the implicit fragment form
+// (#access_token=...&refresh_token=...), including on custom-scheme deep links.
+function parseGoogleCallback(url: string): GoogleCallbackProof | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const query = parsed.searchParams;
+  const fragment = new URLSearchParams(parsed.hash.replace(/^#/, ''));
+  const get = (name: string): string => query.get(name) || fragment.get(name) || '';
+  const errorDescription = get('error_description') || get('error');
+  if (errorDescription) {
+    return { type: 'error', message: decodeURIComponent(errorDescription).slice(0, 200) || 'Google sign-in failed' };
+  }
+  const code = get('code');
+  if (code) return { type: 'code', code: code.slice(0, 4096) };
+  const accessToken = get('access_token');
+  if (accessToken) {
+    return {
+      type: 'implicit',
+      accessToken: accessToken.slice(0, 4096),
+      refreshToken: (get('refresh_token') || '').slice(0, 4096),
+    };
+  }
+  return null;
+}
+
+function isGoogleCallbackUrl(url: string): boolean {
+  if (url.startsWith(GOOGLE_ANDROID_REDIRECT) || url.startsWith(GOOGLE_WINDOWS_REDIRECT)) return true;
+  if (url.startsWith('https://velox-ai-five.vercel.app/')) return true;
+  try {
+    return url.startsWith(`${window.location.origin}/`);
+  } catch {
+    return false;
+  }
+}
+
+async function createGooglePkcePair(): Promise<{ verifier: string; challenge: string } | null> {
+  try {
+    const cryptoObj = window.crypto;
+    if (!cryptoObj?.getRandomValues || !cryptoObj?.subtle) return null;
+    const bytes = new Uint8Array(32);
+    cryptoObj.getRandomValues(bytes);
+    const verifier = btoa(String.fromCharCode(...bytes))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    const digest = await cryptoObj.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+    const challenge = btoa(String.fromCharCode(...new Uint8Array(digest)))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    return { verifier, challenge };
+  } catch {
+    return null;
+  }
+}
+
+function storeGoogleVerifier(verifier: string): void {
+  try {
+    localStorage.setItem(GOOGLE_PKCE_KEY, verifier);
+  } catch {}
+}
+
+function takeGoogleVerifier(): string {
+  try {
+    const verifier = localStorage.getItem(GOOGLE_PKCE_KEY) || '';
+    localStorage.removeItem(GOOGLE_PKCE_KEY);
+    return verifier;
+  } catch {
+    return '';
+  }
+}
+
+function clearGoogleVerifier(): void {
+  try {
+    localStorage.removeItem(GOOGLE_PKCE_KEY);
+  } catch {}
+}
+
+function withGoogleParams(url: string, verifier: string | null, challenge: string | null): string {
+  try {
+    const parsed = new URL(url);
+    if (verifier) parsed.searchParams.set('code_verifier', verifier);
+    if (challenge) {
+      parsed.searchParams.set('code_challenge', challenge);
+      parsed.searchParams.set('code_challenge_method', 'S256');
+    }
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
 function proxyErrorMessage(data: AuthSessionPayload | null, status: number): string {
   if (data && typeof data.error === 'string' && data.error) return data.error;
   return `فشل الطلب (HTTP ${status}). أعد المحاولة.`;
 }
 
+// Official multicolor Google "G" (four-path mark), inline so no extra asset or network
+// request is needed and it renders identically on web, Android WebView and desktop.
+function GoogleIcon({ size = 20 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+      <path fill="#EA4335" d="M24 9.5c3.2 0 6.1 1.1 8.4 3.3l6.2-6.2C34.9 2.4 29.8 0 24 0 13.7 0 5.2 6.1 1.6 14.7l7.2 5.6C10.5 14.1 16.7 9.5 24 9.5z" />
+      <path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v8.6h12.5c-.6 3-2.4 5.6-5 7.3l6.2 4.8c3.6-3.3 8.4-8.9 8.4-16.2z" />
+      <path fill="#FBBC05" d="M10.7 28.7c-.6-1.5-1-3.1-1-4.7s.3-3.2 1-4.7L3.5 13.7C1.4 17.1.7 20.4.7 24s.7 6.9 2.8 10.3l7.2-5.6z" />
+      <path fill="#34A853" d="M24 48c6 0 11-2 14.7-5.4l-6.2-4.8C30.6 39.3 27.4 40 24 40 16.7 40 10.5 35.4 8.8 29.2L1.6 34.8C5.2 41.9 13.7 48 24 48z" />
+    </svg>
+  );
+}
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png?v=88"
+      src="icons/icon-192.png?v=89"
       alt=""
       aria-hidden="true"
       width={size}
@@ -2656,6 +2792,7 @@ export default function App() {
   const [passInput, setPassInput] = useState('');
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
   const [externalEmail, setExternalEmail] = useState<string | null>(null);
   const [emailVerifiedAt, setEmailVerifiedAt] = useState<string | null>(null);
@@ -2731,6 +2868,7 @@ export default function App() {
   const startTaskPollTimer = useRef<(() => void) | null>(null);
   const vaultPinRef = useRef('');
   const pendingSessionRef = useRef<StoredSession | null>(null);
+  const googleInFlightRef = useRef(false);
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
@@ -3122,7 +3260,12 @@ export default function App() {
   };
 
   const adoptCloudUser = (user: AuthUserInfo, unlock: boolean) => {
-    const metaName = typeof user.user_metadata?.username === 'string' ? user.user_metadata.username : '';
+    const meta = user.user_metadata || {};
+    const metaName =
+      (typeof meta.username === 'string' && meta.username) ||
+      (typeof meta.full_name === 'string' && meta.full_name) ||
+      (typeof meta.name === 'string' && meta.name) ||
+      '';
     const displayName =
       sanitizeText(metaName || (user.email || '').split('@')[0] || 'مستخدم').trim().slice(0, 64) || 'مستخدم';
     // Restore this account's sealed-vault copy synchronously when possible so
@@ -3294,6 +3437,65 @@ export default function App() {
       });
     }
   };
+
+  // Google OAuth return paths.
+  // - Web/desktop: the authorize redirect lands back on this origin (or the velox://
+  //   scheme in Electron) carrying ?code=... or #access_token=...; consume it once and
+  //   scrub the URL so a refresh or history entry can never replay the proof.
+  // - Android: the deep link arrives via CapacitorApp 'appUrlOpen' (cold start relaunches
+  //   the activity, warm start delivers the event); close the Custom Tab first.
+  useEffect(() => {
+    let cancelled = false;
+    const consumeUrl = async (rawUrl: string) => {
+      if (!rawUrl || cancelled || googleInFlightRef.current) return;
+      if (!isGoogleCallbackUrl(rawUrl)) return;
+      const proof = parseGoogleCallback(rawUrl);
+      if (!proof) return;
+      try {
+        window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
+      } catch {}
+      const ok = await finishGoogleSignIn(proof);
+      if (ok && rawUrl.startsWith('com.veloxai.app://')) {
+        try {
+          await Browser.close().catch(() => {});
+        } catch {}
+      }
+    };
+    void consumeUrl(window.location.href);
+
+    let appListener: { remove: () => Promise<void> } | null = null;
+    let desktopUnsubscribe: (() => void) | null = null;
+    try {
+      if (Capacitor.isNativePlatform()) {
+        CapacitorApp.getLaunchUrl()
+          .then((launch) => {
+            if (launch?.url) void consumeUrl(launch.url);
+          })
+          .catch(() => {});
+        CapacitorApp.addListener('appUrlOpen', (event) => {
+          void consumeUrl(event.url);
+        }).then((handle) => {
+          appListener = handle;
+        });
+      }
+    } catch {}
+    try {
+      const bridge = (window as unknown as { veloxDesktop?: { onAuthCallback?: (cb: (url: string) => void) => (() => void) } }).veloxDesktop;
+      if (bridge && typeof bridge.onAuthCallback === 'function') {
+        desktopUnsubscribe = bridge.onAuthCallback((url) => void consumeUrl(url));
+      }
+    } catch {}
+    return () => {
+      cancelled = true;
+      if (appListener) void appListener.remove().catch(() => {});
+      if (desktopUnsubscribe) {
+        try {
+          desktopUnsubscribe();
+        } catch {}
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Boot: decrypt the local vault. Without a PIN the key is derivable immediately; with a
   // PIN the profile stays sealed and only the lock screen is rendered until it is unlocked.
@@ -3483,8 +3685,9 @@ export default function App() {
   const completeAuthentication = async (user: AuthUserInfo, session: StoredSession) => {
     const localAccount = accounts.find((account) => account.id === user.id);
     const needsPin = Boolean(localAccount?.settings.pinCode);
-    if (needsPin && !isUnlocked) {
-      // Keep the tokens in memory only until the PIN re-seals them; nothing plaintext is stored.
+    // A locked vault (PIN required, not yet unlocked) also defers sealing: the tokens
+    // wait in memory until handleVaultUnlock re-seals them with the entered PIN.
+    if ((needsPin && !isUnlocked) || vaultLocked) {
       pendingSessionRef.current = session;
       authAccessToken = session.access_token;
       adoptCloudUser(user, false);
@@ -3492,6 +3695,111 @@ export default function App() {
     }
     await writeStoredSession(session, vaultPinRef.current);
     adoptCloudUser(user, true);
+  };
+
+  // ---------- Google sign-in ----------
+  // Exchanges whichever proof arrived (PKCE code or implicit tokens) through the server,
+  // then adopts the returned Supabase user exactly like password sign-in: same
+  // user_chats sync (get_chats/save_chats keyed by user.id), same sealed session store.
+  const finishGoogleSignIn = async (proof: GoogleCallbackProof): Promise<boolean> => {
+    if (googleInFlightRef.current) return false;
+    if (proof.type === 'error') {
+      setAuthError('تعذّر إكمال الدخول عبر Google. أعد المحاولة.');
+      return false;
+    }
+    googleInFlightRef.current = true;
+    setGoogleBusy(true);
+    setAuthError('');
+    try {
+      const body: Record<string, unknown> = { action: 'google_exchange' };
+      if (proof.type === 'code') {
+        body.code = proof.code;
+        const verifier = takeGoogleVerifier();
+        if (verifier) body.codeVerifier = verifier;
+      } else {
+        body.accessToken = proof.accessToken;
+        if (proof.refreshToken) body.refreshToken = proof.refreshToken;
+        clearGoogleVerifier();
+      }
+      const { data } = await callAuthProxy<AuthSessionPayload>(body, 30_000);
+      const ready = sessionFromProxy(data);
+      if (!ready) {
+        setAuthError(
+          data && typeof data.error === 'string' && data.error
+            ? data.error
+            : 'تعذّر إكمال الدخول عبر Google. أعد المحاولة.',
+        );
+        return false;
+      }
+      await completeAuthentication(ready.user, ready.session);
+      setNameInput('');
+      setPassInput('');
+      return true;
+    } catch (error) {
+      setAuthError(
+        navigator.onLine
+          ? `فشل الاتصال بالخادم: ${error instanceof Error ? error.message : String(error)}`
+          : 'تعذّر الاتصال بالخادم. تحقق من الإنترنت ثم أعد المحاولة.',
+      );
+      return false;
+    } finally {
+      googleInFlightRef.current = false;
+      setGoogleBusy(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    if (googleBusy || authBusy || googleInFlightRef.current) return;
+    setAuthError('');
+    setGoogleBusy(true);
+    try {
+      const platform = googlePlatformName();
+      const { data } = await callAuthProxy<{ url?: string; redirectTo?: string; error?: string }>(
+        { action: 'google_oauth_url', platform },
+        25_000,
+      );
+      const authorizeUrl = typeof data?.url === 'string' ? data.url : '';
+      if (!authorizeUrl) {
+        setAuthError(
+          data && typeof data.error === 'string' && data.error
+            ? data.error
+            : 'تعذّر بدء الدخول عبر Google الآن. أعد المحاولة.',
+        );
+        return;
+      }
+      const pkce = await createGooglePkcePair();
+      if (pkce) storeGoogleVerifier(pkce.verifier);
+      const finalUrl = withGoogleParams(authorizeUrl, pkce?.verifier ?? null, pkce?.challenge ?? null);
+
+      if (platform === 'android') {
+        // Chrome Custom Tab (never the WebView, which Google rejects with
+        // disallowed_useragent). The deep link returns via appUrlOpen below.
+        try {
+          await Browser.open({ url: finalUrl });
+        } catch {
+          setAuthError('تعذّر فتح نافذة Google. أعد المحاولة.');
+        }
+        return;
+      }
+      if (platform === 'windows') {
+        const bridge = (window as unknown as { veloxDesktop?: { openExternal?: (url: string) => boolean } }).veloxDesktop;
+        if (bridge && typeof bridge.openExternal === 'function') {
+          if (!bridge.openExternal(finalUrl)) setAuthError('تعذّر فتح نافذة Google. أعد المحاولة.');
+          return;
+        }
+        window.open(finalUrl, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      window.location.assign(finalUrl);
+    } catch (error) {
+      setAuthError(
+        navigator.onLine
+          ? `فشل الاتصال بالخادم: ${error instanceof Error ? error.message : String(error)}`
+          : 'تعذّر الاتصال بالخادم. تحقق من الإنترنت ثم أعد المحاولة.',
+      );
+    } finally {
+      setGoogleBusy(false);
+    }
   };
 
   const handleAuth = async (e: React.FormEvent) => {
@@ -4578,6 +4886,20 @@ export default function App() {
             <p className="text-xs text-[var(--text-muted)]">مساعدك الذكي للمحادثة وتوليد الصور</p>
           </div>
           <form onSubmit={handleAuth} className="glass-card space-y-3 rounded-[24px] p-5">
+            <button
+              type="button"
+              onClick={() => void handleGoogleSignIn()}
+              disabled={googleBusy || authBusy}
+              className="flex w-full items-center justify-center gap-2.5 rounded-full bg-white py-3 text-sm font-semibold text-slate-800 shadow-lg shadow-black/20 ring-1 ring-black/10 transition-all duration-200 hover:bg-slate-50 hover:shadow-xl disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <GoogleIcon size={20} />
+              <span>{googleBusy ? 'جارٍ الاتصال بـ Google...' : 'المتابعة باستخدام Google'}</span>
+            </button>
+            <div className="flex items-center gap-3 text-[11px] text-[var(--text-dim)]" aria-hidden="true">
+              <span className="h-px flex-1 bg-white/10" />
+              <span>أو تابع باسم المستخدم</span>
+              <span className="h-px flex-1 bg-white/10" />
+            </div>
             <input
               type="text"
               placeholder="اسم المستخدم"

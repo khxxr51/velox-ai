@@ -17,6 +17,8 @@
   },
   "dependencies": {
     "@capacitor/android": "^9.1.1",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/browser": "^9.0.2",
     "@capacitor/core": "^9.1.1",
     "@capacitor/local-notifications": "^9.0.0",
     "@google/genai": "^2.4.0",

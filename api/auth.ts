@@ -179,6 +179,21 @@ function clientIp(headers: Record<string, unknown> | undefined, fallback?: strin
 }
 
 const AUTH_EMAIL_DOMAIN = 'veloxai.app';
+
+// Google OAuth (server-side allowlist only): the client names a platform and the server
+// picks the redirect target, so a caller can never steer the flow to an arbitrary origin.
+// The same three targets must be listed under Supabase Auth > URL Configuration.
+const GOOGLE_REDIRECTS = {
+  web: 'https://velox-ai-five.vercel.app/',
+  android: 'com.veloxai.app://login-callback',
+  windows: 'velox://login-callback',
+} as const;
+type GooglePlatform = keyof typeof GOOGLE_REDIRECTS;
+
+function resolveGooglePlatform(raw: unknown): GooglePlatform {
+  if (raw === 'android' || raw === 'windows') return raw;
+  return 'web';
+}
 const EMAIL_NOT_CONFIRMED_CODE = 'email_not_confirmed';
 const EMAIL_NOT_CONFIRMED_ERROR =
   'البريد الإلكتروني غير مؤكد بعد. فعّل بريدك من رسالة التأكيد ثم سجّل الدخول من جديد.';
@@ -226,7 +241,7 @@ function isEmailNotConfirmed(result: UpstreamResult): boolean {
 }
 
 function publicAuthError(
-  kind: 'login' | 'signup' | 'refresh' | 'chats',
+  kind: 'login' | 'signup' | 'refresh' | 'chats' | 'google',
   status: number,
   upstream?: UpstreamResult,
 ): string {
@@ -234,6 +249,7 @@ function publicAuthError(
   if (status === 429) return 'محاولات كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.';
   if (status === 400 || status === 401 || status === 403 || status === 422) {
     if (kind === 'login') return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
+    if (kind === 'google') return 'تعذّر إكمال الدخول عبر Google. أعد المحاولة.';
     if (kind === 'signup') return 'تعذّر إنشاء الحساب. تحقق من البيانات ثم حاول مجدداً.';
     return 'انتهت الجلسة. سجّل الدخول من جديد.';
   }
@@ -386,6 +402,124 @@ function jwtExpired(accessToken: string): boolean {
 // No token cache: every call confirms the token with Supabase /auth/v1/user, so a signed-out
 // or revoked token is rejected on its very next use. The local exp gate only avoids a useless
 // round-trip for tokens that are already expired.
+// GET /auth/v1/user with the candidate access token itself (never the anon key as bearer):
+// Supabase answers 200 + the user only for a live token, which is exactly the proof the
+// implicit-flow exchange below needs before tokens are ever handed to the client.
+async function fetchTokenUser(config: ProxyConfig, accessToken: string): Promise<any | null> {
+  if (jwtExpired(accessToken)) return null;
+  const result = await callSupabase(`${config.url}/auth/v1/user`, {
+    method: 'GET',
+    headers: {
+      apikey: config.key,
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+    },
+  });
+  if (!result?.ok || !result.data || typeof result.data.id !== 'string' || !result.data.id) return null;
+  return result.data;
+}
+
+// Google OAuth authorize URL. Built server-side so the redirect target always comes from
+// the allowlist above; only the anon key crosses this endpoint (it is already public).
+// The response shape ({ url, redirectTo }) is consumed by every platform identically.
+async function googleOauthUrl(config: ProxyConfig, platform: GooglePlatform): Promise<ProxyResult> {
+  const redirectTo = GOOGLE_REDIRECTS[platform];
+  return {
+    status: 200,
+    payload: {
+      url: `${config.url}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(redirectTo)}&scopes=${encodeURIComponent('openid email profile')}&prompt=select_account`,
+      redirectTo,
+      provider: 'google',
+    },
+  };
+}
+
+// Google OAuth exchange. Three accepted proofs, all verified by Supabase before any token
+// is returned (the client never receives a secret, and nothing here trusts client claims):
+//  1. PKCE `code` + the `code_verifier` the client generated/stored -> /token?grant_type=pkce.
+//  2. Implicit `access_token`(+optional refresh_token) from the redirect fragment ->
+//     re-verified against /auth/v1/user, then re-issued via the refresh grant so the
+//     returned access token is one Supabase minted in this call.
+//  3. `refresh_token` alone -> /token?grant_type=refresh_token (same as the refresh action).
+async function googleExchange(
+  config: ProxyConfig,
+  input: { code: string; codeVerifier: string; accessToken: string; refreshToken: string },
+): Promise<ProxyResult> {
+  const fail = (status: number, upstream?: UpstreamResult): ProxyResult => ({
+    status,
+    payload: { error: publicAuthError('google', status, upstream) },
+  });
+
+  if (input.code && input.codeVerifier) {
+    const result = await callSupabase(`${config.url}/auth/v1/token?grant_type=pkce`, {
+      method: 'POST',
+      headers: authHeaders(config),
+      body: JSON.stringify({ auth_code: input.code, code_verifier: input.codeVerifier }),
+    });
+    if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى خدمة المصادقة حالياً. أعد المحاولة.' } };
+    if (!result.ok) {
+      console.warn('[api/auth] google pkce exchange failed upstream:', describeUpstream(result).slice(0, 500));
+      return fail(401, result);
+    }
+    const payload = sessionPayload(result.data);
+    if (!payload) return fail(502);
+    return { status: 200, payload };
+  }
+
+  if (input.accessToken) {
+    const user = await fetchTokenUser(config, input.accessToken);
+    if (!user) return fail(401);
+    if (input.refreshToken) {
+      const refreshed = await callSupabase(`${config.url}/auth/v1/token?grant_type=refresh_token`, {
+        method: 'POST',
+        headers: authHeaders(config),
+        body: JSON.stringify({ refresh_token: input.refreshToken }),
+      });
+      if (refreshed?.ok) {
+        const payload = sessionPayload(refreshed.data);
+        // Only adopt the refreshed session when it belongs to the verified token owner.
+        if (payload && payload.user && (payload.user as { id?: unknown }).id === user.id) {
+          return { status: 200, payload };
+        }
+      }
+      // Refresh rejected/mismatched: fall through to the verified implicit session below.
+    }
+    const expiresAt = Math.floor(Date.now() / 1000) + 3500;
+    return {
+      status: 200,
+      payload: {
+        access_token: input.accessToken,
+        refresh_token: input.refreshToken,
+        user,
+        expires_at: expiresAt,
+        session: {
+          access_token: input.accessToken,
+          refresh_token: input.refreshToken,
+          user,
+        },
+      },
+    };
+  }
+
+  if (input.refreshToken) {
+    const result = await callSupabase(`${config.url}/auth/v1/token?grant_type=refresh_token`, {
+      method: 'POST',
+      headers: authHeaders(config),
+      body: JSON.stringify({ refresh_token: input.refreshToken }),
+    });
+    if (!result) return { status: 504, payload: { error: 'تعذّر الوصول إلى خدمة المصادقة حالياً. أعد المحاولة.' } };
+    if (!result.ok) {
+      console.warn('[api/auth] google refresh exchange failed upstream:', describeUpstream(result).slice(0, 500));
+      return fail(401, result);
+    }
+    const payload = sessionPayload(result.data);
+    if (!payload) return fail(502);
+    return { status: 200, payload };
+  }
+
+  return fail(400);
+}
+
 async function verifyTokenUserId(config: ProxyConfig, accessToken: string): Promise<string | null> {
   if (jwtExpired(accessToken)) return null;
   const result = await callSupabase(`${config.url}/auth/v1/user`, {
@@ -494,6 +628,43 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         action === 'signup'
           ? await signupWithPassword(config, email, password)
           : await loginWithPassword(config, email, password);
+      return res.status(result.status).json(result.payload);
+    }
+
+    if (action === 'google_oauth_url') {
+      const platform = resolveGooglePlatform(body.platform);
+      const result = await googleOauthUrl(config, platform);
+      return res.status(result.status).json(result.payload);
+    }
+
+    if (action === 'google_exchange') {
+      if (authRateLimited(ip)) {
+        return res.status(429).json({ error: 'محاولات الحساب كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
+      }
+      const code = typeof body.code === 'string' ? body.code.trim() : '';
+      const codeVerifier = typeof body.codeVerifier === 'string' ? body.codeVerifier.trim() : '';
+      const exchangeAccessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
+      const exchangeRefreshToken = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : '';
+      if (
+        (code && !isBoundedToken(code, 4096)) ||
+        (codeVerifier && !isBoundedToken(codeVerifier, 256)) ||
+        (exchangeAccessToken && !isBoundedToken(exchangeAccessToken)) ||
+        (exchangeRefreshToken && !isBoundedToken(exchangeRefreshToken))
+      ) {
+        return res.status(400).json({ error: 'بيانات الدخول عبر Google غير صالحة.' });
+      }
+      if (!code && !exchangeAccessToken && !exchangeRefreshToken) {
+        return res.status(400).json({ error: 'بيانات الدخول عبر Google غير صالحة.' });
+      }
+      if (code && !codeVerifier) {
+        return res.status(400).json({ error: 'بيانات الدخول عبر Google غير صالحة.' });
+      }
+      const result = await googleExchange(config, {
+        code,
+        codeVerifier,
+        accessToken: exchangeAccessToken,
+        refreshToken: exchangeRefreshToken,
+      });
       return res.status(result.status).json(result.payload);
     }
 

@@ -184,6 +184,30 @@ globalThis.fetch = async (input, init = {}) => {
   if (!parsed.hostname.endsWith('supabase.co')) return realFetch(input, init);
 
   // ---------- Google Play P0 handlers (delete-account / report) ----------
+  // Google OAuth stand-ins: PKCE exchange + refresh grant return a deterministic user the
+  // google_exchange checks below assert on (session shape + gmail identity preserved).
+  if (parsed.pathname === '/auth/v1/token' && parsed.searchParams.get('grant_type') === 'pkce') {
+    const grantBody = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+    if (!grantBody.auth_code || grantBody.auth_code === 'bad-code') return jsonResponse(401, { error: 'invalid_grant' });
+    const token = makeJwt({ sub: 'google-user-0000000000000001', exp: nowSec + 3600 });
+    return jsonResponse(200, {
+      access_token: token,
+      refresh_token: 'google-refresh-token',
+      expires_in: 3600,
+      user: { id: 'google-user-0000000000000001', email: 'velox.user@gmail.com', user_metadata: { full_name: 'Velox User' } },
+    });
+  }
+  if (parsed.pathname === '/auth/v1/token' && parsed.searchParams.get('grant_type') === 'refresh_token') {
+    const grantBody = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+    if (!grantBody.refresh_token || grantBody.refresh_token === 'bad-refresh') return jsonResponse(401, { error: 'invalid_grant' });
+    const token = makeJwt({ sub: 'google-user-0000000000000001', exp: nowSec + 3600 });
+    return jsonResponse(200, {
+      access_token: token,
+      refresh_token: grantBody.refresh_token,
+      expires_in: 3600,
+      user: { id: 'google-user-0000000000000001', email: 'velox.user@gmail.com', user_metadata: { full_name: 'Velox User' } },
+    });
+  }
   if (parsed.pathname === '/auth/v1/token' && parsed.searchParams.get('grant_type') === 'password') {
     const creds = typeof init.body === 'string' ? JSON.parse(init.body) : {};
     const sub = (globalThis.__veloxPasswordUsers || []).find((u) => u.email === creds.email && u.password === creds.password);
@@ -1270,6 +1294,88 @@ const authMatch = await callHandler(authHandler, {
   body: { action: 'get_chats', accessToken: VALID_TOKEN, userId: OWNER_ID },
 });
 check('/api/auth accepts the token owner reading their own chats', authMatch.statusCode === 200, `got ${authMatch.statusCode}`);
+
+// ===================== /api/auth Google OAuth =====================
+
+const googleUrlWeb = await callHandler(authHandler, {
+  body: { action: 'google_oauth_url', platform: 'web' },
+});
+check(
+  '/api/auth google_oauth_url returns the web redirect allowlist URL',
+  googleUrlWeb.statusCode === 200 &&
+    googleUrlWeb.payload?.redirectTo === 'https://velox-ai-five.vercel.app/' &&
+    typeof googleUrlWeb.payload?.url === 'string' &&
+    googleUrlWeb.payload.url.includes('/auth/v1/authorize') &&
+    googleUrlWeb.payload.url.includes('provider=google'),
+  JSON.stringify(googleUrlWeb.payload || {}).slice(0, 200),
+);
+
+const googleUrlAndroid = await callHandler(authHandler, {
+  body: { action: 'google_oauth_url', platform: 'android' },
+});
+check(
+  '/api/auth google_oauth_url returns the Android deep-link redirect',
+  googleUrlAndroid.statusCode === 200 &&
+    googleUrlAndroid.payload?.redirectTo === 'com.veloxai.app://login-callback' &&
+    googleUrlAndroid.payload.url.includes(encodeURIComponent('com.veloxai.app://login-callback')),
+  JSON.stringify(googleUrlAndroid.payload || {}).slice(0, 200),
+);
+
+const googleUrlEvil = await callHandler(authHandler, {
+  body: { action: 'google_oauth_url', platform: 'https://evil.example/phish' },
+});
+check(
+  '/api/auth google_oauth_url never honors a caller-supplied redirect origin',
+  googleUrlEvil.statusCode === 200 &&
+    googleUrlEvil.payload?.redirectTo === 'https://velox-ai-five.vercel.app/' &&
+    !String(googleUrlEvil.payload?.url || '').includes('evil.example'),
+  JSON.stringify(googleUrlEvil.payload || {}).slice(0, 200),
+);
+
+const googlePkceOk = await callHandler(authHandler, {
+  body: { action: 'google_exchange', code: 'good-auth-code', codeVerifier: 'test-verifier-value' },
+});
+check(
+  '/api/auth google_exchange exchanges a PKCE code into the standard session shape',
+  googlePkceOk.statusCode === 200 &&
+    typeof googlePkceOk.payload?.access_token === 'string' &&
+    googlePkceOk.payload?.user?.email === 'velox.user@gmail.com' &&
+    googlePkceOk.payload?.session?.access_token === googlePkceOk.payload?.access_token,
+  `got ${googlePkceOk.statusCode}`,
+);
+
+const googlePkceBad = await callHandler(authHandler, {
+  body: { action: 'google_exchange', code: 'bad-code', codeVerifier: 'test-verifier-value' },
+});
+check('/api/auth google_exchange rejects a bad PKCE code (401)', googlePkceBad.statusCode === 401, `got ${googlePkceBad.statusCode}`);
+
+const googleImplicitOk = await callHandler(authHandler, {
+  body: { action: 'google_exchange', accessToken: VALID_TOKEN, refreshToken: 'good-refresh-token' },
+});
+check(
+  '/api/auth google_exchange verifies an implicit token and returns the owner session',
+  googleImplicitOk.statusCode === 200 &&
+    googleImplicitOk.payload?.user?.id === OWNER_ID &&
+    typeof googleImplicitOk.payload?.access_token === 'string',
+  `got ${googleImplicitOk.statusCode}`,
+);
+
+const googleImplicitForged = await callHandler(authHandler, {
+  body: { action: 'google_exchange', accessToken: 'forged-opaque-token', refreshToken: 'good-refresh-token' },
+});
+check('/api/auth google_exchange rejects a forged implicit token (401)', googleImplicitForged.statusCode === 401, `got ${googleImplicitForged.statusCode}`);
+
+const googleEmpty = await callHandler(authHandler, { body: { action: 'google_exchange' } });
+check('/api/auth google_exchange rejects an empty proof (400)', googleEmpty.statusCode === 400, `got ${googleEmpty.statusCode}`);
+
+const googleRefreshOnly = await callHandler(authHandler, {
+  body: { action: 'google_exchange', refreshToken: 'good-refresh-token' },
+});
+check(
+  '/api/auth google_exchange accepts a refresh-token-only proof',
+  googleRefreshOnly.statusCode === 200 && googleRefreshOnly.payload?.user?.email === 'velox.user@gmail.com',
+  `got ${googleRefreshOnly.statusCode}`,
+);
 
 // ===================== local vault (web path) =====================
 
@@ -2801,12 +2907,12 @@ check(
 );
 
 const publicSw = (await readIfExists('public/sw.js')) || '';
-check("public/sw.js cache name is 'velox-v88'", /CACHE_NAME\s*=\s*'velox-v88'/.test(publicSw));
+check("public/sw.js cache name is 'velox-v89'", /CACHE_NAME\s*=\s*'velox-v89'/.test(publicSw));
 
 const androidSwPath = 'android/app/src/main/assets/public/sw.js';
 const androidSw = await readIfExists(androidSwPath);
 if (androidSw !== null) {
-  check('android web assets match public/sw.js cache version (velox-v88)', /CACHE_NAME\s*=\s*'velox-v88'/.test(androidSw));
+  check('android web assets match public/sw.js cache version (velox-v89)', /CACHE_NAME\s*=\s*'velox-v89'/.test(androidSw));
 } else {
   skipCount++;
   console.log('SKIP  Android web assets not present in this checkout (android assets/public/sw.js missing).');

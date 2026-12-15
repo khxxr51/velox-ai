@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, Notification, nativeImage, session } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, Notification, nativeImage, session, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -113,6 +113,14 @@ function createWindow() {
     mainWindow.loadURL(PROD_URL).catch(() => {});
   }
 
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (pendingAuthUrl) {
+      const url = pendingAuthUrl;
+      pendingAuthUrl = null;
+      mainWindow?.webContents.send('velox-auth-callback', url);
+    }
+  });
+
   mainWindow.webContents.on('did-fail-load', (_event, _code, _description, validatedURL, isMainFrame) => {
     if (!isMainFrame || !validatedURL) return;
     if (validatedURL.startsWith('data:')) return;
@@ -179,6 +187,49 @@ function handleNotify(_event, payload) {
 ipcMain.on('velox-notify', handleNotify);
 ipcMain.on('velox-show-notification', handleNotify);
 
+// Renderer -> system browser for OAuth authorize URLs only (Google rejects embedded
+// WebViews). The host+path gate is re-checked here; the preload gate is not trusted.
+ipcMain.on('velox-open-external', (_event, payload) => {
+  const url = typeof payload?.url === 'string' ? payload.url : '';
+  if (!url || url.length > 4096) return;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' || !parsed.hostname.endsWith('.supabase.co') || !parsed.pathname.startsWith('/auth/v1/authorize')) return;
+  } catch {
+    return;
+  }
+  shell.openExternal(url).catch(() => {});
+});
+
+// velox://login-callback deep link: register the scheme, then forward auth returns
+// to the renderer (which parses ?code= / #access_token= and completes sign-in).
+// Cold start: the URL rides process.argv; warm start: second-instance argv.
+const VELOX_PROTOCOL = 'velox';
+let pendingAuthUrl = null;
+
+function forwardAuthUrl(url) {
+  if (!url || !url.startsWith(`${VELOX_PROTOCOL}://login-callback`)) return;
+  pendingAuthUrl = url;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('velox-auth-callback', url);
+  }
+}
+
+function authUrlFromArgv(argv) {
+  if (!Array.isArray(argv)) return '';
+  return argv.find((arg) => typeof arg === 'string' && arg.startsWith(`${VELOX_PROTOCOL}://login-callback`)) || '';
+}
+
+if (!app.isDefaultProtocolClient(VELOX_PROTOCOL)) {
+  try {
+    app.setAsDefaultProtocolClient(VELOX_PROTOCOL);
+  } catch {}
+}
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  forwardAuthUrl(url);
+});
+
 // Single instance: a second launch (shortcut/taskbar icon while the app is
 // already running in the background/tray) just surfaces the existing
 // window instantly instead of starting a fresh copy from scratch.
@@ -186,9 +237,13 @@ const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => showMainWindow());
+  app.on('second-instance', (_event, argv) => {
+    forwardAuthUrl(authUrlFromArgv(argv));
+    showMainWindow();
+  });
 
   app.whenReady().then(() => {
+    forwardAuthUrl(authUrlFromArgv(process.argv));
     // HTTP cache for the default session (assets reused across launches).
     try {
       session.defaultSession.setCacheSize?.(268435456);
