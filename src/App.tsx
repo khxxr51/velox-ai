@@ -1163,7 +1163,7 @@ function GoogleIcon({ size = 20 }: { size?: number }) {
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png?v=94"
+      src="icons/icon-192.png?v=95"
       alt=""
       aria-hidden="true"
       width={size}
@@ -2842,6 +2842,8 @@ export default function App() {
   const [tasksOpen, setTasksOpen] = useState(false);
   const [promptLibOpen, setPromptLibOpen] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
   const [taskAlerts, setTaskAlerts] = useState<Array<{ id: string; title: string; status: 'completed' | 'failed'; result: string | null }>>([]);
   const [saveError, setSaveError] = useState('');
@@ -3849,7 +3851,7 @@ export default function App() {
     // always resolve to the same identity regardless of keyboard case/trailing spaces.
     const cleanName = sanitizeText(nameInput).trim().toLowerCase();
     const password = passInput;
-    if (!cleanName || !password) return setAuthError('يرجى إدخال الاسم وكلمة المرور');
+    if (!cleanName || !password) return setAuthError('يرجى إدخال البريد الإلكتروني وكلمة المرور');
     if (password.length < 6) return setAuthError('كلمة المرور يجب أن تكون 6 أحرف على الأقل.');
 
     // usernames without "@" are mapped to the internal domain so Supabase sees a real email.
@@ -4915,9 +4917,9 @@ export default function App() {
 
   if (!currentUser) {
     return (
-      <div dir="rtl" className="relative flex min-h-dvh flex-col overflow-hidden bg-[#05070D] text-[var(--text-main)]">
+      <div dir="rtl" style={{ background: '#05070E' }} className="relative flex min-h-dvh flex-col overflow-hidden text-[var(--text-main)]">
         <div className="relative w-full shrink-0 overflow-hidden">
-          <img src="velox-robot.svg" alt="" aria-hidden="true" draggable={false} className="velox-robot-float block h-[46dvh] max-h-[440px] min-h-[280px] w-full object-cover object-top" />
+          <img src="velox-robot.svg" alt="" aria-hidden="true" draggable={false} className="velox-robot-float block h-[52dvh] max-h-[520px] min-h-[300px] w-full object-cover object-top" />
           <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[#111522] to-transparent" />
         </div>
         <div className="auth-sheet relative z-10 -mt-6 flex flex-1 flex-col px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-5">
@@ -4929,21 +4931,24 @@ export default function App() {
             <form onSubmit={handleAuth} className="space-y-3">
             {/* fields first; Google button rendered after the divider below */}
             <label className="auth-field flex items-center gap-2.5 px-4 py-3">
-              <Icon icon={User} className="h-4.5 w-4.5 shrink-0 text-[var(--text-dim)]" />
+              <Icon icon={Envelope} className="h-4.5 w-4.5 shrink-0 text-[var(--text-dim)]" />
               <input
                 type="text"
-                placeholder="اسم المستخدم"
+                placeholder="البريد الإلكتروني أو اسم المستخدم"
                 value={nameInput}
                 onChange={(e) => setNameInput(e.target.value)}
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
               />
+              <button type="button" onClick={() => setShowPassword((v) => !v)} title={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'} className="shrink-0 text-[var(--text-dim)] transition-colors hover:text-[var(--text-main)]">
+                <span className={showPassword ? 'opacity-50' : ''}><Icon icon={Lock} className="h-4.5 w-4.5" /></span>
+              </button>
             </label>
             <label className="auth-field flex items-center gap-2.5 px-4 py-3">
               <Icon icon={Lock} className="h-4.5 w-4.5 shrink-0 text-[var(--text-dim)]" />
               <input
-                type="password"
+                type={showPassword ? 'text' : 'password'}
                 placeholder="كلمة المرور"
                 value={passInput}
                 onChange={(e) => setPassInput(e.target.value)}
@@ -4978,10 +4983,10 @@ export default function App() {
               type="button"
               onClick={() => void handleGoogleSignIn()}
               disabled={googleBusy || authBusy}
-              className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-white py-3 text-sm font-semibold text-slate-800 shadow-lg shadow-black/30 ring-1 ring-black/10 transition-all duration-200 hover:bg-slate-50 hover:shadow-xl disabled:cursor-not-allowed disabled:opacity-50"
+              className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-white shadow-lg shadow-black/40 ring-1 ring-black/10 transition-all duration-200 hover:bg-slate-50 hover:scale-105 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <GoogleIcon size={20} />
-              <span>{googleBusy ? 'جارٍ الاتصال بـ Google...' : 'المتابعة باستخدام Google'}</span>
+              <GoogleIcon size={26} />
+              <span className="sr-only">{googleBusy ? 'جارٍ الاتصال بـ Google...' : 'المتابعة باستخدام Google'}</span>
             </button>
           {accounts.length > 0 && authMode === 'login' && (
             <div className="flex flex-wrap gap-2 border-t border-[var(--border-color)] pt-2">
@@ -5081,9 +5086,9 @@ export default function App() {
   );
 
   return (
-    <div dir="rtl" className="flex h-dvh overflow-hidden bg-[var(--bg-main)] pt-[env(safe-area-inset-top,0px)] text-[var(--text-main)]">
-      {sidebarOpen && <div className="fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => setSidebarOpen(false)} />}
-      <aside className={`fixed inset-y-0 right-0 z-40 flex w-[260px] flex-col bg-[var(--bg-panel)]/95 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xl transition-transform duration-300 ease-out md:static md:translate-x-0 ${sidebarOpen ? 'translate-x-0' : 'translate-x-full md:translate-x-0'}`}>
+    <div dir="rtl" style={{ background: '#05070E' }} className="flex h-dvh overflow-hidden pt-[env(safe-area-inset-top,0px)] text-[var(--text-main)]">
+      {sidebarOpen && <div className="fixed inset-0 z-30 bg-black/60 backdrop-blur-sm" onClick={() => setSidebarOpen(false)} />}
+      <aside className={`fixed inset-y-0 right-0 z-40 flex w-[285px] max-w-[88vw] flex-col border-s border-white/10 shadow-2xl shadow-black/60 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xl transition-transform duration-300 ease-out ${sidebarOpen ? 'translate-x-0' : 'translate-x-full'}`} style={{ background: 'linear-gradient(180deg,#0D1120,#070A13)' }}>
         <div className="flex items-center gap-2 px-4 pb-1 pt-4">
           <VeloxLogo size={30} />
           <span className="font-display text-[15px] font-semibold text-[var(--text-strong)]">Velox AI</span>
@@ -5194,30 +5199,32 @@ export default function App() {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="app-header flex h-12 shrink-0 items-center gap-2 px-3 md:px-4">
-          <button
-            onClick={() => setSidebarOpen(true)}
-            className="rounded-lg px-2 py-1.5 text-[var(--text-soft)] hover:bg-[var(--bg-elev)] md:hidden"
-            aria-label="القائمة"
-          >
-            <Icon icon={List} className="h-4 w-4" />
-          </button>
-          <div className="flex flex-1 items-center justify-center gap-1.5 text-[13px] font-medium text-[var(--text-muted)]">
-            <span className="inline-flex items-center gap-1.5">
-              <VeloxLogo size={20} />
-              <span className="font-display font-semibold text-[var(--text-strong)]">Velox AI{isTempChat && <span className="text-amber-600 dark:text-amber-400/90"> · مؤقتة</span>}</span>
+        <header className="app-header relative flex h-14 shrink-0 items-center gap-2 px-3 md:px-4">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <button onClick={() => setSidebarOpen(true)} title="القائمة الجانبية" aria-label="القائمة الجانبية" className="tool-capsule h-9 w-9 border border-white/10 bg-white/[0.04] text-[var(--text-soft)] backdrop-blur transition-colors hover:bg-white/[0.08] md:hidden">
+              <Icon icon={List} className="h-4.5 w-4.5" />
+            </button>
+            <VeloxLogo size={26} />
+            <span className="truncate font-display text-[15px] font-bold text-white">Velox AI{isTempChat && <span className="text-amber-400"> · مؤقتة</span>}</span>
+          </div>
+          <div className="pointer-events-none absolute left-1/2 top-1/2 hidden -translate-x-1/2 -translate-y-1/2 sm:block">
+            <span className="persona-pill inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium text-white/90">
+              <Icon icon={Sparkle} className="h-3.5 w-3.5 text-[#38BDF8]" /> {activePersona.label}
             </span>
           </div>
-          <button onClick={exportPdf} title="تصدير المحادثة PDF" className="rounded-lg px-2 py-1.5 text-[var(--text-soft)] hover:bg-[var(--bg-elev)]">
-            <Icon icon={FileArrowDown} weight="bold" className="h-4 w-4" />
-          </button>
-          {currentUser.settings.pinCode ? (
-            <button onClick={lockVault} title="قفل الشاشة" className="rounded-lg px-2 py-1.5 text-[var(--text-soft)] hover:bg-[var(--bg-elev)]">
-              <Icon icon={Lock} className="h-4 w-4" />
+          <div className="ms-auto flex items-center gap-1.5">
+            <button onClick={exportPdf} title="تصدير المحادثة PDF" className="tool-capsule h-9 w-9 border border-white/10 bg-white/[0.04] text-[var(--text-soft)] backdrop-blur transition-colors hover:bg-white/[0.08]">
+              <Icon icon={FileArrowDown} className="h-4 w-4" />
             </button>
-          ) : (
-            <span className="w-8" />
-          )}
+            {currentUser.settings.pinCode && (
+              <button onClick={lockVault} title="قفل الشاشة" className="tool-capsule h-9 w-9 border border-white/10 bg-white/[0.04] text-[var(--text-soft)] backdrop-blur transition-colors hover:bg-white/[0.08]">
+                <Icon icon={Lock} className="h-4 w-4" />
+              </button>
+            )}
+            <button onClick={() => setSidebarOpen((v) => !v)} title="القائمة الجانبية" aria-label="القائمة الجانبية" className="tool-capsule hidden h-9 w-9 border border-white/10 bg-white/[0.04] text-[var(--text-soft)] backdrop-blur transition-colors hover:bg-white/[0.08] md:inline-flex">
+              <Icon icon={List} className="h-4.5 w-4.5" />
+            </button>
+          </div>
         </header>
 
         <div className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-1.5">
@@ -5249,17 +5256,17 @@ export default function App() {
             {displayedMessages.length === 0 && !isLoading ? (
               <div className="welcome-wrap flex flex-1 flex-col items-center justify-center gap-3 py-8 text-center">
                 <div className="relative flex items-center justify-center">
-                  <div aria-hidden="true" className="plasma-orb flex h-[104px] w-[104px] items-center justify-center md:h-[124px] md:w-[124px]">
-                    <VeloxLogo size={64} />
+                  <div aria-hidden="true" className="plasma-orb flex h-[128px] w-[128px] items-center justify-center md:h-[148px] md:w-[148px]">
+                    <VeloxLogo size={76} />
                   </div>
                 </div>
                 <h2 className="welcome-title font-display text-[26px] font-bold leading-tight text-[var(--text-strong)]">مرحباً، أنا Velox AI</h2>
                 <p className="max-w-sm text-sm leading-relaxed text-[var(--text-muted)]">مساعدك الذكي المتكامل للمحادثة والإبداع</p>
                 <div className="mt-2 grid w-full max-w-md grid-cols-2 gap-2.5">
                   {[
-                    { icon: ImageIcon, label: 'أنشئ صورة', hint: 'صف أي مشهد وسيُرسَم فوراً بأسلوب احترافي', cls: 'col-span-2 border-violet-400/30 bg-violet-500/10 text-violet-300 shadow-[0_0_18px_rgba(167,139,250,0.18)]', iconCls: 'bg-violet-500/25 text-violet-200', prompt: 'أنشئ صورة لـ ' },
-                    { icon: Lightbulb, label: 'اشرح فكرة', hint: 'تبسيط أي موضوع معقد', cls: 'border-amber-400/30 bg-amber-500/10 text-amber-300 shadow-[0_0_18px_rgba(245,158,11,0.18)]', iconCls: 'bg-amber-500/25 text-amber-200', prompt: 'اشرح لي ببساطة: ' },
-                    { icon: Translate, label: 'ترجم وُلخّص', hint: 'نصوص ومستندات بأي لغة', cls: 'border-sky-400/30 bg-sky-500/10 text-sky-300 shadow-[0_0_18px_rgba(56,189,248,0.18)]', iconCls: 'bg-sky-500/25 text-sky-200', prompt: 'لخّص وترجم لي هذا النص: ' },
+                    { icon: ImageIcon, label: 'أنشئ صورة', hint: 'صف أي مشهد وسيُرسَم فوراً بأسلوب احترافي', cls: 'col-span-2 border-white/10 text-white', iconCls: 'bg-white/[0.07] text-white', prompt: 'أنشئ صورة لـ ' },
+                    { icon: Lightbulb, label: 'اشرح فكرة', hint: 'تبسيط أي موضوع معقد', cls: 'border-white/10 text-white', iconCls: 'bg-white/[0.07] text-white', prompt: 'اشرح لي ببساطة: ' },
+                    { icon: Translate, label: 'ترجم وُلخّص', hint: 'نصوص ومستندات بأي لغة', cls: 'border-white/10 text-white', iconCls: 'bg-white/[0.07] text-white', prompt: 'لخّص وترجم لي هذا النص: ' },
                   ].map((c) => (
                     <button
                       key={c.label}
@@ -5278,8 +5285,9 @@ export default function App() {
               <div className="flex flex-col gap-6">
                 {displayedMessages.map((m) =>
                   m.role === 'user' ? (
-                    <div key={m.id} data-mid={m.id} className="flex justify-start velox-msg-in">
-                      <div className="msg-user-bubble max-w-[85%] whitespace-pre-wrap break-words rounded-[24px] rounded-br-md border border-[#38BDF8]/25 bg-gradient-to-br from-[#2563EB]/95 via-[#1E3A8A]/85 to-[#312E81]/90 px-5 py-3 text-[15px] leading-relaxed text-white shadow-[0_8px_24px_rgba(37,99,235,0.3)]">
+                    <div key={m.id} data-mid={m.id} className="flex items-start gap-2.5 velox-msg-in">
+                      <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-white/90"><Icon icon={User} className="h-4 w-4" /></span>
+                      <div className="msg-user-bubble msg-bubble-dark max-w-[82%] whitespace-pre-wrap break-words rounded-[22px] rounded-ts-md px-4 py-3 text-[15px] leading-relaxed text-white/95">
                         {m.content}
                         {m.image && (
                           <img src={m.image} alt={m.fileName || 'مرفق'} className="mt-2 max-h-60 max-w-full rounded-xl border border-[var(--border-color)] object-contain" />
@@ -5513,7 +5521,7 @@ export default function App() {
               </div>
             )}
             {!imageMode && (
-              <div className="mb-2 flex min-h-[24px] items-center gap-2">
+              <div className="mb-2 hidden min-h-[24px] items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setWebSearch((v) => !v)}
@@ -5544,6 +5552,14 @@ export default function App() {
                 onChange={handleFileSelect}
                 className="hidden"
               />
+              {attachMenuOpen && (
+                <div className="mb-2 grid grid-cols-4 gap-1.5 rounded-2xl border border-white/10 bg-black/30 p-2">
+                  <button onClick={() => { fileInputRef.current?.click(); setAttachMenuOpen(false); }} title="إرفاق صورة أو مستند" className="flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] text-[var(--text-soft)] transition-colors hover:bg-white/[0.06]"><Icon icon={Paperclip} className="h-5 w-5 text-[#38BDF8]" />مرفقات</button>
+                  <button onClick={() => { setImageMode((v) => !v); setAttachMenuOpen(false); }} title="توليد / تعديل صورة" className={`flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] transition-colors hover:bg-white/[0.06] ${imageMode ? 'text-violet-300' : 'text-[var(--text-soft)]'}`}><DuotoneImage className="h-5 w-5 text-violet-300" />صورة</button>
+                  <button onClick={() => { void enhanceInputPrompt(); setAttachMenuOpen(false); }} disabled={enhancing || !input.trim()} title="تحسين النص" className="flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] text-[var(--text-soft)] transition-colors hover:bg-white/[0.06] disabled:opacity-40"><Icon icon={Sparkle} className="h-5 w-5 text-amber-300" />تحسين</button>
+                  <button onClick={() => { setPromptLibOpen(true); setAttachMenuOpen(false); }} title="مكتبة القوالب" className="flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] text-[var(--text-soft)] transition-colors hover:bg-white/[0.06]"><Icon icon={BookOpen} className="h-5 w-5 text-cyan-300" />قوالب</button>
+                </div>
+              )}
               <textarea
                 ref={textareaRef}
                 rows={2}
@@ -5556,18 +5572,31 @@ export default function App() {
                   }
                 }}
                 onPaste={handlePaste}
-                placeholder={imageMode ? 'صف الصورة التي تريد إنشاءها...' : 'اكتب رسالة إلى Velox AI...'}
+                placeholder={imageMode ? 'صف الصورة التي تريد إنشاءها...' : 'اكتب رسالتك لـ Velox AI...'}
                 className="max-h-48 min-h-[3.25rem] w-full resize-none bg-transparent px-1.5 py-2 text-[16px] leading-relaxed text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none"
               />
-              <div className="composer-footer-bar mt-1.5 flex items-center gap-1.5 px-2 pb-1">
+              <div className="composer-footer-bar mt-1.5 flex items-center gap-1.5 px-1 pb-1">
                 <div className="flex items-center gap-1.5">
                   <button
-                    onClick={() => fileInputRef.current?.click()}
-                    title="إرفاق صورة أو مستند (PDF, DOCX, TXT, CSV...)"
-                    className="tool-capsule h-10 w-10 shrink-0 bg-sky-500/15 text-sky-400 shadow-[0_0_14px_rgba(56,189,248,0.25)] transition-colors hover:bg-sky-500/25"
+                    onClick={() => setAttachMenuOpen((v) => !v)}
+                    title="إضافة مرفقات ومزايا"
+                    aria-expanded={attachMenuOpen}
+                    className="tool-capsule h-10 w-10 shrink-0 border border-white/12 bg-white/[0.05] text-white transition-all hover:bg-white/[0.1]"
                   >
-                    <Icon icon={Plus} className="h-[22px] w-[22px]" />
+                    <span className={`inline-flex transition-transform duration-200 ${attachMenuOpen ? 'rotate-45' : ''}`}><Icon icon={Plus} className="h-[22px] w-[22px]" /></span>
                   </button>
+                  {!imageMode && (
+                    <button
+                      type="button"
+                      onClick={() => setWebSearch((v) => !v)}
+                      aria-pressed={webSearch}
+                      title={webSearch ? 'إيقاف البحث في الإنترنت' : 'تفعيل البحث في الإنترنت' }
+                      className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${webSearch ? 'border-[#38BDF8]/50 bg-[#2563EB]/25 text-[#7DD3FC]' : 'border-white/12 bg-white/[0.04] text-[var(--text-muted)] hover:bg-white/[0.08]'}`}
+                    >
+                      <span className={`h-1.5 w-1.5 rounded-full ${webSearch ? 'animate-pulse bg-[#38BDF8]' : 'bg-gray-500'}`} />
+                      <Icon icon={Globe} className="h-4 w-4" /> بحث الويب
+                    </button>
+                  )}
                   <button
                     onClick={() => setPromptLibOpen(true)}
                     title="مكتبة القوالب والبرومبتات"
@@ -5599,14 +5628,14 @@ export default function App() {
                   <button
                     onClick={toggleDictation}
                     title={dictating ? 'إيقاف الإملاء الصوتي' : 'إملاء صوتي'}
-                    className={`tool-capsule h-10 w-10 shrink-0 transition-colors ${dictating ? 'bg-red-500 text-white shadow-[0_0_18px_rgba(239,68,68,0.55)]' : 'bg-[#2563EB] text-white shadow-[0_0_18px_rgba(37,99,235,0.6)] hover:bg-[#3B82F6]'}`}
+                    className={`tool-capsule h-10 w-10 shrink-0 transition-colors ${dictating ? 'bg-red-500 text-white shadow-[0_0_18px_rgba(239,68,68,0.55)]' : 'border border-white/12 bg-white/[0.05] text-white hover:bg-white/[0.1]'}`}
                   >
                     {dictating ? <Icon icon={Square} weight="fill" className="h-5 w-5" /> : <DuotoneMic className="h-[22px] w-[22px]" />}
                   </button>
                   <button
                     onClick={() => { stopSpeaking(); setSpeakingId(null); setLiveOpen(true); }}
                     title="محادثة صوتية مباشرة"
-                    className="tool-capsule h-10 w-10 shrink-0 bg-[#38BDF8]/10 text-[#7DD3FC] shadow-[0_0_14px_rgba(37,99,235,0.3)] transition-colors hover:bg-sky-400/25"
+                    className="tool-capsule h-10 w-10 shrink-0 bg-[#2563EB] text-white shadow-[0_0_20px_rgba(37,99,235,0.65)] transition-all hover:bg-[#3B82F6]"
                   >
                     <Icon icon={PhoneCall} weight="fill" className="h-[22px] w-[22px]" />
                   </button>

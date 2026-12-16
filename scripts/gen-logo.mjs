@@ -13,8 +13,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = 'C:/Users/copar/Desktop/velox-logo.png';
-const BG = '#050811'; // luxury charcoal behind splash + adaptive background
-const PAD = 0.14; // safety margin around the star (web / ICO / legacy / splash)
+const BG = '#060A16'; // luxury navy gradient background
+const PAD = 0.18; // safety margin around the star (web / ICO / legacy / splash)
 const FG_PAD = 0.18; // extra margin for adaptive foreground (launcher masks)
 
 const srcMeta = await sharp(SRC).metadata();
@@ -45,7 +45,42 @@ const onBgContained = async (w, h, pad = PAD) => {
     .resize(side, side, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
     .png()
     .toBuffer();
-  return sharp({ create: { width: w, height: h, channels: 4, background: BG } }).composite([
+  // Navy night gradient: #060A16 to #111B36 with soft blue center halo
+  const gradientBuf = await sharp({
+    create: {
+      width: w,
+      height: h,
+      channels: 4,
+      background: { r: 0, g: 0, b: 0, alpha: 0 },
+    },
+  })
+    .composite([
+      {
+        input: await sharp({
+          create: { width: w, height: h, channels: 4, background: '#060A16' },
+        }).png().toBuffer(),
+        blend: 'over',
+      },
+      {
+        input: await sharp({
+          create: { width: w, height: h, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+        })
+          .composite([
+            {
+              input: Buffer.from(
+                `<svg width="${w}" height="${h}"><defs><radialGradient id="halo" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#1E3A8A" stop-opacity="0.35"/><stop offset="70%" stop-color="#060A16" stop-opacity="0"/></radialGradient></defs><rect width="100%" height="100%" fill="url(#halo)"/></svg>`
+              ),
+            },
+          ])
+          .png()
+          .toBuffer(),
+        blend: 'over',
+      },
+    ])
+    .png()
+    .toBuffer();
+  return sharp({ create: { width: w, height: h, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite([
+    { input: gradientBuf, gravity: 'center' },
     { input: logo, gravity: 'center' },
   ]);
 };

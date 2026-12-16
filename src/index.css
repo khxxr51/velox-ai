@@ -15,8 +15,8 @@
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg-main: #05070d;
-  --bg-panel: #0a0e17;
+  --bg-main: #05070E;
+  --bg-panel: #0B0F1C;
   --bg-elev: #121826;
   --bg-elev-2: #0e1422;
   --bg-hover: #1c2740;
@@ -242,7 +242,7 @@
 
 /* ---------- Reference design (Futuristic AI): auth sheet, plasma orb, bento ---------- */
 .auth-sheet {
-  background: linear-gradient(180deg, #141a2e 0%, #111522 40%, #0d1120 100%);
+  background: linear-gradient(180deg, #10182E 0%, #0B0F1C 45%, #070A13 100%);
   border-top: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 28px 28px 0 0;
   box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.09);
@@ -363,7 +363,7 @@
   -webkit-backdrop-filter: blur(12px);
 }
 .composer-capsule {
-  background: linear-gradient(180deg, #171e33 0%, #131724 55%, #101423 100%);
+  background: linear-gradient(180deg, #12192E 0%, #0C1122 55%, #080B16 100%);
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 24px;
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55), 0 0 26px rgba(37, 99, 235, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.09);
