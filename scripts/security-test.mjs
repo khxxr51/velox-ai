@@ -1224,19 +1224,28 @@ check(
 );
 rpcMode = 'allowed';
 
-// auth.ts reads the service key at cold start. A fresh module copy (no cache) imported
-// while the key is missing must answer 503 — imported now while the key is deleted.
+// auth.ts signup/login must not be blocked when the service key is missing — they should
+// fall back to the in-memory IP bucket and proceed to Supabase (mocked). This is the
+// regression guard for the signup/login 503 failure.
 delete process.env.SUPABASE_SERVICE_ROLE_KEY;
-const authHandlerNoKey =
-  (await import(`${pathToFileURL(path.join(bundleDir, 'auth.js')).href}?nokey=1`)).default;
+const authHandlerNoServiceKey =
+  (await import(`${pathToFileURL(path.join(bundleDir, 'auth.js')).href}?nosvc=1`)).default;
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key-0123456789';
-const authLoginNoKey = await callHandler(authHandlerNoKey, {
+const signupNoSvc = await callHandler(authHandlerNoServiceKey, {
+  body: { action: 'signup', email: 'newuser@example.com', password: 'correct-horse-1' },
+});
+check(
+  '/api/auth signup proceeds (not 503) when service key is missing',
+  signupNoSvc.statusCode !== 503,
+  `got ${signupNoSvc.statusCode}`,
+);
+const loginNoSvc = await callHandler(authHandlerNoServiceKey, {
   body: { action: 'login', email: 'user@example.com', password: 'secret123' },
 });
 check(
-  '/api/auth fails closed (503) when the service key was unavailable at startup',
-  authLoginNoKey.statusCode === 503,
-  `got ${authLoginNoKey.statusCode}`,
+  '/api/auth login proceeds (not 503) when service key is missing',
+  loginNoSvc.statusCode !== 503,
+  `got ${loginNoSvc.statusCode}`,
 );
 
 // Fresh auth module imported after the service key exists, so the RPC path is live.
