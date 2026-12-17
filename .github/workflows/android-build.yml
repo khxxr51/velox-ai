@@ -130,11 +130,22 @@ jobs:
         working-directory: android
         run: |
           BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
-          APK_FINGERPRINT=$("$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs \
-            app/build/outputs/apk/release/app-release.apk 2>/dev/null \
-            | grep -o 'SHA-256: [A-F0-9:]*' | head -1 | awk '{print $2}')
+          # Capture full output (do not suppress stderr) so any apksigner error is visible
+          APK_SIGNER_OUT=$("$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs \
+            app/build/outputs/apk/release/app-release.apk)
+          # Extract fingerprint supporting both old and new apksigner output formats:
+          # Old: "SHA-256: XX:XX:XX..."
+          # New: "certificate SHA-256 digest: XX:XX:XX..."
+          # Convert to uppercase first so sed pattern [A-F0-9] matches both cases.
+          APK_FINGERPRINT=$(echo "$APK_SIGNER_OUT" \
+            | grep -E -i -o '(SHA-256:|certificate SHA-256 digest:)[[:space:]]*[A-Fa-f0-9:]+' \
+            | head -1 \
+            | tr '[:lower:]' '[:upper:]' \
+            | sed -E 's/.*([A-F0-9]{2}(:[A-F0-9]{2}){31}).*/\1/')
           if [ -z "$APK_FINGERPRINT" ]; then
             echo "::error::Could not extract APK certificate fingerprint."
+            echo "apksigner output:"
+            echo "$APK_SIGNER_OUT"
             exit 1
           fi
           if [ -z "$EXPECTED_CERT_SHA256" ]; then
