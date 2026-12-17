@@ -1245,12 +1245,16 @@ function isDesktopEnv(): boolean {
 
 function apiUrl(path: string): string {
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  if (!isDesktopEnv()) return cleanPath;
+  // On Android file:// origin (local asset load without server.url), a relative
+  // /api/* path would resolve to file:///api/* and fail. Use the production
+  // origin for all API calls when running from file:// so Supabase/auth proxy
+  // and cloud services keep working over HTTPS.
   try {
     if (typeof window !== 'undefined' && window.location?.protocol === 'file:') {
       return `${PROD_API_ORIGIN}${cleanPath}`;
     }
   } catch {}
+  if (!isDesktopEnv()) return cleanPath;
   return cleanPath;
 }
 
@@ -2916,7 +2920,10 @@ export default function App() {
     } catch {}
   }, [activeUserId]);
   useEffect(() => {
-    const id = setInterval(() => setTick(Date.now()), 1000);
+    // Tick once per minute is enough for PIN/login lock countdown display. A 1-second
+    // interval forced a React render every second on the Main Thread; this keeps the
+    // countdown accurate within a minute while freeing the Main Thread during boot.
+    const id = setInterval(() => setTick(Date.now()), 60_000);
     return () => clearInterval(id);
   }, []);
 
@@ -5544,7 +5551,7 @@ export default function App() {
                 ) : null}
               </div>
             )}
-            <div className="composer-glow composer-capsule px-3 pb-2.5 pt-3 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+            <div className="composer-glow composer-capsule flex flex-col px-3 pb-2.5 pt-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] gap-2">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -5573,9 +5580,9 @@ export default function App() {
                 }}
                 onPaste={handlePaste}
                 placeholder={imageMode ? 'صف الصورة التي تريد إنشاءها...' : 'اكتب رسالتك لـ Velox AI...'}
-                className="max-h-48 min-h-[3.25rem] w-full resize-none bg-transparent px-1.5 py-2 text-[16px] leading-relaxed text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none"
+                className="max-h-48 min-h-[3.25rem] min-w-0 w-full resize-none bg-transparent px-1.5 py-2 text-[16px] leading-relaxed text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none"
               />
-              <div className="composer-footer-bar mt-1.5 flex items-center gap-1.5 px-1 pb-1">
+              <div className="composer-footer-bar mt-1.5 flex flex-wrap items-center justify-between gap-1.5 px-1 pb-1">
                 <div className="flex items-center gap-1.5">
                   <button
                     onClick={() => setAttachMenuOpen((v) => !v)}

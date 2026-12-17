@@ -1,0 +1,160 @@
+name: Build Android APK (Release)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: 'Release notes for this APK build'
+        required: false
+        default: 'Velox AI APK build from GitHub Actions'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Enforce main branch only
+        run: |
+          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            echo "::error::This workflow only runs on the 'main' branch. Current branch: ${{ github.ref }}"
+            exit 1
+          fi
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDKMANAGER=$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")
+          yes | "$SDKMANAGER" --licenses > /dev/null
+
+      - name: Install Android SDK platform 36 (compileSdk)
+        run: |
+          SDKMANAGER=$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Restore release upload keystore (fail closed without secrets)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KS_B64="${KEYSTORE_BASE64:-$ANDROID_KEYSTORE_BASE64}"
+          if [ -z "$KS_B64" ]; then
+            echo "::error::Release signing secrets are not configured (KEYSTORE_BASE64 or ANDROID_KEYSTORE_BASE64)."
+            exit 1
+          fi
+          echo "$KS_B64" | base64 -d > android/app/velox-release.jks
+          STORE_PASSWORD="${KEYSTORE_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+          KEY_ALIAS_VALUE="${KEY_ALIAS:-$ANDROID_KEY_ALIAS}"
+          KEY_PASSWORD_VALUE="${KEY_PASSWORD:-$ANDROID_KEY_PASSWORD}"
+          if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS_VALUE" ] || [ -z "$KEY_PASSWORD_VALUE" ]; then
+            echo "::error::Signing secrets are incomplete (KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD)."
+            exit 1
+          fi
+          printf 'storeFile=velox-release.jks\nstoreType=PKCS12\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$STORE_PASSWORD" "$KEY_ALIAS_VALUE" "$KEY_PASSWORD_VALUE" > android/keystore.properties
+
+      - name: Verify keystore integrity and expected alias
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          STORE_PASSWORD="${KEYSTORE_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+          KEY_ALIAS_VALUE="${KEY_ALIAS:-$ANDROID_KEY_ALIAS}"
+          # Do NOT assume KEYSTORE_BASE64 contains the correct key.
+          # Verify the decoded JKS is a valid keystore and contains the expected alias.
+          keytool -list -v -keystore android/app/velox-release.jks \
+            -alias "$KEY_ALIAS_VALUE" -storepass "$STORE_PASSWORD" > /dev/null 2>&1 || {
+            echo "::error::Decoded keystore is invalid or does not contain alias '$KEY_ALIAS_VALUE'. KEYSTORE_BASE64 may be incorrect."
+            exit 1
+          }
+
+      - name: Build signed release APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Verify APK exists and print size
+        working-directory: android
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          test -s "$APK" || { echo "::error::APK was not produced at $APK"; exit 1; }
+          SIZE=$(stat -c%s "$APK")
+          echo "APK path: $APK"
+          echo "APK size: $SIZE bytes ($((SIZE / 1024)) KB)"
+          echo "apk_path=$APK" >> $GITHUB_OUTPUT
+        id: verify
+
+      - name: Verify APK certificate fingerprint matches expected key
+        env:
+          EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}
+        working-directory: android
+        run: |
+          BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
+          APK_FINGERPRINT=$("$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs \
+            app/build/outputs/apk/release/app-release.apk 2>/dev/null \
+            | grep -o 'SHA-256: [A-F0-9:]*' | head -1 | awk '{print $2}')
+          if [ -z "$APK_FINGERPRINT" ]; then
+            echo "::error::Could not extract APK certificate fingerprint."
+            exit 1
+          fi
+          if [ -z "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::EXPECTED_CERT_SHA256 secret is not configured. Add it to compare APK certificate fingerprint against the current signing key."
+            exit 1
+          fi
+          # Normalize both fingerprints: lowercase + remove colons, so comparison
+          # tolerates letter-case and colon-format differences without altering the value itself.
+          APK_NORM=$(echo "$APK_FINGERPRINT" | tr '[:upper:]' '[:lower:]' | tr -d ':')
+          EXPECTED_NORM=$(echo "$EXPECTED_CERT_SHA256" | tr '[:upper:]' '[:lower:]' | tr -d ':')
+          if [ "$APK_NORM" != "$EXPECTED_NORM" ]; then
+            echo "::error::APK certificate fingerprint mismatch!"
+            echo "Expected (normalized): $EXPECTED_NORM"
+            echo "Actual (normalized):   $APK_NORM"
+            exit 1
+          fi
+
+      - name: Upload signed release APK (local install / testing)
+        uses: actions/upload-artifact@v4
+        with:
+          name: VeloxAI-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error

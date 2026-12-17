@@ -4,12 +4,9 @@ const config: CapacitorConfig = {
   appId: 'com.veloxai.app',
   appName: 'Velox AI',
   webDir: 'dist',
-  server: {
-    // Live deployment: the WebView loads the hosted app, so cloud updates
-    // reach users without rebuilding the APK. HTTPS only — never enable
-    // cleartext or mixed content.
-    url: 'https://velox-ai-five.vercel.app',
-  },
+  // Local asset load: WebView loads file:///android_asset/public/index.html.
+    // No remote server URL — the app works offline for its core UI. Cloud API
+    // calls use absolute HTTPS via apiUrl() -> PROD_API_ORIGIN when protocol is file:.
   android: {
     allowMixedContent: false,
     // Never expose the release WebView to remote DevTools inspection.

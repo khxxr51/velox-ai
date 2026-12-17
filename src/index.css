@@ -407,7 +407,7 @@
   }
   .msg-assistant-bubble { padding: 10px 14px; font-size: 14px; }
   .composer-glow textarea { min-height: 42px; }
-  .composer-glow .tool-capsule { height: 36px; min-width: 36px; }
-  .composer-glow .tool-capsule svg { width: 20px; height: 20px; }
+  .composer-glow .tool-capsule { height: 40px; min-width: 40px; }
+  .composer-glow .tool-capsule svg { width: 22px; height: 22px; }
   .composer-footer-bar { padding-bottom: 8px; }
 }
