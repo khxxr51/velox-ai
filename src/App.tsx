@@ -2799,6 +2799,8 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
+  // تشخيص مؤقت لمسار Google Login على Android: يعرض اسم المرحلة ورمز الخطأ فقط، بدون توكنات أو أسرار.
+  const [googleDiagnostic, setGoogleDiagnostic] = useState<{ stage: string; code?: string } | null>(null);
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
   const [externalEmail, setExternalEmail] = useState<string | null>(null);
   const [emailVerifiedAt, setEmailVerifiedAt] = useState<string | null>(null);
@@ -3468,6 +3470,7 @@ export default function App() {
         window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
       } catch {}
       const ok = await finishGoogleSignIn(proof);
+      if (!ok) setGoogleDiagnostic({ stage: 'deep_link_return', code: 'finish_failed' });
       if (ok && rawUrl.startsWith('com.veloxai.app://')) {
         try {
           await Browser.close().catch(() => {});
@@ -3770,25 +3773,53 @@ export default function App() {
   // then login() returns an idToken that the server exchanges via grant_type=id_token.
   // Any native failure (missing client ID, cancelled sheet) falls back to the browser.
   const handleNativeGoogleSignIn = async (): Promise<boolean> => {
+    // مرحلة 1: جلب Web Client ID من public_config.
+    let webClientId = '';
     try {
       const { data } = await callAuthProxy<{ googleWebClientId?: string | null; googleConfigured?: boolean; error?: string }>(
         { action: 'public_config' },
         25_000,
       );
-      const webClientId = typeof data?.googleWebClientId === 'string' ? data.googleWebClientId : '';
-      if (!webClientId) return false;
+      webClientId = typeof data?.googleWebClientId === 'string' ? data.googleWebClientId : '';
+    } catch (error) {
+      setGoogleDiagnostic({ stage: 'public_config', code: (error as { code?: string })?.code ?? 'proxy_failed' });
+      return false;
+    }
+    if (!webClientId) {
+      setGoogleDiagnostic({ stage: 'public_config', code: 'missing_web_client_id' });
+      return false;
+    }
+
+    // مرحلة 2: تهيئة مكتبة Social Login الأصلية.
+    try {
       await SocialLogin.initialize({ google: { webClientId } });
+    } catch (error) {
+      setGoogleDiagnostic({ stage: 'SocialLogin.initialize', code: (error as { code?: string })?.code ?? 'initialize_failed' });
+      return false;
+    }
+
+    // مرحلة 3: فتح شاشة Google وإعادة idToken.
+    let idToken = '';
+    try {
       const res = await SocialLogin.login({ provider: 'google', options: {} });
       const result = (res as { result?: { idToken?: string | null } }).result;
-      const idToken = typeof result?.idToken === 'string' ? result.idToken : '';
-      if (!idToken) return false;
-      return await finishGoogleSignIn({ type: 'idToken', idToken });
+      idToken = typeof result?.idToken === 'string' ? result.idToken : '';
     } catch (error) {
-      const code = (error as { code?: string } | null)?.code;
+      const code = (error as { code?: string })?.code;
       if (code === 'USER_CANCELLED') {
         setAuthError('تم إلغاء الدخول عبر Google.');
         return true; // handled: user intent, no browser fallback needed
       }
+      setGoogleDiagnostic({ stage: 'SocialLogin.login', code: code ?? 'login_failed' });
+      return false;
+    }
+    if (!idToken) return false;
+
+    // مرحلة 4: تبادل idToken عبر الخادم.
+    try {
+      return await finishGoogleSignIn({ type: 'idToken', idToken });
+    } catch (error) {
+      setGoogleDiagnostic({ stage: 'finishGoogleSignIn', code: (error as { code?: string })?.code ?? 'exchange_failed' });
       return false;
     }
   };
@@ -3802,16 +3833,20 @@ export default function App() {
       if (platform === 'android' && (await handleNativeGoogleSignIn())) {
         return;
       }
-      const { data } = await callAuthProxy<{ url?: string; redirectTo?: string; error?: string }>(
-        { action: 'google_oauth_url', platform },
-        25_000,
-      );
-      const authorizeUrl = typeof data?.url === 'string' ? data.url : '';
+      let authorizeUrl = '';
+      try {
+        const { data } = await callAuthProxy<{ url?: string; redirectTo?: string; error?: string }>(
+          { action: 'google_oauth_url', platform },
+          25_000,
+        );
+        authorizeUrl = typeof data?.url === 'string' ? data.url : '';
+      } catch (error) {
+        setGoogleDiagnostic({ stage: 'google_oauth_url', code: (error as { code?: string })?.code ?? 'proxy_failed' });
+        return;
+      }
       if (!authorizeUrl) {
         setAuthError(
-          data && typeof data.error === 'string' && data.error
-            ? data.error
-            : 'تعذّر بدء الدخول عبر Google الآن. أعد المحاولة.',
+          'تعذّر بدء الدخول عبر Google الآن. أعد المحاولة.',
         );
         return;
       }
@@ -3825,6 +3860,7 @@ export default function App() {
         try {
           await Browser.open({ url: finalUrl });
         } catch {
+          setGoogleDiagnostic({ stage: 'Browser.open', code: 'open_failed' });
           setAuthError('تعذّر فتح نافذة Google. أعد المحاولة.');
         }
         return;
@@ -4965,6 +5001,11 @@ export default function App() {
               />
             </label>
             {authError && <p className="text-xs text-red-500 dark:text-red-400">{authError}</p>}
+            {googleDiagnostic && (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                [Google diag] {googleDiagnostic.stage} {googleDiagnostic.code ? `(${googleDiagnostic.code})` : ''}
+              </p>
+            )}
             {authMode === 'login' && (
               <a href="/delete-account" className="block text-left text-xs text-[#0284C7]/70 hover:text-[#38BDF8] dark:text-[#38BDF8]/70 dark:hover:text-[#7DD3FC]">نسيت كلمة المرور؟</a>
             )}
