@@ -1,46 +1,55 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 520" role="img" aria-label="Velox AI robot">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 520" role="img" aria-label="Velox AI red crystal logo">
   <defs>
+    <!-- Deep red crystal background -->
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0B1226"/>
-      <stop offset=".55" stop-color="#0A0F1F"/>
-      <stop offset="1" stop-color="#160B26"/>
+      <stop offset="0" stop-color="#0A0505"/>
+      <stop offset=".55" stop-color="#1A0202"/>
+      <stop offset="1" stop-color="#2A0404"/>
     </linearGradient>
-    <linearGradient id="beamB" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#38BDF8" stop-opacity="0"/>
-      <stop offset=".45" stop-color="#2563EB" stop-opacity=".85"/>
-      <stop offset="1" stop-color="#2563EB" stop-opacity="0"/>
+    <!-- Red crystal beam -->
+    <linearGradient id="beamR" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#DC2626" stop-opacity="0"/>
+      <stop offset=".45" stop-color="#B91C1C" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#DC2626" stop-opacity="0"/>
     </linearGradient>
-    <linearGradient id="beamP" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#EC4899" stop-opacity="0"/>
-      <stop offset=".45" stop-color="#EC4899" stop-opacity=".8"/>
-      <stop offset="1" stop-color="#EC4899" stop-opacity="0"/>
+    <!-- Silver/chrome beam -->
+    <linearGradient id="beamS" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F8FAFC" stop-opacity="0"/>
+      <stop offset=".45" stop-color="#E2E8F0" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#F8FAFC" stop-opacity="0"/>
     </linearGradient>
+    <!-- Silver shell gradient -->
     <linearGradient id="shell" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset=".45" stop-color="#E8EEF7"/>
-      <stop offset="1" stop-color="#B9C6DA"/>
+      <stop offset=".45" stop-color="#E2E8F0"/>
+      <stop offset="1" stop-color="#94A3B8"/>
     </linearGradient>
+    <!-- Dark visor -->
     <linearGradient id="visor" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#1B2745"/>
       <stop offset="1" stop-color="#05070D"/>
     </linearGradient>
+    <!-- Ruby ear gradient -->
     <linearGradient id="ear" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#FB7185"/>
-      <stop offset="1" stop-color="#E11D48"/>
+      <stop offset="1" stop-color="#991B1B"/>
     </linearGradient>
+    <!-- Dark chest -->
     <linearGradient id="chest" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2B3A5E"/>
-      <stop offset="1" stop-color="#101828"/>
+      <stop offset="0" stop-color="#2B1A1A"/>
+      <stop offset="1" stop-color="#0A0202"/>
     </linearGradient>
+    <!-- Red eye glow -->
     <radialGradient id="eyeGlow" cx=".5" cy=".5" r=".5">
-      <stop offset="0" stop-color="#BAE6FD"/>
-      <stop offset=".35" stop-color="#38BDF8"/>
-      <stop offset="1" stop-color="#2563EB" stop-opacity="0"/>
+      <stop offset="0" stop-color="#FCA5A5"/>
+      <stop offset=".35" stop-color="#DC2626"/>
+      <stop offset="1" stop-color="#B91C1C" stop-opacity="0"/>
     </radialGradient>
+    <!-- Silver halo -->
     <radialGradient id="halo" cx=".5" cy=".5" r=".5">
-      <stop offset=".55" stop-color="#3B82F6" stop-opacity="0"/>
-      <stop offset=".78" stop-color="#38BDF8" stop-opacity=".55"/>
-      <stop offset="1" stop-color="#EC4899" stop-opacity="0"/>
+      <stop offset=".55" stop-color="#E2E8F0" stop-opacity="0"/>
+      <stop offset=".78" stop-color="#94A3B8" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#DC2626" stop-opacity="0"/>
     </radialGradient>
     <filter id="soft" x="-40%" y="-40%" width="180%" height="180%">
       <feGaussianBlur stdDeviation="10"/>
@@ -51,46 +60,46 @@
   </defs>
 
   <rect width="600" height="520" fill="url(#bg)"/>
-  <circle cx="110" cy="80" r="120" fill="#2563EB" opacity=".28" filter="url(#soft)"/>
-  <circle cx="500" cy="110" r="130" fill="#EC4899" opacity=".24" filter="url(#soft)"/>
-  <circle cx="300" cy="480" r="150" fill="#2563EB" opacity=".22" filter="url(#soft)"/>
+  <circle cx="110" cy="80" r="120" fill="#DC2626" opacity=".28" filter="url(#soft)"/>
+  <circle cx="500" cy="110" r="130" fill="#94A3B8" opacity=".24" filter="url(#soft)"/>
+  <circle cx="300" cy="480" r="150" fill="#DC2626" opacity=".22" filter="url(#soft)"/>
 
-  <!-- neon light columns -->
+  <!-- neon light columns: red and silver -->
   <g opacity=".9">
-    <rect x="52" y="18" width="10" height="440" rx="5" fill="url(#beamB)"/>
-    <rect x="86" y="58" width="5" height="360" rx="2.5" fill="url(#beamB)"/>
-    <rect x="502" y="12" width="10" height="450" rx="5" fill="url(#beamP)"/>
-    <rect x="530" y="70" width="5" height="340" rx="2.5" fill="url(#beamP)"/>
-    <rect x="150" y="30" width="4" height="300" rx="2" fill="url(#beamB)" opacity=".6"/>
-    <rect x="446" y="40" width="4" height="290" rx="2" fill="url(#beamP)" opacity=".55"/>
+    <rect x="52" y="18" width="10" height="440" rx="5" fill="url(#beamR)"/>
+    <rect x="86" y="58" width="5" height="360" rx="2.5" fill="url(#beamR)"/>
+    <rect x="502" y="12" width="10" height="450" rx="5" fill="url(#beamS)"/>
+    <rect x="530" y="70" width="5" height="340" rx="2.5" fill="url(#beamS)"/>
+    <rect x="150" y="30" width="4" height="300" rx="2" fill="url(#beamR)" opacity=".6"/>
+    <rect x="446" y="40" width="4" height="290" rx="2" fill="url(#beamS)" opacity=".55"/>
   </g>
-  <g fill="#E0F2FE">
-    <circle cx="72" cy="120" r="2.4"/><circle cx="512" cy="150" r="2.4" fill="#FBCFE8"/>
-    <circle cx="130" cy="70" r="1.8"/><circle cx="470" cy="60" r="1.8" fill="#FBCFE8"/>
-    <circle cx="180" cy="420" r="2"/><circle cx="430" cy="400" r="2" fill="#FBCFE8"/>
+  <g fill="#F8FAFC">
+    <circle cx="72" cy="120" r="2.4"/><circle cx="512" cy="150" r="2.4" fill="#FCA5A5"/>
+    <circle cx="130" cy="70" r="1.8"/><circle cx="470" cy="60" r="1.8" fill="#FCA5A5"/>
+    <circle cx="180" cy="420" r="2"/><circle cx="430" cy="400" r="2" fill="#FCA5A5"/>
   </g>
-  <path d="M120 92l2.2 6 6 2.2-6 2.2L120 108.4l-2.2-6-6-2.2 6-2.2Z" fill="#7DD3FC"/>
-  <path d="M478 210l2 5.4 5.4 2-5.4 2L478 225l-2-5.6-5.4-2 5.4-2Z" fill="#F9A8D4"/>
+  <path d="M120 92l2.2 6 6 2.2-6 2.2L120 108.4l-2.2-6-6-2.2 6-2.2Z" fill="#FCA5A5"/>
+  <path d="M478 210l2 5.4 5.4 2-5.4 2L478 225l-2-5.6-5.4-2 5.4-2Z" fill="#FCA5A5"/>
 
   <!-- halo ring behind head -->
   <circle cx="300" cy="252" r="196" fill="url(#halo)"/>
-  <circle cx="300" cy="252" r="168" fill="none" stroke="#38BDF8" stroke-opacity=".35" stroke-width="1.5" stroke-dasharray="3 9"/>
-  <circle cx="300" cy="252" r="150" fill="none" stroke="#EC4899" stroke-opacity=".22" stroke-width="1"/>
+  <circle cx="300" cy="252" r="168" fill="none" stroke="#94A3B8" stroke-opacity=".35" stroke-width="1.5" stroke-dasharray="3 9"/>
+  <circle cx="300" cy="252" r="150" fill="none" stroke="#DC2626" stroke-opacity=".22" stroke-width="1"/>
 
   <!-- antenna -->
   <line x1="300" y1="86" x2="300" y2="112" stroke="#C7D2E4" stroke-width="5" stroke-linecap="round"/>
-  <circle cx="300" cy="78" r="11" fill="#38BDF8"/>
-  <circle cx="300" cy="78" r="20" fill="#38BDF8" opacity=".35" filter="url(#blur6)"/>
+  <circle cx="300" cy="78" r="11" fill="#DC2626"/>
+  <circle cx="300" cy="78" r="20" fill="#DC2626" opacity=".35" filter="url(#blur6)"/>
 
   <!-- neck + shoulders -->
-  <path d="M252 348h96v56c0 10-8 18-18 18h-60c-10 0-18-8-18-18v-56Z" fill="#8FA3BF"/>
+  <path d="M252 348h96v56c0 10-8 18-18 18h-60c-10 0-18-8-18-18v-56Z" fill="#94A3B8"/>
   <path d="M168 520c10-72 62-104 132-104s122 32 132 104Z" fill="url(#chest)"/>
-  <path d="M258 432h84v26h-84z" fill="#38BDF8" opacity=".85"/>
-  <rect x="288" y="438" width="24" height="14" rx="7" fill="#E0F2FE"/>
-  <circle cx="214" cy="470" r="7" fill="#EC4899"/>
-  <circle cx="386" cy="470" r="7" fill="#38BDF8"/>
+  <path d="M258 432h84v26h-84z" fill="#DC2626" opacity=".85"/>
+  <rect x="288" y="438" width="24" height="14" rx="7" fill="#F8FAFC"/>
+  <circle cx="214" cy="470" r="7" fill="#FB7185"/>
+  <circle cx="386" cy="470" r="7" fill="#94A3B8"/>
 
-  <!-- ear pods with red/pink glow -->
+  <!-- ear pods with red glow -->
   <g>
     <rect x="168" y="226" width="44" height="92" rx="21" fill="url(#shell)"/>
     <rect x="388" y="226" width="44" height="92" rx="21" fill="url(#shell)"/>
@@ -98,8 +107,8 @@
     <rect x="396" y="244" width="28" height="56" rx="14" fill="url(#ear)"/>
     <rect x="176" y="244" width="28" height="56" rx="14" fill="#FB7185" opacity=".55" filter="url(#blur6)"/>
     <rect x="396" y="244" width="28" height="56" rx="14" fill="#FB7185" opacity=".55" filter="url(#blur6)"/>
-    <circle cx="190" cy="272" r="5" fill="#FFE4E6"/>
-    <circle cx="410" cy="272" r="5" fill="#FFE4E6"/>
+    <circle cx="190" cy="272" r="5" fill="#FECACA"/>
+    <circle cx="410" cy="272" r="5" fill="#FECACA"/>
   </g>
 
   <!-- helmet shell -->
@@ -109,24 +118,24 @@
 
   <!-- black visor mask -->
   <path d="M196 226c0-20 18-34 44-34h120c26 0 44 14 44 34v34c0 34-30 58-104 58s-104-24-104-58v-34Z" fill="url(#visor)"/>
-  <path d="M210 210c26-10 54-14 90-14s64 4 90 14c-28-4-56-6-90-6s-62 2-90 6Z" fill="#7DD3FC" opacity=".35"/>
+  <path d="M210 210c26-10 54-14 90-14s64 4 90 14c-28-4-56-6-90-6s-62 2-90 6Z" fill="#FCA5A5" opacity=".35"/>
 
-  <!-- glowing eyes -->
+  <!-- glowing red eyes -->
   <g>
     <circle cx="248" cy="256" r="30" fill="url(#eyeGlow)"/>
     <circle cx="352" cy="256" r="30" fill="url(#eyeGlow)"/>
-    <rect x="232" y="248" width="32" height="15" rx="7.5" fill="#7DD3FC"/>
-    <rect x="336" y="248" width="32" height="15" rx="7.5" fill="#7DD3FC"/>
-    <rect x="238" y="250.5" width="20" height="5" rx="2.5" fill="#E0F2FE"/>
-    <rect x="342" y="250.5" width="20" height="5" rx="2.5" fill="#E0F2FE"/>
+    <rect x="232" y="248" width="32" height="15" rx="7.5" fill="#FCA5A5"/>
+    <rect x="336" y="248" width="32" height="15" rx="7.5" fill="#FCA5A5"/>
+    <rect x="238" y="250.5" width="20" height="5" rx="2.5" fill="#F8FAFC"/>
+    <rect x="342" y="250.5" width="20" height="5" rx="2.5" fill="#F8FAFC"/>
   </g>
 
   <!-- mouth light bar -->
-  <rect x="272" y="302" width="56" height="7" rx="3.5" fill="#38BDF8"/>
-  <rect x="272" y="302" width="56" height="7" rx="3.5" fill="#38BDF8" opacity=".6" filter="url(#blur6)"/>
+  <rect x="272" y="302" width="56" height="7" rx="3.5" fill="#DC2626"/>
+  <rect x="272" y="302" width="56" height="7" rx="3.5" fill="#DC2626" opacity=".6" filter="url(#blur6)"/>
 
   <!-- chin vents -->
-  <g stroke="#8FA3BF" stroke-width="4" stroke-linecap="round">
+  <g stroke="#94A3B8" stroke-width="4" stroke-linecap="round">
     <line x1="282" y1="336" x2="282" y2="350"/>
     <line x1="300" y1="340" x2="300" y2="354"/>
     <line x1="318" y1="336" x2="318" y2="350"/>

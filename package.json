@@ -13,7 +13,34 @@
     "lint": "tsc --noEmit",
     "test:security": "node scripts/security-test.mjs",
     "desktop:build": "npm run build && node desktop/build.cjs",
-    "desktop:dev": "electron desktop/main.cjs"
+    "desktop:dev": "electron desktop/main.cjs",
+    "package": "electron-builder"
+  },
+  "build": {
+    "appId": "com.veloxai.desktop",
+    "productName": "Velox AI",
+    "directories": {
+      "output": "release-win"
+    },
+    "files": [
+      "dist/**/*",
+      "desktop/**/*",
+      "package.json"
+    ],
+    "extraMetadata": {
+      "main": "desktop/main.cjs"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "desktop/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Velox AI"
+    }
   },
   "dependencies": {
     "@capacitor/android": "^9.1.1",
@@ -50,6 +77,7 @@
     "esbuild": "^0.25.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "electron-builder": "^25.1.8"
   }
 }

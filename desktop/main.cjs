@@ -76,7 +76,7 @@ function createWindow() {
     minWidth: 800,
     minHeight: 600,
     title: 'Velox AI',
-    icon: appIcon(),
+    icon: path.join(__dirname, 'icon.ico'),
     backgroundColor: '#0f1115',
     autoHideMenuBar: true,
     // Show immediately (splash + dark background) instead of waiting for
