@@ -4275,7 +4275,10 @@ export default function App() {
   };
 
   const detectIntent = (text: string, forceImage = false): 'IMAGE' | 'CHAT' => {
-    if (forceImage || imageMode) return 'IMAGE';
+    // imageMode is a manual UI toggle only — it never forces an ordinary chat
+    // message into the image path. A message reaches IMAGE only via an explicit
+    // generation/edit request (forceImage) or a clear picture keyword.
+    if (forceImage) return 'IMAGE';
     if (hasStrongImageKeyword(text)) return 'IMAGE';
     // Bare scene nouns without a create verb stay chat ("ما هو منظر الغروب؟"
     // was already guarded; "غروب الشمس جميل" is conversation, not a request).
@@ -4531,9 +4534,9 @@ export default function App() {
         !imageAttachment && hasImageEditIntent(question) && findLastConversationImage(history) !== null
           ? findLastConversationImage(history)
           : null;
-      // An attached image plus an edit verb (or image mode) becomes image-to-image editing;
+      // An attached image plus an edit verb becomes image-to-image editing;
       // images without an edit verb and all documents go to the chat.
-      const editRequest = (Boolean(imageAttachment) && (imageMode || hasImageEditIntent(question))) || Boolean(autoEditImage);
+      const editRequest = (Boolean(imageAttachment) && hasImageEditIntent(question)) || Boolean(autoEditImage);
       const intent =
         (att && !imageAttachment) || (imageAttachment && !editRequest)
           ? 'CHAT'
