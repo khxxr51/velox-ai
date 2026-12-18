@@ -4524,19 +4524,11 @@ export default function App() {
     setStatusText(webSearch && isLiveInfoQuery(question) ? 'يبحث في الإنترنت...' : 'يفكر...');
     try {
       const imageAttachment = att && !att.isPdf && !att.docText ? att : null;
-      // Auto-capture: no manual attachment + an edit intent (e.g. "سوّيها أزرق")
-      // targets the latest image already in this conversation, so the previous
-      // picture is edited instead of generating a brand-new one from scratch.
-      // Auto-edit requires BOTH an explicit edit verb AND a previous picture in
-      // this conversation — greetings/edit-verb lookalikes without any prior
-      // image (e.g. fresh chat "كيفك؟ عدّلها" with nothing to edit) stay chat.
-      const autoEditImage =
-        !imageAttachment && hasImageEditIntent(question) && findLastConversationImage(history) !== null
-          ? findLastConversationImage(history)
-          : null;
-      // An attached image plus an edit verb becomes image-to-image editing;
-      // images without an edit verb and all documents go to the chat.
-      const editRequest = (Boolean(imageAttachment) && hasImageEditIntent(question)) || Boolean(autoEditImage);
+      // An attached image plus an explicit edit verb becomes image-to-image editing;
+      // images without an edit verb and all documents go to the chat. A previous
+      // picture in the conversation is never auto-edited: the user must attach it
+      // again (or click "عدّل هذه الصورة") and ask for an edit explicitly.
+      const editRequest = Boolean(imageAttachment) && hasImageEditIntent(question);
       const intent =
         (att && !imageAttachment) || (imageAttachment && !editRequest)
           ? 'CHAT'
@@ -4545,7 +4537,7 @@ export default function App() {
         setStatusText(editRequest ? 'جارٍ تعديل الصورة... قد يستغرق الأمر لحظات' : 'جارٍ إنشاء الصورة... قد يستغرق الأمر لحظات');
         const botMsg = await generateImageMessage(
           question,
-          imageAttachment ? imageAttachment.base64 : autoEditImage ?? undefined,
+          imageAttachment ? imageAttachment.base64 : undefined,
         );
         appendMsg(sessionId, botMsg);
         return botMsg.content;
@@ -4712,19 +4704,6 @@ export default function App() {
       isPdf: false,
     });
     requestAnimationFrame(() => textareaRef.current?.focus());
-  };
-
-  // Latest image in the current conversation (assistant-generated or user-attached),
-  // as clean base64 for the edit branch. Used when the user writes an edit intent
-  // without manually re-attaching the previous picture.
-  const findLastConversationImage = (history: Message[]): string | null => {
-    for (let i = history.length - 1; i >= 0; i--) {
-      const img = history[i]?.image;
-      if (img) {
-        return img.includes(',') ? img.slice(img.indexOf(',') + 1) : img;
-      }
-    }
-    return null;
   };
 
   const toggleDictation = () => {
