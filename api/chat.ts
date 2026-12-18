@@ -360,14 +360,7 @@ type HandlerResponse = {
   status: (code: number) => HandlerResponse;
   json: (body: unknown) => unknown;
   setHeader?: (name: string, value: string) => unknown;
-  end?: (body?: unknown) => void;
 };
-
-function applyCorsHeaders(res: HandlerResponse) {
-  res.setHeader?.('Access-Control-Allow-Origin', '*');
-  res.setHeader?.('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader?.('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Client-Info, apikey');
-}
 
 function cleanText(value: string): string {
   return value
@@ -1268,8 +1261,6 @@ function buildGracefulReply(weatherLine: string | null, results: FreeResult[]): 
 }
 
 export default async function handler(req: HandlerRequest, res: HandlerResponse) {
-  applyCorsHeaders(res);
-  if (req.method === 'OPTIONS') return res.status(204).end?.();
   if (req.method !== 'POST') {
     res.setHeader?.('Allow', 'POST');
     return res.status(405).json({ error: 'طريقة الطلب غير مدعومة.' });

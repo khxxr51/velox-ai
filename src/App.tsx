@@ -1006,8 +1006,8 @@ function createCallAuthProxy(setGoogleDiagnostic: (v: { stage: string; code?: st
         const dataKeys = data ? Object.keys(data) : [];
         setGoogleDiagnostic({
           stage: 'callAuthProxy',
-          code: data && typeof data.error === 'string' && data.error
-            ? `error=${data.error} status=${res.status} ok=${res.ok}`
+          code: data && typeof data === 'object' && !Array.isArray(data) && typeof (data as { error?: unknown }).error === 'string'
+            ? `error=${(data as { error: string }).error} status=${res.status} ok=${res.ok}`
             : `raw_keys=[${rawKeys.join(',')}] data_keys=[${dataKeys.join(',')}] status=${res.status} ok=${res.ok}`,
         });
       } catch {}

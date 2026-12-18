@@ -15,7 +15,6 @@ type VercelResponse = {
   status: (code: number) => VercelResponse;
   json: (body: unknown) => void;
   setHeader?: (name: string, value: string) => void;
-  end?: (body?: unknown) => void;
 };
 
 type ProxyConfig = { url: string; key: string };
@@ -434,30 +433,8 @@ async function fetchTokenUser(config: ProxyConfig, accessToken: string): Promise
 // Google OAuth authorize URL. Built server-side so the redirect target always comes from
 // the allowlist above; only the anon key crosses this endpoint (it is already public).
 // The response shape ({ url, redirectTo }) is consumed by every platform identically.
-//
-// Android: uses Google's authorize endpoint directly (accounts.google.com) so the device
-// never has to open blocked supabase.co. The id_token comes back in the deep-link fragment
-// (com.veloxai.app://login-callback#id_token=...) and is exchanged server-side via
-// grant_type=id_token, never relying on the phone reaching supabase.co.
 async function googleOauthUrl(config: ProxyConfig, platform: GooglePlatform): Promise<ProxyResult> {
   const redirectTo = GOOGLE_REDIRECTS[platform];
-  if (platform === 'android') {
-    const clientId = GOOGLE_WEB_CLIENT_ID;
-    if (!clientId) {
-      return {
-        status: 503,
-        payload: { error: 'تسجيل الدخول عبر Google غير مهيأ على الخادم حالياً.' },
-      };
-    }
-    return {
-      status: 200,
-      payload: {
-        url: `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectTo)}&response_type=id_token&scope=${encodeURIComponent('openid email profile')}&prompt=select_account`,
-        redirectTo,
-        provider: 'google',
-      },
-    };
-  }
   return {
     status: 200,
     payload: {
@@ -644,10 +621,6 @@ async function saveChats(
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
   res.setHeader?.('Cache-Control', 'no-store');
-  res.setHeader?.('Access-Control-Allow-Origin', '*');
-  res.setHeader?.('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader?.('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  if (req.method === 'OPTIONS') return res.status(204).end?.();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
   if (SUPABASE_NOT_CONFIGURED) {
@@ -672,12 +645,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(429).json({ error: 'محاولات الحساب كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
       }
       const rateState = await globalRateLimit(ip);
-      if (rateState === 'limited') {
-        return res.status(429).json({ error: 'محاولات الحساب كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
-      }
       // If the RPC rate limiter is unavailable (no SUPABASE_SERVICE_ROLE_KEY), fall back
       // to the in-memory IP bucket above (authRateLimited) rather than blocking signup/login
       // entirely. The local bucket still enforces a per-IP cap on this instance.
+      if (rateState === 'limited') {
+        return res.status(429).json({ error: 'محاولات الحساب كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
+      }
       if (!isValidEmail(email)) return res.status(400).json({ error: 'البريد الإلكتروني غير صالح.' });
       if (password.length < 6 || password.length > 200 || hasControlChars(password)) {
         return res.status(400).json({ error: 'كلمة المرور يجب أن تكون بين 6 و200 حرف.' });
