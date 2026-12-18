@@ -3834,7 +3834,7 @@ export default function App() {
     // مرحلة 3: فتح شاشة Google وإعادة idToken.
     let idToken = '';
     try {
-      const res = await SocialLogin.login({ provider: 'google', options: {} });
+      const res = await SocialLogin.login({ provider: 'google', options: { scopes: ['email', 'profile'] } });
       const result = (res as { result?: { idToken?: string | null } }).result;
       idToken = typeof result?.idToken === 'string' ? result.idToken : '';
     } catch (error) {
