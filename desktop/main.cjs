@@ -92,7 +92,7 @@ function createWindow() {
     },
   });
 
-  mainWindow.setIcon(appIcon());
+  mainWindow.setIcon(path.join(__dirname, 'velox-real.ico'));
 
   // Instant splash first, then the real UI replaces it in the same window.
   if (fs.existsSync(SPLASH_HTML_PATH)) {
