@@ -45,15 +45,13 @@ type VercelResponse = {
   end?: (body?: unknown) => void;
 };
 
-// CORS: reflect ONLY the vercel.app origin that Capacitor's server.url serves the app
-// from. Never '*': requests carry a Supabase Bearer token. Same-origin browser calls
-// are unaffected (the browser strips CORS for same-origin; extra headers are harmless).
-const CORS_ALLOWED_ORIGIN = 'https://velox-ai-five.vercel.app';
+// CORS: allow any origin (including file:// / capacitor://localhost Android WebView)
+// so cross-origin API calls from the mobile app are not blocked by preflight.
+const CORS_ALLOWED_ORIGIN = '*';
 
 function applyCorsHeaders(res: VercelResponse, origin: string | null) {
-  if (!origin || origin !== CORS_ALLOWED_ORIGIN) return;
-  res.setHeader?.('Access-Control-Allow-Origin', origin);
-  res.setHeader?.('Vary', 'Origin');
+  if (!origin) return;
+  res.setHeader?.('Access-Control-Allow-Origin', CORS_ALLOWED_ORIGIN);
   res.setHeader?.('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
   res.setHeader?.('Access-Control-Allow-Headers', 'Authorization, Content-Type');
   res.setHeader?.('Access-Control-Max-Age', '86400');

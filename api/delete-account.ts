@@ -21,7 +21,14 @@ type VercelResponse = {
   status: (code: number) => VercelResponse;
   json: (body: unknown) => void;
   setHeader?: (name: string, value: string) => void;
+  end?: (body?: unknown) => void;
 };
+
+function applyCorsHeaders(res: VercelResponse) {
+  res.setHeader?.('Access-Control-Allow-Origin', '*');
+  res.setHeader?.('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader?.('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+}
 
 const TOKEN_VERIFY_TIMEOUT_MS = 4_000;
 const REST_TIMEOUT_MS = 10_000;
@@ -216,7 +223,10 @@ function hasControlChars(value: string): boolean {
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
   res.setHeader?.('Cache-Control', 'no-store');
-  if ((req.method || '').toUpperCase() !== 'POST') {
+  applyCorsHeaders(res);
+  const method = (req.method || '').toUpperCase();
+  if (method === 'OPTIONS') return res.status(204).end?.();
+  if (method !== 'POST') {
     res.setHeader?.('Allow', 'POST');
     return res.status(405).json({ error: 'طريقة الطلب غير مدعومة.' });
   }

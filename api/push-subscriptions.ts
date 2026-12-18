@@ -24,7 +24,14 @@ type VercelResponse = {
   status: (code: number) => VercelResponse;
   json: (body: unknown) => void;
   setHeader?: (name: string, value: string) => void;
+  end?: (body?: unknown) => void;
 };
+
+function applyCorsHeaders(res: VercelResponse) {
+  res.setHeader?.('Access-Control-Allow-Origin', '*');
+  res.setHeader?.('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  res.setHeader?.('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+}
 
 const TOKEN_VERIFY_TIMEOUT_MS = 4_000;
 const REST_TIMEOUT_MS = 10_000;
@@ -330,6 +337,8 @@ async function handleDelete(req: VercelRequest, res: VercelResponse, userId: str
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
   res.setHeader?.('Cache-Control', 'no-store');
+  applyCorsHeaders(res);
+  if (req.method === 'OPTIONS') return res.status(204).end?.();
 
   try {
     if (!supabaseApiUrl()) {

@@ -15,6 +15,7 @@ type VercelResponse = {
   status: (code: number) => VercelResponse;
   json: (body: unknown) => void;
   setHeader?: (name: string, value: string) => void;
+  end?: (body?: unknown) => void;
 };
 
 type ProxyConfig = { url: string; key: string };
@@ -621,6 +622,10 @@ async function saveChats(
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
   res.setHeader?.('Cache-Control', 'no-store');
+  res.setHeader?.('Access-Control-Allow-Origin', '*');
+  res.setHeader?.('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader?.('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  if (req.method === 'OPTIONS') return res.status(204).end?.();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
   if (SUPABASE_NOT_CONFIGURED) {

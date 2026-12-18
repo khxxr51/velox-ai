@@ -33,6 +33,11 @@ function resolveAction(req: VercelRequest): string {
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   setCommonHeaders(res);
+  res.setHeader?.('Access-Control-Allow-Origin', '*');
+  res.setHeader?.('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader?.('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  const method = (req.method || '').toUpperCase();
+  if (method === 'OPTIONS') return res.status(204).end?.();
   const action = resolveAction(req);
   const fn = ROUTES[action];
   if (!fn) return res.status(404).json({ error: 'المسار غير موجود.' });

@@ -3694,7 +3694,7 @@ const routerNoAction = await callHandler(accountHandler, {});
 check('/api/account rejects missing action (404)', routerNoAction.statusCode === 404, `got ${routerNoAction.statusCode}`);
 
 const routerOptions = await callHandler(accountHandler, { method: 'OPTIONS', query: { action: 'verify-email' } });
-check('/api/account rejects OPTIONS like the former entry points (405)', routerOptions.statusCode === 405, `got ${routerOptions.statusCode}`);
+check('/api/account answers OPTIONS preflight with CORS headers (204)', routerOptions.statusCode === 204, `got ${routerOptions.statusCode}`);
 
 const routerUrlFallback = await callHandler(accountHandler, { method: 'GET', url: '/api/account?action=confirm-deletion' });
 check('/api/account parses action from url when query is absent (405 still applies)', routerUrlFallback.statusCode === 405, `got ${routerUrlFallback.statusCode}`);
