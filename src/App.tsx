@@ -971,32 +971,43 @@ type AuthProxyResult<T> = { ok: boolean; status: number; data: T | null };
 
 // All account and chat-sync traffic goes through /api/auth so users in blocked regions never
 // need a direct browser connection to supabase.co.
-async function callAuthProxy<T>(body: Record<string, unknown>, timeoutMs = 25_000): Promise<AuthProxyResult<T>> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(apiUrl('/api/auth'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    const rawText = await res.text().catch(() => '');
-    let data: T | null = null;
-    if (rawText) {
-      try {
-        data = JSON.parse(rawText) as T;
-      } catch {
-        data = null;
+function createCallAuthProxy(setGoogleDiagnostic: (v: { stage: string; code?: string } | null) => void) {
+  return async function callAuthProxy<T>(body: Record<string, unknown>, timeoutMs = 25_000): Promise<AuthProxyResult<T>> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(apiUrl('/api/auth'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      const rawText = await res.text().catch(() => '');
+      let data: T | null = null;
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as T;
+        } catch {
+          data = null;
+        }
       }
+      // تشخيص الاستجابة الخام: سجل المفاتيح فقط، لا القيم
+      try {
+        const rawKeys = rawText ? Object.keys(JSON.parse(rawText)) : [];
+        const dataKeys = data ? Object.keys(data) : [];
+        setGoogleDiagnostic({ stage: 'callAuthProxy', code: `raw_keys=[${rawKeys.join(',')}] data_keys=[${dataKeys.join(',')}] status=${res.status} ok=${res.ok}` });
+      } catch {}
+      return { ok: res.ok, status: res.status, data };
+    } finally {
+      window.clearTimeout(timer);
     }
-    return { ok: res.ok, status: res.status, data };
-  } finally {
-    window.clearTimeout(timer);
-  }
+  };
 }
+
+// Global instance created in App component
+let callAuthProxy: ReturnType<typeof createCallAuthProxy>;
 
 type AuthSessionPayload = {
   access_token?: string;
@@ -1233,6 +1244,13 @@ const TASK_MAX_INSTRUCTIONS = 1500;
 
 const PROD_API_ORIGIN = 'https://velox-ai-five.vercel.app';
 
+function isAndroidNative(): boolean {
+  try {
+    return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+  } catch {}
+  return false;
+}
+
 function isDesktopEnv(): boolean {
   try {
     if (typeof window !== 'undefined' && (window as any).veloxDesktop) return true;
@@ -1245,12 +1263,14 @@ function isDesktopEnv(): boolean {
 
 function apiUrl(path: string): string {
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  // On Android file:// origin (local asset load without server.url), a relative
-  // /api/* path would resolve to file:///api/* and fail. Use the production
-  // origin for all API calls when running from file:// so Supabase/auth proxy
-  // and cloud services keep working over HTTPS.
+  // On Android native (file:// or capacitor://localhost), always use production origin
+  // for API calls so they go to the real Vercel endpoint, not localhost.
+  if (isAndroidNative()) {
+    return `${PROD_API_ORIGIN}${cleanPath}`;
+  }
+  // On iOS native or other native platforms, also use production
   try {
-    if (typeof window !== 'undefined' && window.location?.protocol === 'file:') {
+    if (Capacitor.isNativePlatform()) {
       return `${PROD_API_ORIGIN}${cleanPath}`;
     }
   } catch {}
@@ -2991,6 +3011,12 @@ export default function App() {
     const interval = taskPollRef.current;
     return () => window.clearInterval(interval);
   }, []);
+
+  // Initialize callAuthProxy with setGoogleDiagnostic
+  useEffect(() => {
+    callAuthProxy = createCallAuthProxy(setGoogleDiagnostic);
+  }, []);
+
   useEffect(() => { try { localStorage.setItem(PERSONA_KEY, personaId); } catch {} }, [personaId]);
   useEffect(() => { try { localStorage.setItem(WEB_SEARCH_KEY, webSearch ? '1' : '0'); } catch {} }, [webSearch]);
   useEffect(() => {
@@ -3775,11 +3801,13 @@ export default function App() {
   const handleNativeGoogleSignIn = async (): Promise<boolean> => {
     // مرحلة 1: جلب Web Client ID من public_config.
     let webClientId = '';
+    let data: { googleWebClientId?: string | null; googleConfigured?: boolean; error?: string } | null = null;
     try {
-      const { data } = await callAuthProxy<{ googleWebClientId?: string | null; googleConfigured?: boolean; error?: string }>(
+      const result = await callAuthProxy<{ googleWebClientId?: string | null; googleConfigured?: boolean; error?: string }>(
         { action: 'public_config' },
         25_000,
       );
+      data = result.data;
       // تشخيص إضافي: تحقق مما في data مباشرة
       setGoogleDiagnostic({ stage: 'public_config', code: `data_keys=${data ? Object.keys(data).join(',') : 'null'} hasWebClientId=${!!data?.googleWebClientId} clientIdType=${typeof data?.googleWebClientId}` });
       webClientId = typeof data?.googleWebClientId === 'string' ? data.googleWebClientId : '';
@@ -3788,9 +3816,12 @@ export default function App() {
       return false;
     }
     if (!webClientId) {
-      setGoogleDiagnostic({ stage: 'public_config', code: 'missing_web_client_id' });
+      // تشخيص نهائي: يحفظ مفاتيح الاستجابة مع إشعار غياب Client ID
+      setGoogleDiagnostic({ stage: 'public_config', code: `missing_web_client_id data_keys=${data ? Object.keys(data).join(',') : 'null'} hasWebClientId=${!!data?.googleWebClientId} clientIdType=${typeof data?.googleWebClientId}` });
       return false;
     }
+    // نجاح: سجل تأكيد وجود Client ID
+    setGoogleDiagnostic({ stage: 'public_config', code: `client_id_found data_keys=${data ? Object.keys(data).join(',') : 'null'}` });
 
     // مرحلة 2: تهيئة مكتبة Social Login الأصلية.
     try {
