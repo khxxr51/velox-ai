@@ -32,7 +32,7 @@
     },
     "win": {
       "target": "nsis",
-      "icon": "desktop/velox-crystal-v2.ico"
+      "icon": "desktop/velox-real.ico"
     },
     "nsis": {
       "oneClick": true,
