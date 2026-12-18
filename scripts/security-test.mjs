@@ -2955,12 +2955,12 @@ check(
 );
 
 const publicSw = (await readIfExists('public/sw.js')) || '';
-check("public/sw.js cache name is 'velox-v90'", /CACHE_NAME\s*=\s*'velox-v90'/.test(publicSw));
+check("public/sw.js cache name is 'velox-v97'", /CACHE_NAME\s*=\s*'velox-v97'/.test(publicSw));
 
 const androidSwPath = 'android/app/src/main/assets/public/sw.js';
 const androidSw = await readIfExists(androidSwPath);
 if (androidSw !== null) {
-  check('android web assets match public/sw.js cache version (velox-v90)', /CACHE_NAME\s*=\s*'velox-v90'/.test(androidSw));
+  check('android web assets match public/sw.js cache version (velox-v97)', /CACHE_NAME\s*=\s*'velox-v97'/.test(androidSw));
 } else {
   skipCount++;
   console.log('SKIP  Android web assets not present in this checkout (android assets/public/sw.js missing).');
@@ -3685,7 +3685,7 @@ const routerNoAction = await callHandler(accountHandler, {});
 check('/api/account rejects missing action (404)', routerNoAction.statusCode === 404, `got ${routerNoAction.statusCode}`);
 
 const routerOptions = await callHandler(accountHandler, { method: 'OPTIONS', query: { action: 'verify-email' } });
-check('/api/account rejects OPTIONS like the former entry points (405)', routerOptions.statusCode === 405, `got ${routerOptions.statusCode}`);
+check('/api/account accepts OPTIONS for CORS preflight (204)', routerOptions.statusCode === 204, `got ${routerOptions.statusCode}`);
 
 const routerUrlFallback = await callHandler(accountHandler, { method: 'GET', url: '/api/account?action=confirm-deletion' });
 check('/api/account parses action from url when query is absent (405 still applies)', routerUrlFallback.statusCode === 405, `got ${routerUrlFallback.statusCode}`);

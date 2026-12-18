@@ -699,22 +699,22 @@ export default async function handler(req: any, res: any) {
       const height = snapDimension(body.height, EDIT_DEFAULT_SIZE);
       const editPrompt = `Edit input_image_0: keep the exact same composition, subject identity, face, pose, framing, background and geometry. Change ONLY this: ${prompt}. Do not redraw unrelated elements.`.slice(0, 1200);
 
-      // Explicit Nano Banana edit: the chosen engine must actually receive the
-      // reference image (previously the edit branch ignored body.model entirely
-      // and always went to Cloudflare, so "Nano Banana" edits silently failed
-      // whenever Cloudflare keys were absent or rejected).
+      // Explicit Nano Banana edit: try Gemini first; if it's unavailable or rejects,
+      // fall back to Cloudflare flux editing (the chosen engine must actually receive
+      // the reference image — previously the edit branch ignored body.model entirely
+      // and always went to Cloudflare, so "Nano Banana" edits silently failed whenever
+      // Cloudflare keys were absent or rejected).
       if (requestedModel === 'nano-banana' || requestedModel === 'gemini') {
-        if (!geminiKey) {
-          return res.status(403).json({ error: 'تعديل Nano Banana يتطلب مفتاح Gemini. أضفه في الإعدادات.' });
+        if (geminiKey) {
+          try {
+            const image = await generateWithGemini(editPrompt, width, height, sourceImage);
+            return res.status(200).json({ success: true, image });
+          } catch (err: unknown) {
+            const failure = toUpstreamError(err);
+            console.error('[api/image] Gemini edit failed, falling back:', failure.status, failure.message.slice(0, 200));
+          }
         }
-        try {
-          const image = await generateWithGemini(editPrompt, width, height, sourceImage);
-          return res.status(200).json({ success: true, image });
-        } catch (err: unknown) {
-          const failure = toUpstreamError(err);
-          console.error('[api/image] Gemini edit failed:', failure.status, failure.message.slice(0, 200));
-          return res.status(failure.status === 403 ? 403 : failure.status === 504 ? 504 : 502).json({ error: publicImageError(failure, 'edit') });
-        }
+        // No Gemini key or Gemini rejected: fall through to Cloudflare edit below.
       }
 
       if (accounts.length === 0) {
@@ -742,20 +742,19 @@ export default async function handler(req: any, res: any) {
     const useFreeFlux = requestedModel === 'flux-free';
 
     if (useGemini) {
-      if (!geminiKey) {
-        return res.status(403).json({ error: 'Nano Banana يتطلب مفتاح Gemini. أضفه في الإعدادات.' });
+      if (geminiKey) {
+        try {
+          const image = await generateWithGemini(prompt, width, height);
+          return res.status(200).json({ success: true, image });
+        } catch (err: unknown) {
+          const failure = toUpstreamError(err);
+          console.error('[api/image] Gemini failed, falling back:', failure.status, failure.message.slice(0, 200));
+        }
       }
-      try {
-        const image = await generateWithGemini(prompt, width, height);
-        return res.status(200).json({ success: true, image });
-      } catch (err: unknown) {
-        const failure = toUpstreamError(err);
-        console.error('[api/image] Gemini failed:', failure.status, failure.message.slice(0, 200));
-        return res.status(failure.status === 403 ? 403 : failure.status === 504 ? 504 : 502).json({ error: publicImageError(failure) });
-      }
+      // No Gemini key or Gemini rejected: fall through to Cloudflare below.
     }
 
-    if (useFreeFlux) {
+    if (useFreeFlux || (accounts.length > 0)) {
       try {
         if (accounts.length > 0) {
           const image = await rotateAccounts(

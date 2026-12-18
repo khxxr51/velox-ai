@@ -4226,7 +4226,7 @@ export default function App() {
     setRevealCounts((p) => ({ ...p, [id]: 0 }));
     setRevealing(id);
     const timer = window.setInterval(() => {
-      shown = Math.min(words.length, shown + 2);
+      shown = Math.min(words.length, shown + 1);
       if (shown >= words.length) {
         stopTyper(id);
         setRevealCounts((p) => {
@@ -4238,7 +4238,7 @@ export default function App() {
       } else {
         setRevealCounts((p) => ({ ...p, [id]: shown }));
       }
-    }, 25);
+    }, 30);
     typerRef.current[id] = timer;
   };
 
