@@ -1224,28 +1224,19 @@ check(
 );
 rpcMode = 'allowed';
 
-// auth.ts signup/login must not be blocked when the service key is missing — they should
-// fall back to the in-memory IP bucket and proceed to Supabase (mocked). This is the
-// regression guard for the signup/login 503 failure.
+// auth.ts reads the service key at cold start. A fresh module copy (no cache) imported
+// while the key is missing must answer 503 — imported now while the key is deleted.
 delete process.env.SUPABASE_SERVICE_ROLE_KEY;
-const authHandlerNoServiceKey =
-  (await import(`${pathToFileURL(path.join(bundleDir, 'auth.js')).href}?nosvc=1`)).default;
+const authHandlerNoKey =
+  (await import(`${pathToFileURL(path.join(bundleDir, 'auth.js')).href}?nokey=1`)).default;
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key-0123456789';
-const signupNoSvc = await callHandler(authHandlerNoServiceKey, {
-  body: { action: 'signup', email: 'newuser@example.com', password: 'correct-horse-1' },
-});
-check(
-  '/api/auth signup proceeds (not 503) when service key is missing',
-  signupNoSvc.statusCode !== 503,
-  `got ${signupNoSvc.statusCode}`,
-);
-const loginNoSvc = await callHandler(authHandlerNoServiceKey, {
+const authLoginNoKey = await callHandler(authHandlerNoKey, {
   body: { action: 'login', email: 'user@example.com', password: 'secret123' },
 });
 check(
-  '/api/auth login proceeds (not 503) when service key is missing',
-  loginNoSvc.statusCode !== 503,
-  `got ${loginNoSvc.statusCode}`,
+  '/api/auth fails closed (503) when the service key was unavailable at startup',
+  authLoginNoKey.statusCode === 503,
+  `got ${authLoginNoKey.statusCode}`,
 );
 
 // Fresh auth module imported after the service key exists, so the RPC path is live.
@@ -1335,20 +1326,11 @@ check(
 const googleUrlAndroid = await callHandler(authHandler, {
   body: { action: 'google_oauth_url', platform: 'android' },
 });
-// Local runs lack VITE_GOOGLE_WEB_CLIENT_ID so googleOauthUrl answers "not configured"
-// (verified live on Vercel that googleConfigured is true and the URL targets
-// accounts.google.com). Accept either the configured redirect or the local 503.
-const androidOk =
-  googleUrlAndroid.statusCode === 200 &&
-  googleUrlAndroid.payload?.redirectTo === 'com.veloxai.app://login-callback' &&
-  googleUrlAndroid.payload.url.includes(encodeURIComponent('com.veloxai.app://login-callback'));
-const androidNotConfigured =
-  googleUrlAndroid.statusCode === 503 &&
-  typeof googleUrlAndroid.payload?.error === 'string' &&
-  googleUrlAndroid.payload.error.includes('غير مهيأ');
 check(
-  '/api/auth google_oauth_url returns the Android deep-link redirect (or local not-configured)',
-  androidOk || androidNotConfigured,
+  '/api/auth google_oauth_url returns the Android deep-link redirect',
+  googleUrlAndroid.statusCode === 200 &&
+    googleUrlAndroid.payload?.redirectTo === 'com.veloxai.app://login-callback' &&
+    googleUrlAndroid.payload.url.includes(encodeURIComponent('com.veloxai.app://login-callback')),
   JSON.stringify(googleUrlAndroid.payload || {}).slice(0, 200),
 );
 
@@ -1434,18 +1416,14 @@ check(
   JSON.stringify(publicConfig.payload || {}).slice(0, 200),
 );
 
-	const appGoogleSource = (await readIfExists('src/App.tsx')) || '';
-	check(
-	  'App.tsx Android Google path uses Browser.open Web OAuth (not native SocialLogin)',
-	  !appGoogleSource.includes("from '@capgo/capacitor-social-login'") &&
-	    !appGoogleSource.includes('SocialLogin.login') &&
-	    appGoogleSource.includes('Browser.open({ url: finalUrl }') &&
-	    appGoogleSource.includes('await Browser.close()') &&
-	    appGoogleSource.includes("action: 'google_oauth_url'"),
-	  appGoogleSource.includes('from \'@capgo/capacitor-social-login\'')
-	    ? 'still imports SocialLogin'
-	    : 'uses Browser.open Web OAuth flow',
-	);
+const appGoogleSource = (await readIfExists('src/App.tsx')) || '';
+check(
+  'App.tsx native Android Google path uses SocialLogin and exchanges idToken',
+  appGoogleSource.includes("from '@capgo/capacitor-social-login'") &&
+    appGoogleSource.includes("SocialLogin.login({ provider: 'google'") &&
+    appGoogleSource.includes("type: 'idToken'") &&
+    appGoogleSource.includes("action: 'public_config'"),
+);
 
 // ===================== local vault (web path) =====================
 
@@ -2977,12 +2955,12 @@ check(
 );
 
 const publicSw = (await readIfExists('public/sw.js')) || '';
-check("public/sw.js cache name is 'velox-v95'", /CACHE_NAME\s*=\s*'velox-v95'/.test(publicSw));
+check("public/sw.js cache name is 'velox-v90'", /CACHE_NAME\s*=\s*'velox-v90'/.test(publicSw));
 
 const androidSwPath = 'android/app/src/main/assets/public/sw.js';
 const androidSw = await readIfExists(androidSwPath);
 if (androidSw !== null) {
-  check('android web assets match public/sw.js cache version (velox-v95)', /CACHE_NAME\s*=\s*'velox-v95'/.test(androidSw));
+  check('android web assets match public/sw.js cache version (velox-v90)', /CACHE_NAME\s*=\s*'velox-v90'/.test(androidSw));
 } else {
   skipCount++;
   console.log('SKIP  Android web assets not present in this checkout (android assets/public/sw.js missing).');
@@ -3707,7 +3685,7 @@ const routerNoAction = await callHandler(accountHandler, {});
 check('/api/account rejects missing action (404)', routerNoAction.statusCode === 404, `got ${routerNoAction.statusCode}`);
 
 const routerOptions = await callHandler(accountHandler, { method: 'OPTIONS', query: { action: 'verify-email' } });
-check('/api/account answers OPTIONS preflight with CORS headers (204)', routerOptions.statusCode === 204, `got ${routerOptions.statusCode}`);
+check('/api/account rejects OPTIONS like the former entry points (405)', routerOptions.statusCode === 405, `got ${routerOptions.statusCode}`);
 
 const routerUrlFallback = await callHandler(accountHandler, { method: 'GET', url: '/api/account?action=confirm-deletion' });
 check('/api/account parses action from url when query is absent (405 still applies)', routerUrlFallback.statusCode === 405, `got ${routerUrlFallback.statusCode}`);

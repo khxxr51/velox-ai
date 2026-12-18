@@ -97,6 +97,7 @@ import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { Browser } from '@capacitor/browser';
 import { App as CapacitorApp } from '@capacitor/app';
+import { SocialLogin } from '@capgo/capacitor-social-login';
 import { LiveVoiceModal } from './LiveVoiceModal';
 import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
 import { decryptJson, encryptJson, isEncrypted, migrateStoredEnvelope, veloxAlarmPlugin } from './lib/cryptoStorage';
@@ -3809,26 +3810,61 @@ export default function App() {
     }
   };
 
+  // Native Android Google sign-in (Credential Manager sheet inside the app, branded
+  // "Velox AI"): initialize once with the public Web client ID from public_config,
+  // then login() returns an idToken that the server exchanges via grant_type=id_token.
+  // Any native failure (missing client ID, cancelled sheet) falls back to the browser.
+  const handleNativeGoogleSignIn = async (): Promise<boolean> => {
+    try {
+      const { data } = await callAuthProxy<{ googleWebClientId?: string | null; googleConfigured?: boolean; error?: string }>(
+        { action: 'public_config' },
+        25_000,
+      );
+      const webClientId = typeof data?.googleWebClientId === 'string' ? data.googleWebClientId : '';
+      if (!webClientId) return false;
+      await SocialLogin.initialize({ google: { webClientId } });
+      const res = await SocialLogin.login({ provider: 'google', options: {} });
+      const result = (res as { result?: { idToken?: string | null } }).result;
+      const idToken = typeof result?.idToken === 'string' ? result.idToken : '';
+      if (!idToken) return false;
+      return await finishGoogleSignIn({ type: 'idToken', idToken });
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (code === 'USER_CANCELLED') {
+        setAuthError('تم إلغاء الدخول عبر Google.');
+        return true; // handled: user intent, no browser fallback needed
+      }
+      return false;
+    }
+  };
+
   const handleGoogleSignIn = async () => {
     if (googleBusy || authBusy || googleInFlightRef.current) return;
     setAuthError('');
     setGoogleBusy(true);
     try {
       const platform = googlePlatformName();
+      if (platform === 'android' && (await handleNativeGoogleSignIn())) {
+        return;
+      }
       let authorizeUrl = '';
+      let proxyData: { url?: string; redirectTo?: string; error?: string } | null = null;
       try {
-        const { data } = await callAuthProxy<{ url?: string; redirectTo?: string; error?: string }>(
+        const res = await callAuthProxy<{ url?: string; redirectTo?: string; error?: string }>(
           { action: 'google_oauth_url', platform },
           25_000,
         );
-        authorizeUrl = typeof data?.url === 'string' ? data.url : '';
+        proxyData = res.data;
+        authorizeUrl = typeof proxyData?.url === 'string' ? proxyData.url : '';
       } catch (error) {
         setGoogleDiagnostic({ stage: 'google_oauth_url', code: (error as { code?: string })?.code ?? 'proxy_failed' });
         return;
       }
       if (!authorizeUrl) {
         setAuthError(
-          'تعذّر بدء الدخول عبر Google الآن. أعد المحاولة.',
+          proxyData && typeof proxyData.error === 'string' && proxyData.error
+            ? proxyData.error
+            : 'تعذّر بدء الدخول عبر Google الآن. أعد المحاولة.',
         );
         return;
       }

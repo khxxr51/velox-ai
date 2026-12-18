@@ -645,9 +645,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(429).json({ error: 'محاولات الحساب كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
       }
       const rateState = await globalRateLimit(ip);
-      // If the RPC rate limiter is unavailable (no SUPABASE_SERVICE_ROLE_KEY), fall back
-      // to the in-memory IP bucket above (authRateLimited) rather than blocking signup/login
-      // entirely. The local bucket still enforces a per-IP cap on this instance.
+      if (rateState === 'unavailable') {
+        return res.status(503).json({ error: 'خدمة تحديد الطلبات غير متاحة الآن. أعد المحاولة بعد لحظات.' });
+      }
       if (rateState === 'limited') {
         return res.status(429).json({ error: 'محاولات الحساب كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
       }
