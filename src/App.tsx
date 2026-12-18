@@ -993,11 +993,16 @@ function createCallAuthProxy(setGoogleDiagnostic: (v: { stage: string; code?: st
           data = null;
         }
       }
-      // تشخيص الاستجابة الخام: سجل المفاتيح فقط، لا القيم
+      // تشخيص الاستجابة الخام: أبلغ عن رسالة الخطأ العربية من الخادم عند توفرها، لا المفاتيح فقط
       try {
         const rawKeys = rawText ? Object.keys(JSON.parse(rawText)) : [];
         const dataKeys = data ? Object.keys(data) : [];
-        setGoogleDiagnostic({ stage: 'callAuthProxy', code: `raw_keys=[${rawKeys.join(',')}] data_keys=[${dataKeys.join(',')}] status=${res.status} ok=${res.ok}` });
+        setGoogleDiagnostic({
+          stage: 'callAuthProxy',
+          code: data && typeof data.error === 'string' && data.error
+            ? `error=${data.error} status=${res.status} ok=${res.ok}`
+            : `raw_keys=[${rawKeys.join(',')}] data_keys=[${dataKeys.join(',')}] status=${res.status} ok=${res.ok}`,
+        });
       } catch {}
       return { ok: res.ok, status: res.status, data };
     } finally {
@@ -4267,7 +4272,7 @@ export default function App() {
   // ---------- Chat + image pipeline ----------
   const postChat = async (body: unknown, opts?: { timeoutMs?: number; retries?: number }) => {
     const { ok, status, data } = await postJson<{ text?: string; intent?: string; error?: string }>(
-      '/api/chat',
+      apiUrl('/api/chat'),
       body,
       opts,
     );
