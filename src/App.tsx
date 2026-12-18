@@ -3780,6 +3780,8 @@ export default function App() {
         { action: 'public_config' },
         25_000,
       );
+      // تشخيص إضافي: تحقق مما في data مباشرة
+      setGoogleDiagnostic({ stage: 'public_config', code: `data_keys=${data ? Object.keys(data).join(',') : 'null'} hasWebClientId=${!!data?.googleWebClientId} clientIdType=${typeof data?.googleWebClientId}` });
       webClientId = typeof data?.googleWebClientId === 'string' ? data.googleWebClientId : '';
     } catch (error) {
       setGoogleDiagnostic({ stage: 'public_config', code: (error as { code?: string })?.code ?? 'proxy_failed' });
