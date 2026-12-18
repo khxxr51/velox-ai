@@ -505,6 +505,8 @@ async function postJson<T>(
     throw new Error('لا يوجد اتصال بالإنترنت الآن. تحقّق من الشبكة ثم أعد المحاولة.');
   }
   let lastError: unknown = null;
+  let lastStatus: number | null = null;
+  let lastData: unknown = null;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     const controller = new AbortController();
@@ -532,6 +534,8 @@ async function postJson<T>(
         if (controller.signal.aborted) throw parseError;
       }
       if (!res.ok) {
+        lastStatus = res.status;
+        lastData = data;
         if (RETRYABLE_STATUSES.has(res.status) && attempt < retries) {
           await waitMs(900 * (attempt + 1));
           continue;
@@ -561,6 +565,10 @@ async function postJson<T>(
     throw new Error('انتهت مهلة الطلب أثناء تنزيل الرد. تحقق من سرعة الإنترنت ثم أعد المحاولة.');
   }
   if (lastError instanceof Error && lastError.message) throw lastError;
+  if (lastData && typeof lastData === 'object' && typeof (lastData as { error?: unknown }).error === 'string') {
+    throw new Error((lastData as { error: string }).error);
+  }
+  if (lastStatus) throw new Error(`فشل الطلب (HTTP ${lastStatus}). أعد المحاولة.`);
   throw new Error('تعذّر الاتصال بالخادم. تحقق من اتصال الإنترنت ثم أعد المحاولة.');
 }
 
@@ -1060,13 +1068,20 @@ type GoogleCallbackProof =
 // (#access_token=...&refresh_token=...), including on custom-scheme deep links.
 function parseGoogleCallback(url: string): GoogleCallbackProof | null {
   let parsed: URL;
+  let query: URLSearchParams;
+  let fragment: URLSearchParams;
   try {
     parsed = new URL(url);
+    query = parsed.searchParams;
+    fragment = new URLSearchParams(parsed.hash.replace(/^#/, ''));
   } catch {
-    return null;
+    // Custom scheme deep links (e.g. com.veloxai.app://login-callback#id_token=...)
+    // may not parse as URL; extract query/fragment params manually.
+    const hash = url.split('#')[1] || '';
+    fragment = new URLSearchParams(hash);
+    const qStart = url.indexOf('?');
+    query = qStart >= 0 ? new URLSearchParams(url.slice(qStart + 1).split('#')[0]) : new URLSearchParams();
   }
-  const query = parsed.searchParams;
-  const fragment = new URLSearchParams(parsed.hash.replace(/^#/, ''));
   const get = (name: string): string => query.get(name) || fragment.get(name) || '';
   const errorDescription = get('error_description') || get('error');
   if (errorDescription) {
@@ -1074,6 +1089,8 @@ function parseGoogleCallback(url: string): GoogleCallbackProof | null {
   }
   const code = get('code');
   if (code) return { type: 'code', code: code.slice(0, 4096) };
+  const idToken = get('id_token');
+  if (idToken) return { type: 'idToken', idToken: idToken.slice(0, 8192) };
   const accessToken = get('access_token');
   if (accessToken) {
     return {

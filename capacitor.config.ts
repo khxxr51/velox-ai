@@ -12,16 +12,7 @@ const config: CapacitorConfig = {
     // Never expose the release WebView to remote DevTools inspection.
     webContentsDebuggingEnabled: false,
   },
-  plugins: {
-    SocialLogin: {
-      providers: {
-        google: true,
-        facebook: false,
-        apple: false,
-        twitter: false,
-      },
-    },
-  },
+  plugins: {},
 };
 
 export default config;

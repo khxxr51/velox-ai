@@ -434,8 +434,30 @@ async function fetchTokenUser(config: ProxyConfig, accessToken: string): Promise
 // Google OAuth authorize URL. Built server-side so the redirect target always comes from
 // the allowlist above; only the anon key crosses this endpoint (it is already public).
 // The response shape ({ url, redirectTo }) is consumed by every platform identically.
+//
+// Android: uses Google's authorize endpoint directly (accounts.google.com) so the device
+// never has to open blocked supabase.co. The id_token comes back in the deep-link fragment
+// (com.veloxai.app://login-callback#id_token=...) and is exchanged server-side via
+// grant_type=id_token, never relying on the phone reaching supabase.co.
 async function googleOauthUrl(config: ProxyConfig, platform: GooglePlatform): Promise<ProxyResult> {
   const redirectTo = GOOGLE_REDIRECTS[platform];
+  if (platform === 'android') {
+    const clientId = GOOGLE_WEB_CLIENT_ID;
+    if (!clientId) {
+      return {
+        status: 503,
+        payload: { error: 'تسجيل الدخول عبر Google غير مهيأ على الخادم حالياً.' },
+      };
+    }
+    return {
+      status: 200,
+      payload: {
+        url: `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectTo)}&response_type=id_token&scope=${encodeURIComponent('openid email profile')}&prompt=select_account`,
+        redirectTo,
+        provider: 'google',
+      },
+    };
+  }
   return {
     status: 200,
     payload: {
