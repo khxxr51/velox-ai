@@ -1190,7 +1190,7 @@ function GoogleIcon({ size = 20 }: { size?: number }) {
 function VeloxLogo({ size = 28 }: { size?: number }) {
   return (
     <img
-      src="icons/icon-192.png?v=95"
+      src="icons/icon-192.png?v=96"
       alt=""
       aria-hidden="true"
       width={size}
@@ -5019,11 +5019,6 @@ export default function App() {
               />
             </label>
             {authError && <p className="text-xs text-red-500 dark:text-red-400">{authError}</p>}
-            {googleDiagnostic && (
-              <p className="text-xs text-amber-600 dark:text-amber-400">
-                [Google diag] {googleDiagnostic.stage} {googleDiagnostic.code ? `(${googleDiagnostic.code})` : ''}
-              </p>
-            )}
             {authMode === 'login' && (
               <a href="/delete-account" className="block text-left text-xs text-[#0284C7]/70 hover:text-[#38BDF8] dark:text-[#38BDF8]/70 dark:hover:text-[#7DD3FC]">نسيت كلمة المرور؟</a>
             )}
