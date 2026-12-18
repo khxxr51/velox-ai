@@ -45,6 +45,8 @@ jobs:
         run: npm ci
 
       - name: Build web app
+        env:
+          VITE_GOOGLE_WEB_CLIENT_ID: ${{ secrets.VITE_GOOGLE_WEB_CLIENT_ID }}
         run: npm run build
 
       - name: Sync Capacitor Android project
