@@ -14,7 +14,7 @@ const PROD_URL = 'https://velox-ai-five.vercel.app';
 // Same icon the desktop shortcut (Velox AI.lnk -> Velox-AI.exe,0) displays:
 // the dark circular atom logo embedded in Velox-AI.exe. Shipped as a real
 // multi-size .ico next to this file (the transparent crystal mark,
-const ICON_PATH = path.join(__dirname, 'icon.ico');
+const ICON_PATH = path.join(__dirname, 'velox-crystal-v2.ico');
 const SPLASH_ICON_PATH = path.join(__dirname, 'splash-icon.png');
 
 // Shown instantly so the window never flashes white while the real UI loads
@@ -76,7 +76,7 @@ function createWindow() {
     minWidth: 800,
     minHeight: 600,
     title: 'Velox AI',
-    icon: path.join(__dirname, 'icon.ico'),
+    icon: path.join(__dirname, 'velox-crystal-v2.ico'),
     backgroundColor: '#0f1115',
     autoHideMenuBar: true,
     // Show immediately (splash + dark background) instead of waiting for
