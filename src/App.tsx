@@ -97,7 +97,6 @@ import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { Browser } from '@capacitor/browser';
 import { App as CapacitorApp } from '@capacitor/app';
-import { SocialLogin } from '@capgo/capacitor-social-login';
 import { LiveVoiceModal } from './LiveVoiceModal';
 import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
 import { decryptJson, encryptJson, isEncrypted, migrateStoredEnvelope, veloxAlarmPlugin } from './lib/cryptoStorage';
@@ -1049,12 +1048,6 @@ function googlePlatformName(): 'web' | 'android' | 'windows' {
   } catch {}
   if (isDesktopEnv()) return 'windows';
   return 'web';
-}
-
-function googleRedirectForPlatform(platform: 'web' | 'android' | 'windows'): string {
-  if (platform === 'android') return GOOGLE_ANDROID_REDIRECT;
-  if (platform === 'windows') return GOOGLE_WINDOWS_REDIRECT;
-  return 'https://velox-ai-five.vercel.app/';
 }
 
 type GoogleCallbackProof =
@@ -3799,78 +3792,12 @@ export default function App() {
     }
   };
 
-  // Native Android Google sign-in (Credential Manager sheet inside the app, branded
-  // "Velox AI"): initialize once with the public Web client ID from public_config,
-  // then login() returns an idToken that the server exchanges via grant_type=id_token.
-  // Any native failure (missing client ID, cancelled sheet) falls back to the browser.
-  const handleNativeGoogleSignIn = async (): Promise<boolean> => {
-    // مرحلة 1: جلب Web Client ID من public_config.
-    let webClientId = '';
-    let data: { googleWebClientId?: string | null; googleConfigured?: boolean; error?: string } | null = null;
-    try {
-      const result = await callAuthProxy<{ googleWebClientId?: string | null; googleConfigured?: boolean; error?: string }>(
-        { action: 'public_config' },
-        25_000,
-      );
-      data = result.data;
-      // تشخيص إضافي: تحقق مما في data مباشرة
-      setGoogleDiagnostic({ stage: 'public_config', code: `data_keys=${data ? Object.keys(data).join(',') : 'null'} hasWebClientId=${!!data?.googleWebClientId} clientIdType=${typeof data?.googleWebClientId}` });
-      webClientId = typeof data?.googleWebClientId === 'string' ? data.googleWebClientId : '';
-    } catch (error) {
-      setGoogleDiagnostic({ stage: 'public_config', code: (error as { code?: string })?.code ?? 'proxy_failed' });
-      return false;
-    }
-    if (!webClientId) {
-      // تشخيص نهائي: يحفظ مفاتيح الاستجابة مع إشعار غياب Client ID
-      setGoogleDiagnostic({ stage: 'public_config', code: `missing_web_client_id data_keys=${data ? Object.keys(data).join(',') : 'null'} hasWebClientId=${!!data?.googleWebClientId} clientIdType=${typeof data?.googleWebClientId}` });
-      return false;
-    }
-    // نجاح: سجل تأكيد وجود Client ID
-    setGoogleDiagnostic({ stage: 'public_config', code: `client_id_found data_keys=${data ? Object.keys(data).join(',') : 'null'}` });
-
-    // مرحلة 2: تهيئة مكتبة Social Login الأصلية.
-    try {
-      await SocialLogin.initialize({ google: { webClientId } });
-    } catch (error) {
-      setGoogleDiagnostic({ stage: 'SocialLogin.initialize', code: (error as { code?: string })?.code ?? 'initialize_failed' });
-      return false;
-    }
-
-    // مرحلة 3: فتح شاشة Google وإعادة idToken.
-    let idToken = '';
-    try {
-      const res = await SocialLogin.login({ provider: 'google', options: { scopes: ['email', 'profile'] } });
-      const result = (res as { result?: { idToken?: string | null } }).result;
-      idToken = typeof result?.idToken === 'string' ? result.idToken : '';
-    } catch (error) {
-      const code = (error as { code?: string })?.code;
-      if (code === 'USER_CANCELLED') {
-        setAuthError('تم إلغاء الدخول عبر Google.');
-        return true; // handled: user intent, no browser fallback needed
-      }
-      setGoogleDiagnostic({ stage: 'SocialLogin.login', code: code ?? 'login_failed' });
-      return false;
-    }
-    if (!idToken) return false;
-
-    // مرحلة 4: تبادل idToken عبر الخادم.
-    try {
-      return await finishGoogleSignIn({ type: 'idToken', idToken });
-    } catch (error) {
-      setGoogleDiagnostic({ stage: 'finishGoogleSignIn', code: (error as { code?: string })?.code ?? 'exchange_failed' });
-      return false;
-    }
-  };
-
   const handleGoogleSignIn = async () => {
     if (googleBusy || authBusy || googleInFlightRef.current) return;
     setAuthError('');
     setGoogleBusy(true);
     try {
       const platform = googlePlatformName();
-      if (platform === 'android' && (await handleNativeGoogleSignIn())) {
-        return;
-      }
       let authorizeUrl = '';
       try {
         const { data } = await callAuthProxy<{ url?: string; redirectTo?: string; error?: string }>(

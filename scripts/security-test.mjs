@@ -1425,14 +1425,18 @@ check(
   JSON.stringify(publicConfig.payload || {}).slice(0, 200),
 );
 
-const appGoogleSource = (await readIfExists('src/App.tsx')) || '';
-check(
-  'App.tsx native Android Google path uses SocialLogin and exchanges idToken',
-  appGoogleSource.includes("from '@capgo/capacitor-social-login'") &&
-    appGoogleSource.includes("SocialLogin.login({ provider: 'google'") &&
-    appGoogleSource.includes("type: 'idToken'") &&
-    appGoogleSource.includes("action: 'public_config'"),
-);
+	const appGoogleSource = (await readIfExists('src/App.tsx')) || '';
+	check(
+	  'App.tsx Android Google path uses Browser.open Web OAuth (not native SocialLogin)',
+	  !appGoogleSource.includes("from '@capgo/capacitor-social-login'") &&
+	    !appGoogleSource.includes('SocialLogin.login') &&
+	    appGoogleSource.includes('Browser.open({ url: finalUrl }') &&
+	    appGoogleSource.includes('await Browser.close()') &&
+	    appGoogleSource.includes("action: 'google_oauth_url'"),
+	  appGoogleSource.includes('from \'@capgo/capacitor-social-login\'')
+	    ? 'still imports SocialLogin'
+	    : 'uses Browser.open Web OAuth flow',
+	);
 
 // ===================== local vault (web path) =====================
 
