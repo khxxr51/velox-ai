@@ -3,72 +3,104 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Velox AI — سياسة الخصوصية</title>
-<meta name="description" content="سياسة الخصوصية لتطبيق Velox AI: ما نجمعه، ولماذا، ومن يعالجه، وكيف تحذف حسابك وبياناتك." />
+<title>Velox AI — سياسة الخصوصية | Privacy Policy</title>
+<meta name="description" content="سياسة الخصوصية لتطبيق Velox AI: ما نجمعه، ولماذا، ومن يعالجه، وكيف تحذف حسابك وبياناتك. / Velox AI Privacy Policy: what we collect, why, who processes it, and how to delete your account and data." />
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
   body { margin: 0; background: #101418; color: #e5e7eb; font-family: "Segoe UI", Tahoma, Arial, sans-serif; line-height: 1.9; }
-  main { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
+  main { max-width: 820px; margin: 0 auto; padding: 32px 20px 64px; }
   h1 { font-size: 24px; margin: 0 0 4px; }
-  h2 { font-size: 16px; margin: 28px 0 8px; color: #34d399; }
+  .subtitle { font-size: 13px; color: #94a3b8; margin-bottom: 22px; }
+  h2 { font-size: 16px; margin: 26px 0 8px; color: #34d399; }
   p, li { font-size: 14px; color: #cbd5e1; }
   ul { padding-inline-start: 20px; margin: 8px 0; }
   .meta { font-size: 12px; color: #94a3b8; }
   a { color: #34d399; }
   .card { border: 1px solid #26313d; background: #171d24; border-radius: 14px; padding: 14px 16px; margin-top: 12px; }
+  .en { color: #93c5fd; font-size: 13px; }
+  .lang-switch { float: right; font-size: 12px; color: #94a3b8; cursor: pointer; user-select: none; margin-top: 2px; }
+  .lang-switch:hover { color: #e5e7eb; text-decoration: underline; }
+  .only-en { display: none; }
+  .only-en.show { display: inline; }
+  .only-ar { display: inline; }
+  .only-ar.hide { display: none; }
 </style>
 </head>
 <body>
 <main>
-  <h1>سياسة الخصوصية — Velox AI</h1>
+  <span class="lang-switch" id="langSwitch" title="Switch to English">English</span>
+  <h1>سياسة الخصوصية — Velox AI <span class="only-ar">·</span><span class="only-en">Privacy Policy</span></h1>
   <p class="meta">آخر تحديث: 12 ديسمبر 2026 · التطبيق: Velox AI (com.veloxai.app) · الموقع: https://velox-ai-five.vercel.app</p>
+  <p class="meta en only-en">Last updated: 12 December 2026 · App: Velox AI (com.veloxai.app) · Site: https://velox-ai-five.vercel.app</p>
 
   <p>توضح هذه السياسة بإصدقائها ما يجمعه تطبيق Velox AI، ولماذا، وأين يُعالج، وكيف يمكنك حذفه. نحن لا نبيع بياناتك، ولا نستخدمها للإعلانات، ولا نشاركها مع طرف ثالث لأغراض تسويقية. تُرسل بعض البيانات حصراً إلى معالجات تقنية يحتاجها تقديم الخدمة (ذكاء اصطناعي، مصادقة، إشعارات، بحث وطقس) كما هو موضح أدناه.</p>
+  <p class="en only-en">This policy explains, honestly, what Velox AI collects, why, where it's processed, and how you can delete your account and data. We do not sell your data, do not use it for advertising, and do not share it with third parties for marketing purposes. Some data is sent exclusively to technical processors required to deliver the service (AI, authentication, notifications, search, weather) as described below.</p>
 
-  <h2>1. البيانات التي تُجمع وتُخزّن</h2>
+  <h2>1. البيانات التي تُجمع وتُخزّن <span class="only-en">· Data Collected and Stored</span></h2>
   <div class="card">
     <ul>
       <li><strong>بيانات الحساب:</strong> اسم المستخدم الذي تختاره وبريد إلكتروني داخلي يُشتق منه للمصادقة عبر Supabase Auth، وكلمة المرور (لا تُخزّن كنص صريح؛ يتولى Supabase تجزئتها).</li>
+      <li class="en only-en"><strong>Account data:</strong> the username you choose and an internally derived email for Supabase Auth authentication, and a password (not stored as plaintext; Supabase hashes it).</li>
       <li><strong>المحادثات والمحتوى:</strong> رسائلك وردود المساعد والصور والمستندات التي ترفعها، وتُحفظ محلياً على جهازك في قبو مشفّر (AES-256-GCM)، وتُزامَن سحابياً في جدول <span dir="ltr">user_chats</span> لدى Supabase للوصول إليها من أجهزتك الأخرى. تُستثنى الصور الكبيرة من المزامنة السحابية وتبقى على الجهاز فقط.</li>
+      <li class="en only-en"><strong>Conversations and content:</strong> your messages, assistant replies, images and documents you upload — stored locally on your device in an encrypted vault (AES-256-GCM) and synced to the Supabase <span dir="ltr">user_chats</span> table so you can access them from your other devices. Large images are excluded from cloud sync and remain on-device only.</li>
       <li><strong>الإعدادات:</strong> المظهر، التعليمات المخصصة، وبصمة رمز قفل PIN (مجزأة PBKDF2-SHA-512) — ضمن ملفك المحلي وسجل المحادثات السحابي.</li>
+      <li class="en only-en"><strong>Settings:</strong> theme, custom instructions, and a hashed fingerprint of your vault PIN (PBKDF2-SHA-512) — within your local file and cloud chat history.</li>
       <li><strong>المهام المجدولة:</strong> عنوان المهمة وتعليماتها ونتائجها وروابط Webhook التي تضبطها بنفسك.</li>
+      <li class="en only-en"><strong>Scheduled tasks:</strong> task title, instructions, results, and webhook URLs you configure yourself.</li>
       <li><strong>الإشعارات:</strong> عنوان نقطة Push ومفاتيح التشفير الخاصة بها ونوع متصفحك/جهازك (<span dir="ltr">user_agent</span>) لتوصيل إشعارات المهام.</li>
+      <li class="en only-en"><strong>Notifications:</strong> push endpoint, its encryption keys, and your browser/device type (<span dir="ltr">user_agent</span>) for delivering task notifications.</li>
       <li><strong>بيانات تقنية محدودة:</strong> مفاتيح تحديد المعدل (معرّف المستخدم أو عنوان IP مجزّأ) لمنع إساءة الاستخدام، تُحذف تلقائياً بعد ساعة.</li>
+      <li class="en only-en"><strong>Limited technical data:</strong> rate-limit keys (user ID or hashed IP) to prevent abuse, automatically deleted after one hour.</li>
     </ul>
   </div>
 
-  <h2>2. البيانات المُرسلة إلى أطراف ثالثة لتشغيل الخدمة</h2>
+  <h2>2. البيانات المُرسلة إلى أطراف ثالثة لتشغيل الخدمة <span class="only-en">· Data Sent to Third Parties to Operate the Service</span></h2>
   <div class="card">
     <ul>
       <li><strong>Google Gemini:</strong> نصوص المحادثة والمستندات المستخرجة والصور المرفقة عند توليد الردود أو تحليل الصور، وفق سياسة خصوصية Google.</li>
+      <li class="en only-en"><strong>Google Gemini:</strong> conversation texts, extracted documents, and attached images when generating replies or analyzing images, per Google's Privacy Policy.</li>
       <li><strong>Cloudflare Workers AI:</strong> نصوص إنشاء/تعديل الصور عند توليد الصور، وفق سياسة خصوصية Cloudflare.</li>
+      <li class="en only-en"><strong>Cloudflare Workers AI:</strong> image generation/edit prompts when generating images, per Cloudflare's Privacy Policy.</li>
       <li><strong>Pollinations:</strong> نص التوجيه (prompt) فقط عند تعثّر مزوّدي الصور الأساسيين، كخيار احتياطي مجاني قد يخضع لسياسة خصوصية الطرف الثالث.</li>
+      <li class="en only-en"><strong>Pollinations:</strong> the prompt only when primary image providers fail, as a free fallback that may be subject to third-party privacy policy.</li>
       <li><strong>Supabase:</strong> المصادقة وتخزين المحادثات والمهام والإشعارات والبلاغات، وفق سياسة خصوصية Supabase.</li>
+      <li class="en only-en"><strong>Supabase:</strong> authentication, chat, task, notification, and report storage, per Supabase's Privacy Policy.</li>
       <li><strong>Vercel:</strong> استضافة الموقع وواجهات API وسجلات تقنية للطلبات، وفق سياسة خصوصية Vercel.</li>
+      <li class="en only-en"><strong>Vercel:</strong> site hosting, API routes, and technical request logs, per Vercel's Privacy Policy.</li>
       <li><strong>DuckDuckGo وWikipedia وOpen-Meteo:</strong> عند تفعيل بحث الويب أو الطقس، تُرسل إليها استعلامات البحث أو أسماء الأماكن فقط (لا محادثات كاملة).</li>
+      <li class="en only-en"><strong>DuckDuckGo, Wikipedia, Open-Meteo:</strong> when web search or weather is enabled, only search queries or place names are sent (never full conversations).</li>
       <li><strong>رابط Webhook الخاص بك:</strong> إذا ضبطت مهمة مجدولة برابط Webhook، تُرسل نتيجة المهمة (مقتطف محدود) إلى الرابط الذي اخترته أنت.</li>
+      <li class="en only-en"><strong>Your webhook URL:</strong> if you configure a scheduled task with a webhook, the task result (a limited excerpt) is sent to the link you chose.</li>
       <li><strong>التعرف الصوتي بالمتصفح:</strong> التسجيلات الصوتية للإملاء تُعالج بواسطة خدمة التعرف الصوتي في متصفحك/نظامك.</li>
+      <li class="en only-en"><strong>Browser speech recognition:</strong> dictation recordings are processed by your browser/operating system's speech recognition service.</li>
     </ul>
   </div>
 
-  <h2>3. كيف نستخدم البيانات</h2>
+  <h2>3. كيف نستخدم البيانات <span class="only-en">· How We Use the Data</span></h2>
   <p>لتشغيل حسابك ومزامنة محادثاتك بين أجهزتك، وتوليد الردود والصور والمهام المجدولة، وإرسال الإشعارات التي تطلبها، ومنع إساءة الاستخدام (تحديد المعدل)، ومراجعة بلاغات المحتوى المسيء. لا إعلانات ولا تتبّع تسويقي ولا بيع للبيانات.</p>
+  <p class="en only-en">To operate your account and sync your conversations across devices, generate replies, images, and scheduled tasks, send the notifications you request, prevent abuse (rate limiting), and review abusive-content reports. No advertising, no marketing tracking, no data sales.</p>
 
-  <h2>4. الأمان</h2>
+  <h2>4. الأمان <span class="only-en">· Security</span></h2>
   <p>كل الاتصالات عبر HTTPS/TLS فقط (لا HTTP صريح). تُفهرس محلياً في قبو مشفّر AES-256-GCM بمفاتيح مشتقة من PBKDF2-SHA-512، وعلى Android عبر AndroidKeyStore. بيانات كل حساب معزولة بسياسات Row-Level Security في قاعدة البيانات، ولا يمكن لأي مستخدم آخر الوصول إلى بياناتك.</p>
+  <p class="en only-en">All connections are HTTPS/TLS only (no plaintext HTTP). Data is stored locally in an AES-256-GCM encrypted vault with keys derived from PBKDF2-SHA-512, and on Android via AndroidKeyStore. Each account's data is isolated by database Row-Level Security policies, and no other user can access your data.</p>
 
-  <h2>5. الاحتفاظ والحذف</h2>
+  <h2>5. الاحتفاظ والحذف <span class="only-en">· Retention and Deletion</span></h2>
   <p>تُحفظ المحادثات والمهام والاشتراكات حتى تحذفها بنفسك أو تحذف حسابك. يمكنك في أي وقت حذف حسابك نهائياً من داخل التطبيق (الإعدادات ← حذف الحساب نهائياً) أو من <a href="/delete-account">صفحة حذف الحساب</a>، وسيُحذف حسابك وجميع بياناته المرتبطة (المحادثات السحابية، المهام، الاشتراكات، البلاغات) نهائياً خلال أيام قليلة كحد أقصى بعد تأكيد كلمة المرور. بيانات تحديد المعدل تُحذف تلقائياً بعد ساعة. يمكنك أيضاً حذف سجل محادثاتك محلياً من الإعدادات دون حذف الحساب.</p>
+  <p class="en only-en">Conversations, tasks, and subscriptions are kept until you delete them yourself or delete your account. You can delete your account permanently at any time from within the app (Settings → Delete Account Permanently) or from the <a href="/delete-account">Delete Account page</a>. Your account and all associated data (cloud conversations, tasks, subscriptions, reports) will be deleted permanently within a few days at most after confirming your password. Rate-limit data is automatically deleted after one hour. You can also delete your conversation history locally from Settings without deleting your account.</p>
 
-  <h2>6. بلاغات المحتوى</h2>
+  <h2>6. بلاغات المحتوى <span class="only-en">· Content Reports</span></h2>
   <p>عند إبلاغك عن محتوى مولّد مسيء، نحفظ معرّف الرسالة وسبب البلاغ وتوقيته لمراجعته واتخاذ الإجراء المناسب. لا تُستخدم هذه البلاغات لأغراض تسويقية.</p>
+  <p class="en only-en">When you report abusive generated content, we store the message ID, report reason, and timestamp for review and appropriate action. These reports are not used for marketing purposes.</p>
 
-  <h2>7. الأطفال</h2>
+  <h2>7. الأطفال <span class="only-en">· Children</span></h2>
   <p>التطبيق غير موجّه للأطفال دون 13 عاماً، ولا نجمع بياناتهم عن قصد. إذا كنت تعتقد أن طفلاً أنشأ حساباً، تواصل معنا لحذفه.</p>
+  <p class="en only-en">The app is not directed at children under 13, and we do not knowingly collect their data. If you believe a child created an account, contact us to have it deleted.</p>
 
-  <h2>8. التغييرات والتواصل</h2>
+  <h2>8. التغييرات والتواصل <span class="only-en">· Changes and Contact</span></h2>
   <p>قد نحدّث هذه السياسة؛ وسننشر النسخة الجديدة في هذه الصفحة مع تاريخ التحديث. للأسئلة أو طلبات الخصوصية أو حذف البيانات، راسلنا عبر بريد الدعم الموضح في صفحة حذف الحساب أو من نموذج التواصل داخل التطبيق.</p>
+  <p class="en only-en">We may update this policy; we'll publish the new version on this page with the update date. For questions, privacy requests, or data deletion, contact us via the support email shown on the Delete Account page or through the in-app contact form.</p>
 </main>
+<script src="/js/privacy-lang.js" defer></script>
 </body>
 </html>

@@ -3,15 +3,16 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Velox AI — حذف الحساب والبيانات</title>
-<meta name="description" content="احذف حساب Velox AI وجميع بياناتك المرتبطة نهائياً، أو اطلب الحذف عبر الدعم." />
+<title>Velox AI — حذف الحساب والبيانات | Delete Account and Data</title>
+<meta name="description"content="احذف حساب Velox AI وجميع بياناتك المرتبطة نهائياً، أو اطلب الحذف عبر الدعم. / Delete your Velox AI account and all associated data permanently, or request deletion via support." />
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
   body { margin: 0; background: #101418; color: #e5e7eb; font-family: "Segoe UI", Tahoma, Arial, sans-serif; line-height: 1.9; }
-  main { max-width: 640px; margin: 0 auto; padding: 32px 20px 64px; }
+  main { max-width: 680px; margin: 0 auto; padding: 32px 20px 64px; }
   h1 { font-size: 24px; margin: 0 0 4px; }
-  h2 { font-size: 16px; margin: 28px 0 8px; color: #34d399; }
+  .subtitle { font-size: 13px; color: #94a3b8; margin-bottom: 22px; }
+  h2 { font-size: 16px; margin: 26px 0 8px; color: #34d399; }
   p, li, label { font-size: 14px; color: #cbd5e1; }
   ul { padding-inline-start: 20px; margin: 8px 0; }
   .card { border: 1px solid #26313d; background: #171d24; border-radius: 14px; padding: 14px 16px; margin-top: 12px; }
@@ -23,51 +24,70 @@
   #msg { margin-top: 14px; font-size: 14px; }
   a { color: #34d399; }
   .hidden { display: none; }
+  .en { color: #93c5fd; font-size: 13px; }
+  .lang-switch { float: right; font-size: 12px; color: #94a3b8; cursor: pointer; user-select: none; margin-top: 2px; }
+  .lang-switch:hover { color: #e5e7eb; text-decoration: underline; }
+  .only-en { display: none; }
+  .only-en.show { display: inline; }
+  .only-ar { display: inline; }
+  .only-ar.hide { display: none; }
 </style>
 </head>
 <body>
 <main>
-  <h1>حذف حساب Velox AI وبياناتك</h1>
-  <p>هذه الصفحة مخصصة لطلب حذف حسابك وجميع البيانات المرتبطة به وفق سياسة Google Play لحذف الحساب والبيانات. يمكنك الحذف مباشرة هنا بعد تسجيل الدخول، أو طلب الحذف عبر نموذج الدعم أسفله، أو من داخل التطبيق (الإعدادات ← حذف الحساب نهائياً).</p>
+  <span class="lang-switch" id="langSwitch" title="Switch to English">English</span>
+  <h1>حذف حساب Velox AI وبياناتك <span class="only-en">· Delete Account and Data</span></h1>
+  <p class="meta">هذه الصفحة مخصصة لطلب حذف حسابك وجميع البيانات المرتبطة به وفق سياسة Google Play لحذف الحساب والبيانات. يمكنك الحذف مباشرة هنا بعد تسجيل الدخول، أو طلب الحذف عبر نموذج الدعم أسفله، أو من داخل التطبيق (الإعدادات ← حذف الحساب نهائياً).</p>
+  <p class="en only-en">This page is for requesting deletion of your account and all associated data under the Google Play account and data deletion policy. You can delete directly here after logging in, or request deletion via the support form below, or from within the app (Settings → Delete Account Permanently).</p>
 
   <div class="card warn">
-    <h2 style="margin-top:0;color:#f87171">الحذف الفوري بعد تسجيل الدخول</h2>
+    <h2 style="margin-top:0;color:#f87171">الحذف الفوري بعد تسجيل الدخول <span class="only-en">· Immediate Deletion After Login</span></h2>
     <p>سجّل الدخول بحسابك الحالي ثم أكّد الحذف بكلمة المرور. سيُحذف حسابك وكل بياناته (المحادثات السحابية، المهام المجدولة، اشتراكات الإشعارات، البلاغات) <strong>نهائياً ولا يمكن التراجع عنه</strong>. تُمسح البيانات المحلية على هذا الجهاز أيضاً بعد نجاح الحذف.</p>
+    <p class="en only-en">Log in with your current account then confirm deletion with your password. Your account and all its data (cloud conversations, scheduled tasks, notification subscriptions, reports) will be deleted <strong>permanently and irreversibly</strong>. Local data on this device is also wiped after successful deletion.</p>
     <div id="loginBox">
       <label>اسم المستخدم<br /><input id="username" autocomplete="username" placeholder="اسم المستخدم" /></label>
       <label>كلمة المرور<br /><input id="password" type="password" autocomplete="current-password" placeholder="كلمة المرور" /></label>
-      <button type="button" id="loginBtn" class="secondary">تسجيل الدخول</button>
+      <button type="button" id="loginBtn" class="secondary">تسجيل الدخول <span class="en only-en">Log in</span></button>
     </div>
     <div id="deleteBox" class="hidden">
       <label>أعد إدخال كلمة المرور للتأكيد<br /><input id="confirmPassword" type="password" autocomplete="current-password" placeholder="كلمة المرور" /></label>
       <label>اكتب DELETE للتأكيد<br /><input id="confirmText" placeholder="DELETE" dir="ltr" style="text-align:left" /></label>
-      <button type="button" id="deleteBtn">حذف الحساب نهائياً</button>
+      <button type="button" id="deleteBtn">حذف الحساب نهائياً <span class="en only-en">Delete Account Permanently</span></button>
     </div>
     <p id="msg" role="status"></p>
   </div>
 
-  <h2>إذا نسيت كلمة المرور</h2>
+  <h2>إذا نسيت كلمة المرور <span class="only-en">· Forgot Your Password</span></h2>
   <p>يمكنك طلب رابط لإعادة تعيين كلمة المرور أو لحذف الحساب حتى بدون القدرة على تسجيل الدخول. أدخل اسم المستخدم في النموذج أدناه وسنرسل لك رسالة بريد إلكتروني (إذا كان حسابك مرتبطاً ببريد خارجي) بالتعليمات.</p>
+  <p class="en only-en">You can request a password reset link or account deletion even if you cannot log in. Enter your username below and we'll send you an email (if your account is linked to an external email) with instructions.</p>
   <div class="card" id="recoveryCard">
     <label>اسم المستخدم لاستعادة الحساب أو حذفه<br /><input id="recoveryUsername" autocomplete="username" placeholder="اسم المستخدم" dir="ltr" style="text-align:left" /></label>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
-      <button type="button" id="recoveryBtn" class="secondary" style="background:#065f46">إرسال رابط استعادة كلمة المرور</button>
-      <button type="button" id="deletionReqBtn" class="secondary" style="background:#7f2d2d">إرسال رابط حذف الحساب</button>
+      <button type="button" id="recoveryBtn" class="secondary" style="background:#065f46">إرسال رابط استعادة كلمة المرور <span class="en only-en">Send Password Reset Link</span></button>
+      <button type="button" id="deletionReqBtn" class="secondary" style="background:#7f2d2d">إرسال رابط حذف الحساب <span class="en only-en">Send Account Deletion Link</span></button>
     </div>
     <p id="recoveryMsg" style="margin-top:10px;font-size:13px"></p>
   </div>
   <p style="font-size:12px;color:#64748b">إذا لم تكن قد ربطت بريداً خارجياً بحسابك ولم تعد تتذكر كلمة المرور، تواصل مع فريق الدعم على <a href="mailto:support@veloxai.app" style="color:#34d399">support@veloxai.app</a> وسنساعدك في حذف حسابك يدوياً.</p>
+  <p class="en only-en" style="font-size:12px;color:#64748b">If you have not linked an external email to your account and no longer remember your password, contact our support team at <a href="mailto:support@veloxai.app" style="color:#34d399">support@veloxai.app</a> and we'll help you delete your account manually.</p>
 
-  <h2>ما الذي يُحذف؟</h2>
+  <h2>ما الذي يُحذف؟ <span class="only-en">· What Gets Deleted</span></h2>
   <ul>
     <li>حساب Supabase Auth بالكامل (بيانات الدخول).</li>
+    <li class="en only-en">The entire Supabase Auth account (login data).</li>
     <li>المحادثات السحابية المرتبطة بحسابك.</li>
+    <li class="en only-en">Cloud conversations linked to your account.</li>
     <li>المهام المجدولة ونتائجها.</li>
+    <li class="en only-en">Scheduled tasks and their results.</li>
     <li>اشتراكات الإشعارات (Web Push).</li>
+    <li class="en only-en">Notification subscriptions (Web Push).</li>
     <li>بلاغات المحتوى التي أرسلتها.</li>
+    <li class="en only-en">Content reports you submitted.</li>
   </ul>
   <p>اطّلع أيضاً على <a href="/privacy">سياسة الخصوصية</a> الكاملة.</p>
+  <p class="en only-en">See also the full <a href="/privacy">Privacy Policy</a>.</p>
 </main>
 <script src="/js/delete-account.js" defer></script>
+<script src="/js/delete-account-lang.js" defer></script>
 </body>
 </html>
