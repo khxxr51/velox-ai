@@ -27,6 +27,12 @@ function readEnv(...names: string[]): string {
   return '';
 }
 
+function readGeminiKey(): string {
+  const raw = readEnv('GEMINI_API_KEY');
+  const keys = raw.split(',').map(k => k.trim()).filter(Boolean);
+  return keys.length > 0 ? keys[Math.floor(Math.random() * keys.length)] : '';
+}
+
 function supabaseApiUrl(): string {
   const raw = readEnv('SUPABASE_URL', 'VITE_SUPABASE_URL');
   if (!raw) return '';
@@ -1315,7 +1321,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     if (!source) {
       return res.status(400).json({ error: 'يرجى إرسال النص المطلوب ترجمته.' });
     }
-    const translateKey = readEnv('GEMINI_API_KEY');
+    const translateKey = readGeminiKey();
     if (!translateKey) {
       return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
@@ -1351,7 +1357,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     if (!source) {
       return res.status(400).json({ error: 'يرجى إرسال النص المطلوب تحسينه.' });
     }
-    const enhanceKey = readEnv('GEMINI_API_KEY');
+    const enhanceKey = readGeminiKey();
     if (!enhanceKey) {
       return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
@@ -1396,7 +1402,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     if (!source) {
       return res.status(400).json({ error: 'يرجى إرسال الرسالة المطلوب تصنيفها.' });
     }
-    const intentKey = readEnv('GEMINI_API_KEY');
+    const intentKey = readGeminiKey();
     if (!intentKey) {
       return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
@@ -1436,7 +1442,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(400).json({ error: 'المرفق غير صالح أو يتجاوز الحد المسموح.' });
   }
 
-  const apiKey = readEnv('GEMINI_API_KEY');
+  const apiKey = readGeminiKey();
   if (!apiKey) {
     return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
   }
