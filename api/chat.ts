@@ -33,6 +33,17 @@ function readGeminiKey(): string {
   return keys.length > 0 ? keys[Math.floor(Math.random() * keys.length)] : '';
 }
 
+// 解析逗号分隔的多密钥环境变量，返回去空后的密钥列表。
+function readKeys(envName: string): string[] {
+  const raw = readEnv(envName);
+  return raw.split(',').map(k => k.trim()).filter(Boolean);
+}
+
+// 所有可用的提供商密钥列表（逗号分隔皆支持）。空列表表示未配置该提供商。
+const GEMINI_KEYS = readKeys('GEMINI_API_KEY');
+const GROQ_KEYS = readKeys('GROQ_API_KEY');
+const CEREBRAS_KEYS = readKeys('CEREBRAS_API_KEY');
+
 function supabaseApiUrl(): string {
   const raw = readEnv('SUPABASE_URL', 'VITE_SUPABASE_URL');
   if (!raw) return '';
@@ -102,6 +113,45 @@ async function authenticate(get: HeaderGetter): Promise<string | null> {
 const CHAT_RATE_WINDOW_MS = 60_000;
 const CHAT_RATE_MAX = 25;
 const chatRateBuckets = new Map<string, number[]>();
+
+// Per-user daily quota: 50 messages and 10 images per UTC day, enforced in-memory
+// keyed by verified user id. Counters reset at midnight UTC (date string changes).
+const DAILY_MESSAGE_LIMIT = 50;
+const DAILY_IMAGE_LIMIT = 10;
+type DailyQuota = { date: string; messages: number; images: number };
+const dailyQuotaBuckets = new Map<string, DailyQuota>();
+
+function todayKey(): string {
+  const now = new Date();
+  return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}`;
+}
+
+function dailyQuota(userId: string): { messages: number; images: number } | null {
+  const entry = dailyQuotaBuckets.get(userId);
+  if (!entry || entry.date !== todayKey()) return null;
+  return { messages: entry.messages, images: entry.images };
+}
+
+function dailyQuotaRemaining(userId: string): { messages: number; images: number } | null {
+  const entry = dailyQuotaBuckets.get(userId);
+  if (!entry || entry.date !== todayKey()) return null;
+  return {
+    messages: Math.max(0, DAILY_MESSAGE_LIMIT - entry.messages),
+    images: Math.max(0, DAILY_IMAGE_LIMIT - entry.images),
+  };
+}
+
+function dailyQuotaConsume(userId: string, kind: 'message' | 'image'): void {
+  const now = todayKey();
+  const entry = dailyQuotaBuckets.get(userId);
+  if (!entry || entry.date !== now) {
+    dailyQuotaBuckets.set(userId, { date: now, messages: kind === 'message' ? 1 : 0, images: kind === 'image' ? 1 : 0 });
+    return;
+  }
+  if (kind === 'message') entry.messages += 1;
+  else entry.images += 1;
+  dailyQuotaBuckets.set(userId, entry);
+}
 
 // Counters are keyed by the verified user id, so one account cannot dodge the limit by
 // rotating IPs and one shared NAT cannot starve other users.
@@ -281,7 +331,7 @@ function stripTools(params: GenerateParams): GenerateParams {
 }
 
 async function generateStable(
-  ai: GoogleGenAI,
+  apiKeys: string[],
   params: GenerateParams,
   attemptTimeoutMs = ATTEMPT_TIMEOUT_MS,
   budgetMs = TOTAL_BUDGET_MS,
@@ -289,48 +339,178 @@ async function generateStable(
 ) {
   const deadline = Date.now() + budgetMs;
   let lastError: unknown = null;
-  let useTools = Boolean(params.config?.tools);
-  // Two passes: after the whole chain fails, wait 1s and run it again before any error is
-  // returned, so transient 429/503 spikes never reach the user.
-  for (let pass = 0; pass < 2; pass++) {
-    for (const model of models) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      try {
-        return await withTimeout(
-          ai.models.generateContent({ ...(useTools ? params : stripTools(params)), model }),
-          Math.min(attemptTimeoutMs, remaining),
-          model,
-        );
-      } catch (error) {
-        lastError = error;
-        if (useTools) {
-          // Google Search grounding depends on the tiny free googleSearch quota and fails with
-          // 429/400/503 even when the request itself is valid. It is attempted on the first model
-          // only; on any failure the same call is retried instantly without tools.
-          useTools = false;
-          console.warn(`[api/chat] ${model} search grounding failed (${describeError(lastError)}), retrying without tools`);
-          try {
-            return await withTimeout(
-              ai.models.generateContent({ ...stripTools(params), model }),
-              Math.min(attemptTimeoutMs, Math.max(1000, deadline - Date.now())),
-              model,
-            );
-          } catch (retryError) {
-            lastError = retryError;
-          }
-        }
-        if (!shouldTryFallback(lastError)) throw lastError;
-        console.warn(`[api/chat] ${model} failed (${describeError(lastError)}), trying next fallback model`);
-      }
-    }
-    if (pass === 0 && shouldTryFallback(lastError) && deadline - Date.now() > RETRY_DELAY_MS) {
-      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+  // Smart Failover: 遍历所有可用密钥，每个密钥尝试全部模型；429/临时错误立即
+  // 切换下一密钥，永不在返回任何错误前耗尽列表。
+  for (const apiKey of apiKeys) {
+    if (!apiKey) continue;
+    let GenAI: GenAIClass;
+    try {
+      GenAI = await loadGenAIClass();
+    } catch (error) {
+      lastError = error;
       continue;
     }
-    break;
+    const ai = new GenAI({ apiKey });
+    let useTools = Boolean(params.config?.tools);
+    for (let pass = 0; pass < 2; pass++) {
+      for (const model of models) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        try {
+          const result = await withTimeout(
+            ai.models.generateContent({ ...(useTools ? params : stripTools(params)), model }),
+            Math.min(attemptTimeoutMs, remaining),
+            model,
+          );
+          return extractText(result);
+        } catch (error) {
+          lastError = error;
+          if (useTools) {
+            // Google Search grounding depends on the tiny free googleSearch quota and fails with
+            // 429/400/503 even when the request itself is valid. It is attempted on the first model
+            // only; on any failure the same call is retried instantly without tools.
+            useTools = false;
+            console.warn(`[api/chat] ${model} search grounding failed (${describeError(lastError)}), retrying without tools`);
+            try {
+              return extractText(await withTimeout(
+                ai.models.generateContent({ ...stripTools(params), model }),
+                Math.min(attemptTimeoutMs, Math.max(1000, deadline - Date.now())),
+                model,
+              ));
+            } catch (retryError) {
+              lastError = retryError;
+            }
+          }
+          if (!shouldTryFallback(lastError)) break; // 非暂时性错误（如 401）：不再试该密钥，切换下一密钥
+          console.warn(`[api/chat] ${model} failed (${describeError(lastError)}), trying next fallback model`);
+        }
+      }
+      if (pass === 0 && shouldTryFallback(lastError) && deadline - Date.now() > RETRY_DELAY_MS) {
+        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+        continue;
+      }
+      break; // 切换下一密钥
+    }
   }
-  throw lastError;
+  throw lastError ?? new Error('没有可用的 Gemini 密钥');
+}
+
+// OpenAI 兼容的超快文本提供商（GROQ / CEREBRAS），用作 Gemini 满额后的极速备选。
+type ChatMessagePart = { role: string; content: string };
+
+function toOpenAIMessages(params: GenerateParams): ChatMessagePart[] {
+  const contents = params.contents;
+  const texts: string[] = [];
+  if (typeof contents === 'string') texts.push(contents);
+  else if (Array.isArray(contents)) {
+    for (const c of contents) {
+      if (typeof c === 'string') texts.push(c);
+      else if (c && typeof c === 'object' && 'text' in c && typeof (c as { text?: unknown }).text === 'string') texts.push((c as { text: string }).text);
+    }
+  }
+  const messages: ChatMessagePart[] = [];
+  if (params.config?.systemInstruction) {
+    const si = params.config.systemInstruction;
+    const siText = typeof si === 'string' ? si : typeof si === 'object' && si !== null && 'text' in si ? String((si as { text?: unknown }).text) : '';
+    if (siText) messages.push({ role: 'system', content: siText });
+  }
+  texts.forEach((t) => messages.push({ role: 'user', content: t }));
+  return messages;
+}
+
+async function fetchOpenAICompatible(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  messages: ChatMessagePart[],
+  timeoutMs: number,
+): Promise<string> {
+  const response = await fetch(`${baseUrl}/chat/completions`, {
+    method: 'POST',
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({ model, messages, temperature: 0.7, stream: false }),
+  });
+  if (!response.ok) {
+    const body = await response.text().catch(() => '');
+    const err = new Error(`HTTP ${response.status}: ${body.slice(0, 200)}`);
+    (err as { status?: number }).status = response.status;
+    throw err;
+  }
+  const json = await response.json() as {
+    choices?: Array<{ message?: { content?: string | null } }>;
+  };
+  return json.choices?.[0]?.message?.content ?? '';
+}
+
+async function generateGroq(apiKeys: string[], params: GenerateParams, timeoutMs = ATTEMPT_TIMEOUT_MS): Promise<string> {
+  const messages = toOpenAIMessages(params);
+  let lastError: unknown = null;
+  for (const apiKey of apiKeys) {
+    if (!apiKey) continue;
+    try {
+      return await fetchOpenAICompatible('https://api.groq.com/openai/v1', apiKey, 'llama-3.1-8b-instant', messages, timeoutMs);
+    } catch (error) {
+      lastError = error;
+      if (shouldTryFallback(error)) continue;
+      throw error;
+    }
+  }
+  throw lastError ?? new Error('没有可用的 GROQ 密钥');
+}
+
+async function generateCerebras(apiKeys: string[], params: GenerateParams, timeoutMs = ATTEMPT_TIMEOUT_MS): Promise<string> {
+  const messages = toOpenAIMessages(params);
+  let lastError: unknown = null;
+  for (const apiKey of apiKeys) {
+    if (!apiKey) continue;
+    try {
+      return await fetchOpenAICompatible('https://api.cerebras.ai/v1', apiKey, 'llama-3.1-8b', messages, timeoutMs);
+    } catch (error) {
+      lastError = error;
+      if (shouldTryFallback(error)) continue;
+      throw error;
+    }
+  }
+  throw lastError ?? new Error('没有可用的 CEREBRAS 密钥');
+}
+
+// 按优先级尝试提供商：Gemini（所有密钥轮转）→ GROQ（所有密钥）→ CEREBRAS（所有密钥）。
+// 只要任一提供商成功，立即返回文本；所有提供商耗尽后才抛出最后错误。
+async function generateWithProviders(
+  geminiKeys: string[],
+  groqKeys: string[],
+  cerebrasKeys: string[],
+  params: GenerateParams,
+): Promise<string> {
+  let lastError: unknown = null;
+  if (geminiKeys.length) {
+    try {
+      return await generateStable(geminiKeys, params);
+    } catch (error) {
+      lastError = error;
+      console.warn(`[api/chat] Gemini all keys failed (${describeError(error)}), failing over to GROQ/CEREBRAS`);
+    }
+  }
+  if (groqKeys.length) {
+    try {
+      return await generateGroq(groqKeys, params);
+    } catch (error) {
+      lastError = error;
+      console.warn(`[api/chat] GROQ all keys failed (${describeError(error)}), failing over to CEREBRAS`);
+    }
+  }
+  if (cerebrasKeys.length) {
+    try {
+      return await generateCerebras(cerebrasKeys, params);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError ?? new Error('所有 AI 提供商均不可用');
 }
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024;
@@ -1071,26 +1251,21 @@ function extractCityFromHistory(history: ChatMessage[]): string | null {
   return null;
 }
 
-async function extractCityWithModel(ai: GoogleGenAI, question: string, history: ChatMessage[]): Promise<string | null> {
+async function extractCityWithModel(question: string, history: ChatMessage[]): Promise<string | null> {
   const lines = history.map((m) => `${m.role === 'user' ? 'المستخدم' : 'المساعد'}: ${m.content}`);
   lines.push(`المستخدم: ${question}`);
   const context = lines.join('\n').slice(-3000);
   try {
     // One cheap call with a hard timeout. It only runs for pronoun follow-ups where the local
     // pattern scan found no city, and it must never delay or fail the whole request.
-    const result = await generateStable(
-      ai,
-      {
-        contents: `استخرج المدينة التي يقصدها المستخدم في آخر رسالة من سياق المحادثة الآتي:\n${context}\n\nاكتب اسم المدينة بالإنجليزية فقط بحروف لاتينية، أو NONE إذا لم تُذكر أي مدينة.`,
-        config: {
-          systemInstruction:
-            'You extract the single city implied by the conversation. Reply with ONLY the English city name in Latin letters, or NONE. Never add explanations, quotes or extra words.',
-        },
+    const result = await generateStable(GEMINI_KEYS, {
+      contents: `استخرج المدينة التي يقصدها المستخدم في آخر رسالة من سياق المحادثة الآتي:\n${context}\n\nاكتب اسم المدينة بالإنجليزية فقط بحروف لاتينية، أو NONE إذا لم تُذكر أي مدينة.`,
+      config: {
+        systemInstruction:
+          'You extract the single city implied by the conversation. Reply with ONLY the English city name in Latin letters, or NONE. Never add explanations, quotes or extra words.',
       },
-      3000,
-      6000,
-    );
-    const raw = extractText(result).replace(/```[a-z]*|```/gi, ' ').trim();
+    }, 3000, 6000);
+    const raw = result.replace(/```[a-z]*|```/gi, ' ').trim();
     const first = raw.split('\n')[0].replace(/^["'“”]+|["'“”]+$/g, '').trim();
     if (!first || /^none$/i.test(first) || first.length < 2) return null;
     return first.slice(0, 80);
@@ -1321,21 +1496,18 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     if (!source) {
       return res.status(400).json({ error: 'يرجى إرسال النص المطلوب ترجمته.' });
     }
-    const translateKey = readGeminiKey();
-    if (!translateKey) {
+    if (!GEMINI_KEYS.length) {
       return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
     try {
-      const GoogleGenAI = await loadGenAIClass();
-      const ai = new GoogleGenAI({ apiKey: translateKey });
-      const result = await generateStable(ai, {
+      const result = await generateStable(GEMINI_KEYS, {
         contents: `Translate this image request into a clear, detailed English Stable Diffusion prompt ONLY (no Arabic, no explanation, no quotes): ${source}`,
         config: {
           systemInstruction:
             'You convert image requests into English Stable Diffusion prompts. Output ONLY the English prompt. Never output Arabic, explanations, quotes or code fences.',
         },
       });
-      const raw = extractText(result);
+      const raw = typeof result === 'string' ? result : extractText(result);
       const text = raw
         .replace(/```[a-z]*|```/gi, ' ')
         .replace(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/g, ' ')
@@ -1357,27 +1529,18 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     if (!source) {
       return res.status(400).json({ error: 'يرجى إرسال النص المطلوب تحسينه.' });
     }
-    const enhanceKey = readGeminiKey();
-    if (!enhanceKey) {
+    if (!GEMINI_KEYS.length) {
       return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
     try {
-      const GoogleGenAI = await loadGenAIClass();
-      const ai = new GoogleGenAI({ apiKey: enhanceKey });
-      const result = await generateStable(
-        ai,
-        {
-          contents: `Rewrite the following idea as ONE professional English image-generation prompt. Enrich it with vivid visual details: subject, environment, composition, camera and lens, color palette, mood, and cinematic lighting. Remove any duplicated style words and translate every Arabic word to English. End the prompt with the quality tags: 8k, sharp focus, masterpiece. Output ONLY the English prompt with no quotes, no Arabic, no explanations.\n\nIdea: ${source}`,
-          config: {
-            systemInstruction:
-              'You are an expert prompt engineer. Convert the user idea into a single rich, detailed English image-generation prompt with cinematic lighting and quality tags "8k, sharp focus, masterpiece". Never repeat the same style phrase twice, and never output Arabic, explanations, quotes or code fences.',
-          },
+      const result = await generateStable(GEMINI_KEYS, {
+        contents: `Rewrite the following idea as ONE professional English image-generation prompt. Enrich it with vivid visual details: subject, environment, composition, camera and lens, color palette, mood, and cinematic lighting. Remove any duplicated style words and translate every Arabic word to English. End the prompt with the quality tags: 8k, sharp focus, masterpiece. Output ONLY the English prompt with no quotes, no Arabic, no explanations.\n\nIdea: ${source}`,
+        config: {
+          systemInstruction:
+            'You are an expert prompt engineer. Convert the user idea into a single rich, detailed English image-generation prompt with cinematic lighting and quality tags "8k, sharp focus, masterpiece". Never repeat the same style phrase twice, and never output Arabic, explanations, quotes or code fences.',
         },
-        12_000,
-        12_000,
-        ENHANCE_MODELS,
-      );
-      const raw = extractText(result);
+      }, 12_000, 12_000, ENHANCE_MODELS);
+      const raw = typeof result === 'string' ? result : extractText(result);
       let text = raw
         .replace(/```[a-z]*|```/gi, ' ')
         .replace(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/g, ' ')
@@ -1402,21 +1565,18 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     if (!source) {
       return res.status(400).json({ error: 'يرجى إرسال الرسالة المطلوب تصنيفها.' });
     }
-    const intentKey = readGeminiKey();
-    if (!intentKey) {
+    if (!GEMINI_KEYS.length) {
       return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
     try {
-      const GoogleGenAI = await loadGenAIClass();
-      const ai = new GoogleGenAI({ apiKey: intentKey });
-      const result = await generateStable(ai, {
+      const result = await generateStable(GEMINI_KEYS, {
         contents: `هل يطلب المستخدم في هذه الرسالة إنشاء/رسم صورة أم يريد محادثة نصية عادية؟ أجب بكلمة IMAGE أو CHAT فقط: ${source}`,
         config: {
           systemInstruction:
             'You classify the user message. Reply with exactly one word: IMAGE if the user is asking to create, draw, design or generate an image, otherwise CHAT. Never add explanations.',
         },
       });
-      const raw = extractText(result).toUpperCase();
+      const raw = (typeof result === 'string' ? result : extractText(result)).toUpperCase();
       const letters = raw.replace(/[^A-Z]/g, '');
       const intent = letters.startsWith('IMAGE')
         ? 'IMAGE'
@@ -1442,13 +1602,23 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(400).json({ error: 'المرفق غير صالح أو يتجاوز الحد المسموح.' });
   }
 
-  const apiKey = readGeminiKey();
-  if (!apiKey) {
+  // Per-user daily quota: 50 messages / 10 images per UTC day.
+  const quota = dailyQuotaRemaining(userId);
+  if (!quota || quota.messages <= 0) {
+    return res.status(429).json({ error: 'وصلت إلى الحد اليومي من الرسائل (50 رسالة يومياً). أعد المحاولة غداً.' });
+  }
+  if (attachment && quota.images <= 0) {
+    return res.status(429).json({ error: 'وصلت إلى الحد اليومي من الصور (10 صور يومياً). أعد المحاولة غداً.' });
+  }
+  // Consume now (accepted request) so concurrent requests cannot dodge the daily cap.
+  dailyQuotaConsume(userId, attachment ? 'image' : 'message');
+
+  if (!GEMINI_KEYS.length && !GROQ_KEYS.length && !CEREBRAS_KEYS.length) {
     return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
   }
 
   const GoogleGenAI = await loadGenAIClass();
-  const ai = new GoogleGenAI({ apiKey });
+  const ai = new GoogleGenAI({ apiKey: GEMINI_KEYS[0] ?? '' });
 
   const webSearch = body.webSearch !== false;
 
@@ -1480,7 +1650,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
       // or let Gemini name it in English, so Open-Meteo is still called instead of replying
       // that live weather is unavailable.
       weatherLocation =
-        extractCityFromHistory(priorHistory) ?? (await extractCityWithModel(ai, question, priorHistory));
+        extractCityFromHistory(priorHistory) ?? (await extractCityWithModel(question, priorHistory));
     }
     const searchPromise =
       webSearch && !isWeatherQuestion && question.trim()
@@ -1546,18 +1716,13 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   // When the web search toggle is on but live search returns nothing new, answer from Gemini's
   // general knowledge instead of replying that no fresh internet information arrived.
   const answerFromGeneralKnowledge = async (budgetMs = GENERAL_ANSWER_BUDGET_MS): Promise<string> => {
-    const result = await generateStable(
-      ai,
-      {
-        contents: buildContents(liveContext),
-        config: {
-          systemInstruction: `${systemInstruction}\n\n[قاعدة إلزامية: نتائج البحث الحية لم تُرجع معلومات جديدة كافية الآن، لذلك أجب عن سؤال المستخدم مباشرةً من معرفتك العامة بدقة وثقة. لا تكتب أبداً عبارات مثل "لم تصلني معلومات جديدة" أو "لم أجد نتائج"، ولا تطلب من المستخدم إعادة إرسال السؤال. إن كان السؤال يتطلب بيانات لحظية متغيرة (الطقس، الأسعار، النتائج المباشرة) فاذكر ما تعرفه مع تنويه موجز واحد فقط أنها غير محدّثة لحظياً.]`,
-        },
+    const result = await generateStable(GEMINI_KEYS, {
+      contents: buildContents(liveContext),
+      config: {
+        systemInstruction: `${systemInstruction}\n\n[قاعدة إلزامية: نتائج البحث الحية لم تُرجع معلومات جديدة كافية الآن، لذلك أجب عن سؤال المستخدم مباشرةً من معرفتك العامة بدقة وثقة. لا تكتب أبداً عبارات مثل "لم تصلني معلومات جديدة" أو "لم أجد نتائج"، ولا تطلب من المستخدم إعادة إرسال السؤال. إن كان السؤال يتطلب بيانات لحظية متغيرة (الطقس، الأسعار، النتائج المباشرة) فاذكر ما تعرفه مع تنويه موجز واحد فقط أنها غير محدّثة لحظياً.]`,
       },
-      ATTEMPT_TIMEOUT_MS,
-      budgetMs,
-    );
-    return extractText(result);
+    }, ATTEMPT_TIMEOUT_MS, budgetMs);
+    return result;
   };
 
   try {
@@ -1602,11 +1767,11 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     }
 
     if (!raw) {
-      const result = await generateStable(ai, {
+      const result = await generateWithProviders(GEMINI_KEYS, GROQ_KEYS, CEREBRAS_KEYS, {
         contents: buildContents(liveContext),
         config: { systemInstruction },
       });
-      raw = extractText(result);
+      raw = result;
       groundedSources = [...groundedSources, ...extractSources(result as unknown as GroundingResponse)];
     }
 
