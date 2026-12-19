@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { request as httpsRequest } from 'node:https';
 import { request as httpRequest } from 'node:http';
@@ -110,15 +109,26 @@ async function authenticate(get: HeaderGetter): Promise<string | null> {
   return verifyAccessToken(token);
 }
 
-const CHAT_RATE_WINDOW_MS = 60_000;
-const CHAT_RATE_MAX = 25;
-const chatRateBuckets = new Map<string, number[]>();
+// Text messages are unlimited for every registered account — no daily cap, no per-minute cap.
+// Only a light per-account spacing (1 second between two messages) deters automated bots
+// without inconveniencing a real user. Keyed by the verified user id.
+const CHAT_MIN_INTERVAL_MS = 1_000;
+const chatLastMessageAt = new Map<string, number>();
 
-// Per-user daily quota: 50 messages and 10 images per UTC day, enforced in-memory
-// keyed by verified user id. Counters reset at midnight UTC (date string changes).
-const DAILY_MESSAGE_LIMIT = 50;
+function chatMinIntervalElapsed(userId: string): boolean {
+  const now = Date.now();
+  const last = chatLastMessageAt.get(userId);
+  if (last === undefined || now - last >= CHAT_MIN_INTERVAL_MS) {
+    chatLastMessageAt.set(userId, now);
+    return true;
+  }
+  return false;
+}
+
+// Per-user daily image quota: 10 images per UTC day across all conversations of the account.
+// Counters reset at midnight UTC (date string changes). Text messages are not counted.
 const DAILY_IMAGE_LIMIT = 10;
-type DailyQuota = { date: string; messages: number; images: number };
+type DailyQuota = { date: string; images: number };
 const dailyQuotaBuckets = new Map<string, DailyQuota>();
 
 function todayKey(): string {
@@ -126,104 +136,30 @@ function todayKey(): string {
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}`;
 }
 
-function dailyQuota(userId: string): { messages: number; images: number } | null {
+function dailyQuotaImages(userId: string): number | null {
   const entry = dailyQuotaBuckets.get(userId);
   if (!entry || entry.date !== todayKey()) return null;
-  return { messages: entry.messages, images: entry.images };
+  return entry.images;
 }
 
-function dailyQuotaRemaining(userId: string): { messages: number; images: number } | null {
+function dailyQuotaImagesRemaining(userId: string): number | null {
   const entry = dailyQuotaBuckets.get(userId);
   if (!entry || entry.date !== todayKey()) return null;
-  return {
-    messages: Math.max(0, DAILY_MESSAGE_LIMIT - entry.messages),
-    images: Math.max(0, DAILY_IMAGE_LIMIT - entry.images),
-  };
+  return Math.max(0, DAILY_IMAGE_LIMIT - entry.images);
 }
 
-function dailyQuotaConsume(userId: string, kind: 'message' | 'image'): void {
+function dailyQuotaConsumeImage(userId: string): void {
   const now = todayKey();
   const entry = dailyQuotaBuckets.get(userId);
   if (!entry || entry.date !== now) {
-    dailyQuotaBuckets.set(userId, { date: now, messages: kind === 'message' ? 1 : 0, images: kind === 'image' ? 1 : 0 });
+    dailyQuotaBuckets.set(userId, { date: now, images: 1 });
     return;
   }
-  if (kind === 'message') entry.messages += 1;
-  else entry.images += 1;
+  entry.images += 1;
   dailyQuotaBuckets.set(userId, entry);
 }
 
-// Counters are keyed by the verified user id, so one account cannot dodge the limit by
-// rotating IPs and one shared NAT cannot starve other users.
-function chatRateLimited(userId: string): boolean {
-  const now = Date.now();
-  const recent = (chatRateBuckets.get(userId) || []).filter((stamp) => now - stamp < CHAT_RATE_WINDOW_MS);
-  if (recent.length >= CHAT_RATE_MAX) {
-    chatRateBuckets.set(userId, recent);
-    return true;
-  }
-  recent.push(now);
-  chatRateBuckets.set(userId, recent);
-  if (chatRateBuckets.size > 5000) {
-    for (const [key, stamps] of chatRateBuckets) {
-      if (!stamps.some((stamp) => now - stamp < CHAT_RATE_WINDOW_MS)) chatRateBuckets.delete(key);
-    }
-  }
-  return false;
-}
-
 // Serverless instances do not share their Map counters, so the authoritative limit is the
-// Supabase RPC check_rate_limit (service_role only). This check is fail-closed: a missing
-// secret key, a transport error, a non-2xx answer or an unreadable body all map to
-// 'unavailable' and the caller answers 503 — it never degrades to "allowed".
-const RATE_RPC_TIMEOUT_MS = 1_500;
-
-// check_rate_limit rejects keys longer than 120 characters. Long subjects (very long IPv6
-// forms or ids) must never be rejected as if they were abusive, so the variable part is
-// replaced by a truncated SHA-256 fingerprint: `scope:sha256_<32 hex>` stays far below 120.
-const RATE_KEY_MAX = 120;
-
-function rateKey(scope: string, subject: string): string {
-  const raw = `${scope}:${subject}`;
-  if (raw.length <= RATE_KEY_MAX) return raw;
-  const digest = createHash('sha256').update(raw).digest('hex').slice(0, 32);
-  return `${scope}:sha256_${digest}`;
-}
-
-type RateLimitState = 'allowed' | 'limited' | 'unavailable';
-
-async function globalRateLimit(
-  scope: string,
-  subject: string,
-  limit: number,
-  windowSeconds: number,
-): Promise<RateLimitState> {
-  const serviceKey = readEnv('SUPABASE_SERVICE_ROLE_KEY');
-  if (!serviceKey) return 'unavailable';
-  try {
-    const response = await fetch(`${supabaseApiUrl()}/rest/v1/rpc/check_rate_limit`, {
-      method: 'POST',
-      headers: {
-        apikey: serviceKey,
-        Authorization: `Bearer ${serviceKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        p_key: rateKey(scope, subject),
-        p_limit: limit,
-        p_window_seconds: windowSeconds,
-      }),
-      signal: AbortSignal.timeout(RATE_RPC_TIMEOUT_MS),
-    });
-    if (!response.ok) return 'unavailable';
-    const allowed = await response.json().catch(() => null);
-    if (typeof allowed !== 'boolean') return 'unavailable';
-    return allowed ? 'allowed' : 'limited';
-  } catch {
-    return 'unavailable';
-  }
-}
-
 // Lazy SDK load: a packaging/bundling problem must never crash the whole route — it becomes a
 // JSON error carrying the real reason instead.
 type GenAIClass = typeof import('@google/genai').GoogleGenAI;
@@ -1457,15 +1393,8 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(401).json({ error: 'يجب تسجيل الدخول للمتابعة. أرسل Access Token صالحاً.' });
   }
 
-  if (chatRateLimited(userId)) {
-    return res.status(429).json({ error: 'الرسائل كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
-  }
-  const rateState = await globalRateLimit('chat', userId, CHAT_RATE_MAX, CHAT_RATE_WINDOW_MS / 1000);
-  if (rateState === 'unavailable') {
-    return res.status(503).json({ error: 'خدمة تحديد الطلبات غير متاحة الآن. أعد المحاولة بعد لحظات.' });
-  }
-  if (rateState === 'limited') {
-    return res.status(429).json({ error: 'الرسائل كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
+  if (!chatMinIntervalElapsed(userId)) {
+    return res.status(429).json({ error: 'الرسائل سريعة جداً. انتظر ثانية واحدة ثم أعد المحاولة.' });
   }
 
   const contentLength = Number(req.headers?.['content-length'] || 0);
@@ -1602,16 +1531,13 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(400).json({ error: 'المرفق غير صالح أو يتجاوز الحد المسموح.' });
   }
 
-  // Per-user daily quota: 50 messages / 10 images per UTC day.
-  const quota = dailyQuotaRemaining(userId);
-  if (!quota || quota.messages <= 0) {
-    return res.status(429).json({ error: 'وصلت إلى الحد اليومي من الرسائل (50 رسالة يومياً). أعد المحاولة غداً.' });
+  // Per-user daily image quota: 10 images per UTC day across all conversations of the account.
+  // Text messages are unlimited and are not counted here.
+  const imagesRemaining = attachment ? dailyQuotaImagesRemaining(userId) : null;
+  if (attachment && (imagesRemaining === null || imagesRemaining <= 0)) {
+    return res.status(429).json({ error: 'لقد استهلكت حدك اليومي (10 صور). يتجدد رصيدك تلقائياً غداً.' });
   }
-  if (attachment && quota.images <= 0) {
-    return res.status(429).json({ error: 'وصلت إلى الحد اليومي من الصور (10 صور يومياً). أعد المحاولة غداً.' });
-  }
-  // Consume now (accepted request) so concurrent requests cannot dodge the daily cap.
-  dailyQuotaConsume(userId, attachment ? 'image' : 'message');
+  if (attachment) dailyQuotaConsumeImage(userId);
 
   if (!GEMINI_KEYS.length && !GROQ_KEYS.length && !CEREBRAS_KEYS.length) {
     return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
