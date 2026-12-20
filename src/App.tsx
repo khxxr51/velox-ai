@@ -63,6 +63,7 @@ const {
   X,
   CloseCircle: XCircle,
   Restart: CircleNotch,
+  Heart,
 } = VeloxIcons;
 
 const Icon = ({ icon, className }: {
@@ -100,6 +101,7 @@ import { App as CapacitorApp } from '@capacitor/app';
 import { SocialLogin } from '@capgo/capacitor-social-login';
 import { LiveVoiceModal } from './LiveVoiceModal';
 import { GuardianModal } from './components/GuardianModal';
+import { PulseScannerModal } from './components/PulseScannerModal';
 import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
 import { decryptJson, encryptJson, isEncrypted, migrateStoredEnvelope, veloxAlarmPlugin } from './lib/cryptoStorage';
 
@@ -2885,6 +2887,7 @@ export default function App() {
   const [personaId, setPersonaId] = useState<string>(() => safeStorageGet(PERSONA_KEY) || 'general');
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [tasksOpen, setTasksOpen] = useState(false);
+  const [pulseOpen, setPulseOpen] = useState(false);
   const [promptLibOpen, setPromptLibOpen] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
@@ -3406,6 +3409,7 @@ export default function App() {
     setSaveError('');
     setLiveOpen(false);
     setTasksOpen(false);
+    setPulseOpen(false);
     setGalleryOpen(false);
     setSettingsOpen(false);
     setPrivacyOpen(false);
@@ -4024,6 +4028,7 @@ export default function App() {
     setSaveError('');
     setLiveOpen(false);
     setTasksOpen(false);
+    setPulseOpen(false);
     setGalleryOpen(false);
     setSettingsOpen(false);
     setPrivacyOpen(false);
@@ -5183,6 +5188,13 @@ export default function App() {
             <span>المهام المجدولة</span>
             <span className="mr-auto rounded-full bg-[#2563EB]/25 px-1.5 text-[10px] text-[#7DD3FC]">AI</span>
           </button>
+          <button
+            onClick={() => { setPulseOpen(true); setSidebarOpen(false); }}
+            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm text-[var(--text-main)] transition-colors hover:bg-[var(--bg-elev)]"
+          >
+            <Icon icon={Heart} className="h-[22px] w-[22px] text-red-400" />
+            <span>❤️ قياس نبض القلب</span>
+          </button>
           {installEvent && (
             <button
               onClick={() => void promptInstall()}
@@ -5810,6 +5822,8 @@ export default function App() {
       )}
 
       {tasksOpen && <ScheduledTasksModal onClose={() => setTasksOpen(false)} />}
+
+      {pulseOpen && <PulseScannerModal onClose={() => setPulseOpen(false)} />}
 
       {settingsOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
