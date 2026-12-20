@@ -13,14 +13,17 @@
   "win": {
     "target": "nsis",
     "icon": "desktop/icon.ico",
-    "signAndEditExecutable": false
+    "signAndEditExecutable": false,
+    "requestedExecutionLevel": "asInvoker",
+    "publisherName": "Velox AI"
   },
   "nsis": {
-    "oneClick": true,
+    "oneClick": false,
     "perMachine": false,
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true,
-    "shortcutName": "Velox AI"
+    "shortcutName": "Velox AI",
+    "allowToChangeInstallationDirectory": true
   },
   "artifactName": "Velox AI Setup ${version}.exe"
 }

@@ -55,6 +55,44 @@ function registerApiProxy() {
     );
   } catch {}
 }
+
+// حقن رؤوس CORS لنطاق السحابة وتمكين طلبات OPTIONS المسبقة (Preflight)
+// بحيث تنجح جميع طلبات fetch من النسخة المحلية (file://) إلى السحابة.
+function registerCorsHeaders() {
+  const { session } = require('electron');
+  try {
+    session.defaultSession.webRequest.onHeadersReceived(
+      { urls: ['https://velox-ai-five.vercel.app/*'] },
+      (_details, callback) => {
+        const headers = {
+          ...(_details.responseHeaders || {}),
+          'Access-Control-Allow-Origin': ['*'],
+          'Access-Control-Allow-Headers': ['*'],
+          'Access-Control-Allow-Methods': ['GET, POST, OPTIONS'],
+        };
+        callback({ responseHeaders: headers });
+      }
+    );
+  } catch {}
+}
+
+// فحص اتصال متطور يختبر /api/chat عبر net.fetch في العملية الرئيسية
+// بمهلة 8 ثوانٍ، ويزيل شريط "وضع العمل المحلي" عند النجاح.
+async function probeCloudConnectionAdvanced() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(`${PROD_URL}/api/chat`, {
+      signal: controller.signal,
+      method: 'OPTIONS',
+    });
+    clearTimeout(timer);
+    return res.ok || res.status === 200 || res.status === 204;
+  } catch {
+    clearTimeout(timer);
+    return false;
+  }
+}
 const SPLASH_ICON_PATH = path.join(__dirname, 'splash-icon.png');
 
 // Shown instantly so the window never flashes white while the real UI loads
@@ -171,20 +209,43 @@ function createWindow() {
 
   mainWindow.setIcon(path.join(__dirname, 'velox-real.ico'));
 
+  // السماح بفتح النوافذ المنبثقة (popups) لنطاقات OAuth بحيث لا تُحظر ولا تُفتح في
+  // متصفح خارجي لا يُعيد الجلسة للتطبيق — نافذة Google Sign-In توحد الجلسة داخل التطبيق.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = new URL(url);
+      const allowed =
+        parsed.hostname === 'accounts.google.com' ||
+        parsed.hostname.endsWith('.supabase.co') ||
+        parsed.hostname === 'velox-ai-five.vercel.app';
+      if (allowed) {
+        return { action: 'allow' };
+      }
+    } catch {}
+    return { action: 'deny' };
+  });
+
   // 1. التحميل الفوري من النسخة المدمجة محلياً أولاً — لا شاشة بيضاء حتى مع الإنترنت الضعيف.
   const distIndex = path.join(__dirname, '..', 'dist', 'index.html');
   mainWindow.loadFile(distIndex).catch(() => mainWindow?.loadURL(SPLASH_HTML).catch(() => {}));
 
-  // 2. في الخلفية: افحص السحابة؛ إذا كانت متاحة وسريعة انتقل إليها بسلاسة (أحدث إصدار)،
-  //    وإلا ابق على النسخة المدمجة محلياً واعرض شريط "وضع العمل المحلي" دون إغلاق البرنامج.
-  probeCloudConnection().then((ok) => {
+  // 2. في الخلفية: افحص السحابة عبر /api/chat في العملية الرئيسية بمهلة 8 ثوانٍ؛
+  //    إذا نجحت انتقل إلى السحابة وأزل شريط "وضع العمل المحلي"، وإلا ابق محلياً.
+  probeCloudConnectionAdvanced().then((ok) => {
     if (!ok || !mainWindow || mainWindow.isDestroyed()) {
       showLocalModeBanner();
       return;
     }
     mainWindow
       .loadURL(PROD_URL)
-      .then(() => {})
+      .then(() => {
+        // إزالة شريط وضع العمل المحلي إن وجد بعد نجاح الاتصال بالسحابة.
+        mainWindow?.webContents
+          .executeJavaScript(
+            `document.getElementById('velox-local-banner')?.remove();`
+          )
+          .catch(() => {});
+      })
       .catch(() => showLocalModeBanner());
   });
 
@@ -338,14 +399,20 @@ if (!gotTheLock) {
     showMainWindow();
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     forwardAuthUrl(authUrlFromArgv(process.argv));
     // HTTP cache for the default session (assets reused across launches).
     try {
       session.defaultSession.setCacheSize?.(268435456);
     } catch {}
+    // استخدام بروكسي النظام لتفادي قيود CORS وشبكة الوكيل عند fetch من السحابة.
+    try {
+      await session.defaultSession.setProxy({ mode: 'system' });
+    } catch {}
     // توجيه طلبات /api/* إلى API المباشرة على Vercel (لضمان عملها من dist/ المحلي).
     registerApiProxy();
+    // حقن رؤوس CORS لنطاق السحابة وتمكين طلبات OPTIONS المسبقة.
+    registerCorsHeaders();
     // Clear stale HTTP/service-worker caches on every cold launch so the
     // new Solar interface (velox-v95) renders immediately, never an old shell.
     try { void session.defaultSession.clearCache(); } catch {}
