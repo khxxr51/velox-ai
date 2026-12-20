@@ -493,7 +493,7 @@ async function generateGroq(apiKeys: string[], params: GenerateParams, timeoutMs
       throw error;
     }
   }
-  throw lastError ?? new Error('没有可用的 GROQ 密钥');
+  throw lastError ?? new Error('لا توجد مفاتيح GROQ متاحة');
 }
 
 async function generateCerebras(apiKeys: string[], params: GenerateParams, timeoutMs = ATTEMPT_TIMEOUT_MS): Promise<string> {
@@ -509,7 +509,7 @@ async function generateCerebras(apiKeys: string[], params: GenerateParams, timeo
       throw error;
     }
   }
-  throw lastError ?? new Error('没有可用的 CEREBRAS 密钥');
+  throw lastError ?? new Error('لا توجد مفاتيح CEREBRAS متاحة');
 }
 
 // 按优先级尝试提供商：Gemini（所有密钥轮转）→ GROQ（所有密钥）→ CEREBRAS（所有密钥）。
@@ -547,11 +547,43 @@ async function generateWithProviders(
   // All providers exhausted: record the incident for the guardian panel. Failures are
   // reported asynchronously so the user's error response is never delayed.
   void reportGuardianIncident('chat', `all AI providers unavailable: ${describeError(lastError)}`);
-  throw lastError ?? new Error('所有 AI 提供商均不可用');
+  throw lastError ?? new Error('جميع موفري الذكاء الاصطناعي غير متاحين');
 }
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024;
 const MAX_MESSAGES = 20;
+
+// Dedup in-flight/repeated requests so a double-tap or retry loop never burns quota twice.
+// Keyed by user + normalized payload; entries expire after DEDUPE_TTL_MS.
+const DEDUPE_TTL_MS = 60_000;
+const dedupeHits = new Map<string, number>();
+
+function dedupeKey(userId: string, body: unknown): string {
+  const pick = (b: any) => ({
+    mode: b?.mode,
+    text: typeof b?.text === 'string' ? b.text.slice(0, 200) : undefined,
+    messages: Array.isArray(b?.messages) ? b.messages.slice(-5).map((m: any) => ({ role: m.role, content: (m.content || '').slice(0, 200) })) : undefined,
+    attachment: b?.attachment ? { mimeType: b.attachment.mimeType, name: b.attachment.name } : undefined,
+    webSearch: b?.webSearch,
+  });
+  return createHash('sha256').update(`${userId}|${JSON.stringify(pick(body))}`).digest('hex');
+}
+
+function dedupeCheck(userId: string, body: unknown): boolean {
+  const b = body as any;
+  const hasText = typeof b?.text === 'string' && b.text.trim().length > 0;
+  const hasMessages = Array.isArray(b?.messages) && b.messages.length > 0;
+  if (!hasText && !hasMessages) return false; // empty/control bodies are never deduped
+  const key = dedupeKey(userId, body);
+  const now = Date.now();
+  const last = dedupeHits.get(key);
+  if (last !== undefined && now - last < DEDUPE_TTL_MS) return true;
+  dedupeHits.set(key, now);
+  if (dedupeHits.size > 2000) {
+    for (const [k, stamp] of dedupeHits) if (now - stamp >= DEDUPE_TTL_MS) dedupeHits.delete(k);
+  }
+  return false;
+}
 // Large enough for the client's 25,000-char document extraction plus the user question.
 const MAX_MESSAGE_CHARS = 40000;
 const MAX_ATTACHMENT_CHARS = 21 * 1024 * 1024;
@@ -1512,6 +1544,11 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   }
 
   const body = typeof req.body === 'object' && req.body !== null ? req.body : {};
+
+  // Prevent duplicate requests (double tap / retry loop) from burning quota twice.
+  if (dedupeCheck(userId, body)) {
+    return res.status(429).json({ error: 'الطلب قيد المعالجة حالياً، يرجى الانتظار.' });
+  }
 
   if (typeof body.text === 'string' && body.text.length > MAX_TEXT_INPUT_CHARS) {
     return res.status(400).json({ error: 'النص المرسل طويل جداً. اختصره ثم أعد المحاولة.' });

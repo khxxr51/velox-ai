@@ -14,6 +14,7 @@ android/keystore.properties
 
 # Electron portable build output
 desktop-dist/
+release-win/
 
 # release keystore export for CI secrets
 *.b64

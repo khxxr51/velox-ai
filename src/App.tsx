@@ -2877,6 +2877,7 @@ export default function App() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [reportTarget, setReportTarget] = useState<Message | null>(null);
   const [reportedIds, setReportedIds] = useState<Set<string>>(new Set());
+  const [editDraftId, setEditDraftId] = useState<string | null>(null);
   const [dictating, setDictating] = useState(false);
   const [liveOpen, setLiveOpen] = useState(false);
   const [revealCounts, setRevealCounts] = useState<Record<string, number>>({});
@@ -4615,6 +4616,7 @@ export default function App() {
     const att = attachment;
     setInput('');
     setAttachment(null);
+    setEditDraftId(null);
     setIsLoading(true);
     setStatusText('يفكر...');
     try {
@@ -4657,6 +4659,17 @@ export default function App() {
     } finally {
       sendLockRef.current = false;
     }
+  };
+
+  // Put a previously sent message's content back into the input box so the user can
+  // edit and resend it. Works for both user messages (re-edit) and assistant replies
+  // (quote/reword). Cleared automatically on any new send.
+  const editMessage = (m: Message) => {
+    stopReveal();
+    setInput(m.content);
+    setEditDraftId(m.id);
+    setShowScrollDown(false);
+    requestAnimationFrame(() => textareaRef.current?.focus());
   };
 
   // Google Play AI-content policy: every AI-generated message/image gets a report action
@@ -5410,6 +5423,9 @@ export default function App() {
                           <MsgAction onClick={() => regenerate(m.id)} title="إعادة التوليد">
                             <Icon icon={ArrowCounterClockwise} className="h-4.5 w-4.5" /> إعادة
                           </MsgAction>
+                          <MsgAction onClick={() => editMessage(m)} title="تعديل الرسالة">
+                            <Icon icon={PencilSimple} className="h-4.5 w-4.5" /> تعديل
+                          </MsgAction>
                           <MsgAction
                             onClick={() => { if (!reportedIds.has(m.id)) setReportTarget(m); }}
                             title={reportedIds.has(m.id) ? 'تم الإبلاغ عن هذا المحتوى' : 'إبلاغ عن محتوى مسيء'}
@@ -5603,6 +5619,18 @@ export default function App() {
                   <button onClick={() => { setImageMode((v) => !v); setAttachMenuOpen(false); }} title="توليد / تعديل صورة" className={`flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] transition-colors hover:bg-white/[0.06] ${imageMode ? 'text-violet-300' : 'text-[var(--text-soft)]'}`}><DuotoneImage className="h-5 w-5 text-violet-300" />صورة</button>
                   <button onClick={() => { void enhanceInputPrompt(); setAttachMenuOpen(false); }} disabled={enhancing || !input.trim()} title="تحسين النص" className="flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] text-[var(--text-soft)] transition-colors hover:bg-white/[0.06] disabled:opacity-40"><Icon icon={Sparkle} className="h-5 w-5 text-amber-300" />تحسين</button>
                   <button onClick={() => { setPromptLibOpen(true); setAttachMenuOpen(false); }} title="مكتبة القوالب" className="flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] text-[var(--text-soft)] transition-colors hover:bg-white/[0.06]"><Icon icon={BookOpen} className="h-5 w-5 text-cyan-300" />قوالب</button>
+                </div>
+              )}
+              {editDraftId !== null && (
+                <div className="mb-2 flex items-center gap-2 px-1 text-xs text-amber-300 dark:text-amber-400 bg-amber-500/10 rounded-lg border border-amber-500/20 px-2 py-1">
+                  <Icon icon={PencilSimple} className="h-4 w-4" /> تعديل رسالة سابقة — أرسلها لتعديلها
+                  <button
+                    onClick={() => { setEditDraftId(null); setInput(''); }}
+                    className="ml-auto rounded-md bg-amber-500/30 px-1.5 py-0.5 hover:bg-amber-500/50"
+                    title="إلغاء التعديل"
+                  >
+                    إلغاء
+                  </button>
                 </div>
               )}
               <textarea
