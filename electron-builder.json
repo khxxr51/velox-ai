@@ -18,6 +18,7 @@
     "publisherName": "Velox AI"
   },
   "nsis": {
+    "include": "desktop/installer.nsh",
     "oneClick": false,
     "perMachine": false,
     "createDesktopShortcut": true,
