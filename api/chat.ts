@@ -1,4 +1,5 @@
 import { lookup } from 'node:dns/promises';
+import { createHash } from 'node:crypto';
 import { request as httpsRequest } from 'node:https';
 import { request as httpRequest } from 'node:http';
 import type { GoogleGenAI } from '@google/genai';
@@ -109,20 +110,117 @@ async function authenticate(get: HeaderGetter): Promise<string | null> {
   return verifyAccessToken(token);
 }
 
-// Text messages are unlimited for every registered account — no daily cap, no per-minute cap.
-// Only a light per-account spacing (1 second between two messages) deters automated bots
-// without inconveniencing a real user. Keyed by the verified user id.
-const CHAT_MIN_INTERVAL_MS = 1_000;
-const chatLastMessageAt = new Map<string, number>();
+// check_rate_limit is executable only by service_role. The decision is fail-closed: a
+// missing key, transport error, non-2xx answer or unreadable body is 'unavailable' and the
+// caller answers 503 instead of allowing the request.
+const RATE_RPC_TIMEOUT_MS = 1_500;
 
-function chatMinIntervalElapsed(userId: string): boolean {
+// check_rate_limit rejects keys longer than 120 characters. A long subject is hashed instead
+// of rejected, so the key is always `scope:sha256_<32 hex>`-shaped and well under the limit.
+const RATE_KEY_MAX = 120;
+
+function rateKey(scope: string, subject: string): string {
+  const raw = `${scope}:${subject}`;
+  if (raw.length <= RATE_KEY_MAX) return raw;
+  const digest = createHash('sha256').update(raw).digest('hex').slice(0, 32);
+  return `${scope}:sha256_${digest}`;
+}
+
+type RateLimitState = 'allowed' | 'limited' | 'unavailable';
+
+async function globalRateLimit(
+  scope: string,
+  subject: string,
+  limit: number,
+  windowSeconds: number,
+): Promise<RateLimitState> {
+  const serviceKey = readEnv('SUPABASE_SERVICE_ROLE_KEY');
+  if (!serviceKey) return 'unavailable';
+  try {
+    const response = await fetch(`${supabaseApiUrl()}/rest/v1/rpc/check_rate_limit`, {
+      method: 'POST',
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        p_key: rateKey(scope, subject),
+        p_limit: limit,
+        p_window_seconds: windowSeconds,
+      }),
+      signal: AbortSignal.timeout(RATE_RPC_TIMEOUT_MS),
+    });
+    if (!response.ok) return 'unavailable';
+    const allowed = await response.json().catch(() => null);
+    if (typeof allowed !== 'boolean') return 'unavailable';
+    return allowed ? 'allowed' : 'limited';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+// Authoritative shared rate limit (fail-closed): 25 messages per minute per user,
+// enforced via the check_rate_limit RPC so every serverless instance shares one counter.
+const CHAT_RATE_MAX = 25;
+const CHAT_RATE_WINDOW_MS = 60_000;
+
+// Per-user in-memory sliding-window counter (25/minute). Runs after the shared RPC
+// gate so parallel bursts already allowed by RPC are not double-counted, while a
+// rapid sequential run is capped at 25 per window.
+type ChatBucket = { count: number; windowStart: number };
+const chatBuckets = new Map<string, ChatBucket>();
+
+function chatRateCheck(userId: string): boolean {
   const now = Date.now();
-  const last = chatLastMessageAt.get(userId);
-  if (last === undefined || now - last >= CHAT_MIN_INTERVAL_MS) {
-    chatLastMessageAt.set(userId, now);
+  const bucket = chatBuckets.get(userId);
+  if (!bucket || now - bucket.windowStart >= CHAT_RATE_WINDOW_MS) {
+    chatBuckets.set(userId, { count: 1, windowStart: now });
     return true;
   }
-  return false;
+  if (bucket.count >= CHAT_RATE_MAX) return false;
+  bucket.count++;
+  return true;
+}
+
+// Server-only incident reporter. Never blocks the user: fire-and-forget with a
+// short timeout, and a failure to report must never turn into a chat error.
+// Best-effort: uses the service role directly against the incident table so
+// reporting stays independent of the owner-only guardian endpoint's auth.
+async function reportGuardianIncident(
+  scope: string,
+  message: string,
+  extra?: { path?: string; stack?: string },
+): Promise<void> {
+  try {
+    const serviceKey = readEnv('SUPABASE_SERVICE_ROLE_KEY');
+    const url = supabaseApiUrl();
+    if (!serviceKey || !url) return;
+    const severity = /failover|down|timeout|crash|fatal|500/i.test(message) ? 'critical' : 'warning';
+    const response = await fetch(`${url}/rest/v1/guardian_incidents`, {
+      method: 'POST',
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify({
+        scope,
+        severity,
+        message: message.slice(0, 500),
+        diagnosis: 'recorded from /api/chat',
+        action: 'log',
+        path: extra?.path ?? null,
+        stack: extra?.stack ?? null,
+        resolved: false,
+      }),
+      signal: AbortSignal.timeout(3_000),
+    });
+    if (!response.ok) return;
+  } catch {
+    // Reporting must never break the request path.
+  }
 }
 
 // Per-user daily image quota: 10 images per UTC day across all conversations of the account.
@@ -446,6 +544,9 @@ async function generateWithProviders(
       lastError = error;
     }
   }
+  // All providers exhausted: record the incident for the guardian panel. Failures are
+  // reported asynchronously so the user's error response is never delayed.
+  void reportGuardianIncident('chat', `all AI providers unavailable: ${describeError(lastError)}`);
   throw lastError ?? new Error('所有 AI 提供商均不可用');
 }
 
@@ -1393,8 +1494,16 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     return res.status(401).json({ error: 'يجب تسجيل الدخول للمتابعة. أرسل Access Token صالحاً.' });
   }
 
-  if (!chatMinIntervalElapsed(userId)) {
-    return res.status(429).json({ error: 'الرسائل سريعة جداً. انتظر ثانية واحدة ثم أعد المحاولة.' });
+  const rateState = await globalRateLimit('chat', userId, CHAT_RATE_MAX, CHAT_RATE_WINDOW_MS / 1000);
+  if (rateState === 'unavailable') {
+    return res.status(503).json({ error: 'خدمة تحديد الطلبات غير متاحة الآن. أعد المحاولة بعد لحظات.' });
+  }
+  if (rateState === 'limited') {
+    return res.status(429).json({ error: 'الرسائل كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
+  }
+
+  if (!chatRateCheck(userId)) {
+    return res.status(429).json({ error: 'الرسائل كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
   }
 
   const contentLength = Number(req.headers?.['content-length'] || 0);

@@ -99,6 +99,7 @@ import { Browser } from '@capacitor/browser';
 import { App as CapacitorApp } from '@capacitor/app';
 import { SocialLogin } from '@capgo/capacitor-social-login';
 import { LiveVoiceModal } from './LiveVoiceModal';
+import { GuardianModal } from './components/GuardianModal';
 import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
 import { decryptJson, encryptJson, isEncrypted, migrateStoredEnvelope, veloxAlarmPlugin } from './lib/cryptoStorage';
 
@@ -2868,6 +2869,7 @@ export default function App() {
   const [enhancing, setEnhancing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [guardianOpen, setGuardianOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
@@ -5873,6 +5875,16 @@ export default function App() {
                 <span className="block text-[10px] text-[var(--text-muted)]">كيف نحمي محادثاتك وبياناتك</span>
               </span>
             </button>
+            <button
+              onClick={() => setGuardianOpen(true)}
+              className="flex w-full items-center gap-2 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-3 py-2.5 text-right text-xs text-[var(--text-main)] transition-colors hover:bg-[#38BDF8]/20"
+            >
+              <Icon icon="shieldAlert" className="h-4 w-4 shrink-0 text-[#38BDF8]" />
+              <span className="flex-1">
+                <span className="block font-semibold">🛡️ مراقب التطبيق الذكي</span>
+                <span className="block text-[10px] text-[var(--text-muted)]">حالة النظام، سجل الأعطال، والإصلاح التلقائي</span>
+              </span>
+            </button>
             <div className="flex gap-2 border-t border-[var(--border-color)] pt-2">
               <button
                 onClick={() => {
@@ -5970,6 +5982,14 @@ export default function App() {
         <DeleteAccountModal
           onClose={() => setDeleteAccountOpen(false)}
           onDelete={handleDeleteAccount}
+        />
+      )}
+
+      {guardianOpen && (
+        <GuardianModal
+          authAccessToken={authAccessToken}
+          onClose={() => setGuardianOpen(false)}
+          reduceMotion={reduceMotion}
         />
       )}
 

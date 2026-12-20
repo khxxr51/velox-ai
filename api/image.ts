@@ -190,6 +190,39 @@ async function globalRateLimit(
   }
 }
 
+// Server-only incident reporter (fire-and-forget, never blocks the user).
+async function reportGuardianIncident(scope: string, message: string): Promise<void> {
+  try {
+    const serviceKey = readEnv('SUPABASE_SERVICE_ROLE_KEY');
+    const url = supabaseApiUrl();
+    if (!serviceKey || !url) return;
+    const severity = /failover|down|timeout|crash|fatal|500/i.test(message) ? 'critical' : 'warning';
+    const response = await fetch(`${url}/rest/v1/guardian_incidents`, {
+      method: 'POST',
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify({
+        scope,
+        severity,
+        message: message.slice(0, 500),
+        diagnosis: 'recorded from /api/image',
+        action: 'log',
+        path: null,
+        stack: null,
+        resolved: false,
+      }),
+      signal: AbortSignal.timeout(3_000),
+    });
+    if (!response.ok) return;
+  } catch {
+    // Reporting must never break the request path.
+  }
+}
+
 // ---------- environment ----------
 
 function readList(primary: string | undefined, secondary: string | undefined): string[] {
@@ -812,6 +845,7 @@ export default async function handler(req: any, res: any) {
     } catch (err: unknown) {
       const failure = toUpstreamError(err);
       console.error('[api/image] All providers failed:', failure.status, failure.message.slice(0, 200));
+      void reportGuardianIncident('image', `all image providers failed: ${failure.message.slice(0, 200)}`);
       return res.status(failure.status === 504 ? 504 : 502).json({ error: publicImageError(failure) });
     }
   } catch (err: unknown) {

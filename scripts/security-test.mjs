@@ -70,6 +70,7 @@ process.env.CLOUDFLARE_API_TOKEN = 'test-cloudflare-token';
 process.env.RESEND_API_KEY = 're_test_0123456789abcdef';
 process.env.MAIL_FROM = 'Velox AI <noreply@veloxai.app>';
 process.env.APP_URL = 'https://velox-ai-five.vercel.app';
+process.env.ADMIN_EMAIL = '11111111-1111-4111-8111-111111111111@example.com';
 
 // ---------- scheduled-tasks stand-ins ----------
 
@@ -280,7 +281,7 @@ globalThis.fetch = async (input, init = {}) => {
     if (!sub) return jsonResponse(401, { error: 'invalid_token' });
     return jsonResponse(200, { id: sub, email: `${sub}@example.com` });
   }
-  if (parsed.pathname === '/rest/v1/rpc/check_rate_limit') {
+  if (parsed.pathname === '/rest/v1/rpc/check_rate_limit' || parsed.pathname === '/rest/v1/rpc/check_account_rate_limit') {
     let rpcBody = {};
     try {
       rpcBody = typeof init.body === 'string' ? JSON.parse(init.body) : {};
@@ -304,6 +305,57 @@ globalThis.fetch = async (input, init = {}) => {
     const userId = sub || queryUser;
     const chatsData = (globalThis.__veloxUserChats || {})[userId] || [];
     return jsonResponse(200, [{ chats_data: chatsData }]);
+  }
+
+  // ---------- public.guardian_* REST (service-role only; emulate the tables) ----------
+  if (
+    parsed.pathname === '/rest/v1/guardian_incidents' ||
+    parsed.pathname === '/rest/v1/guardian_config' ||
+    parsed.pathname === '/rest/v1/guardian_probes'
+  ) {
+    const method = (init.method || 'GET').toUpperCase();
+    const headers = new Headers(init.headers || {});
+    const token = (headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    const serviceToken = token === process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!serviceToken) return jsonResponse(403, { message: 'forbidden' });
+
+    globalThis.__veloxGuardianIncidents = globalThis.__veloxGuardianIncidents || [];
+    globalThis.__veloxGuardianConfig = globalThis.__veloxGuardianConfig || [
+      { id: 1, auto_failover: false, force_cache_bump: false, cached_config_version: null, updated_at: new Date().toISOString() },
+    ];
+    globalThis.__veloxGuardianProbes = globalThis.__veloxGuardianProbes || [];
+
+    if (parsed.pathname === '/rest/v1/guardian_incidents' && method === 'POST') {
+      const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+      const row = { id: crypto.randomUUID(), resolved: false, created_at: new Date().toISOString(), ...(body || {}) };
+      globalThis.__veloxGuardianIncidents.unshift(row);
+      if (globalThis.__veloxGuardianIncidents.length > 30) globalThis.__veloxGuardianIncidents.length = 30;
+      return jsonResponse(201, [row]);
+    }
+    if (parsed.pathname === '/rest/v1/guardian_config' && method === 'PATCH') {
+      const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+      const row = globalThis.__veloxGuardianConfig[0] || {};
+      if (body) {
+        if ('auto_failover' in body) row.auto_failover = body.auto_failover;
+        if ('force_cache_bump' in body) row.force_cache_bump = body.force_cache_bump;
+        if ('updated_at' in body) row.updated_at = body.updated_at;
+      }
+      return jsonResponse(200, [row]);
+    }
+    if (parsed.pathname === '/rest/v1/guardian_config' && method === 'GET') {
+      return jsonResponse(200, globalThis.__veloxGuardianConfig);
+    }
+    if (parsed.pathname === '/rest/v1/guardian_probes') {
+      return jsonResponse(200, []);
+    }
+    if (parsed.pathname === '/rest/v1/guardian_incidents' && method === 'GET') {
+      const order = parsed.searchParams.get('order') || '';
+      let rows = [...globalThis.__veloxGuardianIncidents];
+      if (order.includes('desc')) rows = rows.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+      const limit = Number(parsed.searchParams.get('limit') || 30);
+      return jsonResponse(200, rows.slice(0, limit));
+    }
+    return jsonResponse(405, {});
   }
 
   // ---------- public.user_tasks REST (RLS is emulated by scoping every query to the token) ----------
@@ -961,6 +1013,7 @@ await build({
     deleteAccount: path.join(root, 'api/delete-account.ts'),
     profile: path.join(root, 'api/profile.ts'),
     account: path.join(root, 'api/account.ts'),
+    guardian: path.join(root, 'api/guardian.ts'),
     vault: path.join(root, 'src/lib/cryptoStorage.ts'),
   },
   bundle: true,
@@ -981,6 +1034,7 @@ const reportHandler = (await import(pathToFileURL(path.join(bundleDir, 'report.j
 const deleteAccountHandler = (await import(pathToFileURL(path.join(bundleDir, 'deleteAccount.js')).href)).default;
 const profileHandler = (await import(pathToFileURL(path.join(bundleDir, 'profile.js')).href)).default;
 const accountHandler = (await import(pathToFileURL(path.join(bundleDir, 'account.js')).href)).default;
+const guardianHandler = (await import(pathToFileURL(path.join(bundleDir, 'guardian.js')).href)).default;
 const verifyEmailHandler = (req, res) => accountHandler({ ...req, query: { action: 'verify-email' } }, res);
 const requestRecoveryHandler = (req, res) => accountHandler({ ...req, query: { action: 'request-recovery' } }, res);
 const resetPasswordHandler = (req, res) => accountHandler({ ...req, query: { action: 'reset-password' } }, res);
@@ -2955,12 +3009,12 @@ check(
 );
 
 const publicSw = (await readIfExists('public/sw.js')) || '';
-check("public/sw.js cache name is 'velox-v97'", /CACHE_NAME\s*=\s*'velox-v97'/.test(publicSw));
+check("public/sw.js cache name is 'velox-v98'", /CACHE_NAME\s*=\s*'velox-v98'/.test(publicSw));
 
 const androidSwPath = 'android/app/src/main/assets/public/sw.js';
 const androidSw = await readIfExists(androidSwPath);
 if (androidSw !== null) {
-  check('android web assets match public/sw.js cache version (velox-v97)', /CACHE_NAME\s*=\s*'velox-v97'/.test(androidSw));
+  check('android web assets match public/sw.js cache version (velox-v98)', /CACHE_NAME\s*=\s*'velox-v98'/.test(androidSw));
 } else {
   skipCount++;
   console.log('SKIP  Android web assets not present in this checkout (android assets/public/sw.js missing).');
@@ -3822,6 +3876,178 @@ check(
 check(
   'App.tsx initializes activeSessionId as null (new chat on cold start)',
   appSource.includes("const [activeSessionId, setActiveSessionId] = useState<string | null>(null)"),
+);
+
+// ---------- Velox Guardian UI wiring ----------
+const imageSource = (await readIfExists('api/image.ts')) || '';
+const guardianSource = (await readIfExists('api/guardian.ts')) || '';
+const guardianMigration = (await readIfExists('supabase/migrations/20261220120000_velox_guardian.sql')) || '';
+
+check(
+  'App.tsx renders the Guardian modal when guardianOpen is set',
+  appSource.includes('guardianOpen') && appSource.includes('<GuardianModal'),
+  'guardian modal mount missing',
+);
+check(
+  'App.tsx exposes a settings entry point for the Guardian panel',
+  appSource.includes('setGuardianOpen(true)'),
+  'guardian settings entry missing',
+);
+check(
+  'api/guardian.ts exists and is owner-only (ADMIN_EMAIL gate + fail-closed 503)',
+  guardianSource.includes("readEnv('ADMIN_EMAIL')") &&
+    guardianSource.includes("return res.status(403)") &&
+    guardianSource.includes("return res.status(503)") &&
+    guardianSource.includes('globalRateLimit') &&
+    guardianSource.includes('rateKey'),
+  'guardian ownership/fail-closed gates missing',
+);
+check(
+  'api/guardian.ts retains the last 30 incidents',
+  guardianSource.includes('GUARDIAN_INCIDENTS_LIMIT = 30'),
+  'incident retention constant missing',
+);
+check(
+  'api/chat.ts and api/image.ts report incidents without blocking the user',
+  chatSource.includes('reportGuardianIncident') && imageSource.includes('reportGuardianIncident'),
+  'guardian incident reporting not wired into chat/image',
+);
+check(
+  'api/guardian.ts migration creates guardian tables with RLS forced on',
+  guardianMigration.includes('enable row level security') &&
+    guardianMigration.includes('force row level security') &&
+    guardianMigration.includes('guardian_incidents') &&
+    guardianMigration.includes('guardian_config'),
+  'guardian migration missing RLS or tables',
+);
+
+// ---------- Velox Guardian: owner-only panel, fail-closed config, incident log ----------
+// The guardian endpoint trusts ADMIN_EMAIL for the owner gate and the service-role
+// key for storage. Non-admin callers must be rejected before any data is read.
+
+const guardianAdminEmail = process.env.ADMIN_EMAIL || '';
+const guardianAdminToken = makeJwt({ sub: OWNER_ID, exp: nowSec + 3600 });
+const guardianOtherToken = makeJwt({ sub: OTHER_ID, exp: nowSec + 3600 });
+const guardianNoKeyHandler = (await import(`${pathToFileURL(path.join(bundleDir, 'guardian.js')).href}?nokey=1`)).default;
+
+const guardianNoToken = await callHandler(guardianHandler, { method: 'GET' });
+check('/api/guardian rejects a request without a token (401)', guardianNoToken.statusCode === 401, `got ${guardianNoToken.statusCode}`);
+
+const guardianExpired = await callHandler(guardianHandler, {
+  method: 'GET',
+  headers: { authorization: `Bearer ${EXPIRED_TOKEN}` },
+});
+check('/api/guardian rejects an expired token (401)', guardianExpired.statusCode === 401, `got ${guardianExpired.statusCode}`);
+
+const guardianOther = await callHandler(guardianHandler, {
+  method: 'GET',
+  headers: { authorization: `Bearer ${guardianOtherToken}` },
+});
+check(
+  '/api/guardian rejects a non-admin account (403) even with a valid token',
+  guardianOther.statusCode === 403,
+  `got ${guardianOther.statusCode}`,
+);
+
+const guardianPostNoToken = await callHandler(guardianHandler, {
+  method: 'POST',
+  body: { action: 'report', scope: 'chat', message: 'x' },
+});
+check('/api/guardian POST report rejects a request without a token (401)', guardianPostNoToken.statusCode === 401, `got ${guardianPostNoToken.statusCode}`);
+
+const guardianAdminStatus = await callHandler(guardianHandler, {
+  method: 'GET',
+  headers: { authorization: `Bearer ${guardianAdminToken}` },
+});
+check(
+  '/api/guardian GET status for the admin returns ok:true with health/incidents/hotConfig',
+  guardianAdminStatus.statusCode === 200 &&
+    guardianAdminStatus.payload?.ok === true &&
+    guardianAdminStatus.payload?.health &&
+    Array.isArray(guardianAdminStatus.payload?.incidents) &&
+    guardianAdminStatus.payload?.hotConfig,
+  `got ${guardianAdminStatus.statusCode}`,
+);
+
+const guardianBadAction = await callHandler(guardianHandler, {
+  method: 'POST',
+  body: { action: 'not-a-real-action' },
+  headers: { authorization: `Bearer ${guardianAdminToken}` },
+});
+check('/api/guardian rejects an unknown action (404)', guardianBadAction.statusCode === 404, `got ${guardianBadAction.statusCode}`);
+
+// Rate limit: after GUARDIAN_RATE_MAX (60) admin calls in a minute the RPC 'limited'
+// must yield 429. Drive the shared counter via rpcMode='shared'.
+rpcMode = 'shared';
+sharedCounters.clear();
+let guardianLimited = false;
+for (let index = 0; index < 61; index++) {
+  const response = await callHandler(guardianHandler, {
+    method: 'GET',
+    headers: { authorization: `Bearer ${guardianAdminToken}` },
+  });
+  if (response.statusCode === 429) {
+    guardianLimited = true;
+    break;
+  }
+}
+check('/api/guardian enforces the per-minute admin rate limit (429)', guardianLimited);
+rpcMode = 'allowed';
+
+// Missing ADMIN_EMAIL must fail closed (503) rather than opening the panel.
+delete process.env.ADMIN_EMAIL;
+const guardianNoAdminEmail = await callHandler(guardianHandler, {
+  method: 'GET',
+  headers: { authorization: `Bearer ${guardianAdminToken}` },
+});
+check('/api/guardian fails closed (503) when ADMIN_EMAIL is unset', guardianNoAdminEmail.statusCode === 503, `got ${guardianNoAdminEmail.statusCode}`);
+process.env.ADMIN_EMAIL = guardianAdminEmail;
+
+// A module copy imported while the service key is missing must still answer 503.
+delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+const guardianNoServiceKey = await callHandler(guardianNoKeyHandler, {
+  method: 'GET',
+  headers: { authorization: `Bearer ${guardianAdminToken}` },
+});
+check('/api/guardian fails closed (503) when the service role key is missing', guardianNoServiceKey.statusCode === 503, `got ${guardianNoServiceKey.statusCode}`);
+process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key-0123456789';
+
+// hot-config PATCH must round-trip through the config table and be visible on status.
+rpcMode = 'allowed';
+const guardianHotConfigBefore = await callHandler(guardianHandler, {
+  method: 'GET',
+  headers: { authorization: `Bearer ${guardianAdminToken}` },
+});
+const guardianHotConfigSet = await callHandler(guardianHandler, {
+  method: 'POST',
+  body: { action: 'hot-config', autoFailover: true, forceCacheBump: true },
+  headers: { authorization: `Bearer ${guardianAdminToken}` },
+});
+check(
+  '/api/guardian hot-config applies both toggles (200)',
+  guardianHotConfigSet.statusCode === 200 && guardianHotConfigSet.payload?.hotConfig?.autoFailover === true && guardianHotConfigSet.payload?.hotConfig?.forceCacheBump === true,
+  `got ${guardianHotConfigSet.statusCode}`,
+);
+const guardianHotConfigAfter = await callHandler(guardianHandler, {
+  method: 'GET',
+  headers: { authorization: `Bearer ${guardianAdminToken}` },
+});
+check(
+  '/api/guardian status reflects the hot-config update',
+  guardianHotConfigAfter.payload?.hotConfig?.autoFailover === true && guardianHotConfigAfter.payload?.hotConfig?.forceCacheBump === true,
+);
+
+// report action stores an incident and returns it with a classified diagnosis.
+rpcMode = 'allowed';
+const guardianReport = await callHandler(guardianHandler, {
+  method: 'POST',
+  body: { action: 'report', scope: 'chat', message: 'all AI providers unavailable: 503 timeout' },
+  headers: { authorization: `Bearer ${guardianAdminToken}` },
+});
+check(
+  '/api/guardian report stores an incident and classifies it',
+  guardianReport.statusCode === 201 && guardianReport.payload?.incident?.severity === 'critical' && guardianReport.payload?.incident?.action === 'autoFailover',
+  `got ${guardianReport.statusCode}`,
 );
 
 // ---------- summary ----------
