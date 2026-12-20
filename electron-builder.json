@@ -5,16 +5,22 @@
     "output": "desktop-dist"
   },
   "files": [
+    "dist/**/*",
     "desktop/**/*",
     "public/icons/**/*",
     "package.json"
   ],
   "win": {
-    "target": "portable",
+    "target": "nsis",
     "icon": "desktop/icon.ico",
     "signAndEditExecutable": false
   },
-  "portable": {
-    "artifactName": "Velox-AI.exe"
-  }
+  "nsis": {
+    "oneClick": true,
+    "perMachine": false,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "Velox AI"
+  },
+  "artifactName": "Velox AI Setup ${version}.exe"
 }

@@ -10,11 +10,51 @@ app.setName('Velox AI');
 // re-downloading everything. Must be set before the app is ready.
 app.commandLine.appendSwitch('disk-cache-size', '268435456');
 
+// منع إغلاق العملية تلقائياً عند أي خطأ غير مُلتقط — عرض رسالة عربية والاستمرار.
+function handleFatalError(err, origin) {
+  try {
+    console.error(`[${origin}]`, err);
+  } catch {}
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#0f1115;color:#e5e7eb;font-family:'Segoe UI',Tahoma,Arial,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px}.title{font-size:20px;font-weight:700}.sub{font-size:13px;color:#9ca3af}.btn{margin-top:12px;padding:10px 20px;border:none;border-radius:8px;background:#2563EB;color:#fff;font-weight:600;cursor:pointer}.btn:active{background:#1d4ed8}</style></head><body><div class="title">حدث خطأ في التطبيق</div><div class="sub">تعذر تشغيل جزء من البرنامج. يمكنك المحاولة مرة أخرى أو إغلاق النافذة يدوياً.</div><button class="btn" id="retry">إعادة المحاولة</button><script>document.getElementById('retry').onclick = () => window.location.reload();</script></body></html>`)}`).catch(() => {});
+  }
+}
+
+process.on('uncaughtException', (err) => {
+  handleFatalError(err, 'uncaughtException');
+});
+
+process.on('unhandledRejection', (reason) => {
+  handleFatalError(reason, 'unhandledRejection');
+});
+
 const PROD_URL = 'https://velox-ai-five.vercel.app';
+const API_BASE = 'https://velox-ai-five.vercel.app';
 // Same icon the desktop shortcut (Velox AI.lnk -> Velox-AI.exe,0) displays:
 // the dark circular atom logo embedded in Velox-AI.exe. Shipped as a real
 // multi-size .ico next to this file (the transparent crystal mark,
 const ICON_PATH = path.join(__dirname, 'velox-real.ico');
+
+// وجه أي طلب إلى /api/* (من واجهة dist/ المدمجة محلياً) إلى API المباشرة على Vercel,
+// حتى لو פתח التطبيق من ملف محلي وليس من الرابط البعيد.
+function registerApiProxy() {
+  const { session } = require('electron');
+  try {
+    session.defaultSession.webRequest.onBeforeRequest(
+      { urls: ['*://*/api/*'] },
+      (_details, callback) => {
+        const url = _details.url;
+        let target = url;
+        try {
+          const parsed = new URL(url);
+          const apiPath = parsed.pathname + parsed.search;
+          target = `${API_BASE}${apiPath}`;
+        } catch {}
+        callback({ redirectUrl: target });
+      }
+    );
+  } catch {}
+}
 const SPLASH_ICON_PATH = path.join(__dirname, 'splash-icon.png');
 
 // Shown instantly so the window never flashes white while the real UI loads
@@ -64,6 +104,43 @@ function showMainWindow() {
   mainWindow.focus();
 }
 
+// فحص اتصال بالسحابة مع مهلة قصيرة؛ يُعاد true فقط إذا كان سريعاً ومتاحاً.
+async function probeCloudConnection() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`${PROD_URL}/`, { signal: controller.signal, method: 'HEAD' });
+    clearTimeout(timer);
+    return res.ok;
+  } catch {
+    clearTimeout(timer);
+    return false;
+  }
+}
+
+// شريط صغير يُحقن في الواجهة المدمجة عندما لا يمكن الوصول للسحابة (وضع العمل المحلي).
+function showLocalModeBanner() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents
+    .executeJavaScript(`
+      (() => {
+        if (document.getElementById('velox-local-banner')) return;
+        const b = document.createElement('div');
+        b.id = 'velox-local-banner';
+        Object.assign(b.style, {
+          position: 'fixed', top: 0, left: 0, right: 0, zIndex: 999999,
+          background: '#b45309', color: '#fff', fontFamily: 'Segoe UI, Tahoma, sans-serif',
+          fontSize: '13px', padding: '8px 12px', textAlign: 'center', direction: 'rtl',
+          boxSizing: 'border-box'
+        });
+        b.innerHTML = '⚠️ وضع العمل المحلي — لا يوجد اتصال بالسحابة. سيتم المزامنة تلقائياً عند عودة الاتصال.';
+        const root = document.documentElement || document.body;
+        root.insertAdjacentElement ? root.insertAdjacentElement('afterbegin', b) : root.prepend(b);
+      })();
+    `)
+    .catch(() => {});
+}
+
 function createWindow() {
   if (mainWindow && !mainWindow.isDestroyed()) {
     showMainWindow();
@@ -94,21 +171,41 @@ function createWindow() {
 
   mainWindow.setIcon(path.join(__dirname, 'velox-real.ico'));
 
-  // Instant splash first, then the real UI replaces it in the same window.
-  if (fs.existsSync(SPLASH_HTML_PATH)) {
-    mainWindow.loadFile(SPLASH_HTML_PATH).catch(() => mainWindow?.loadURL(SPLASH_HTML).catch(() => {}));
-  } else {
-    mainWindow.loadURL(SPLASH_HTML).catch(() => {});
-  }
+  // 1. التحميل الفوري من النسخة المدمجة محلياً أولاً — لا شاشة بيضاء حتى مع الإنترنت الضعيف.
+  const distIndex = path.join(__dirname, '..', 'dist', 'index.html');
+  mainWindow.loadFile(distIndex).catch(() => mainWindow?.loadURL(SPLASH_HTML).catch(() => {}));
 
-  // Live UI first so every launch shows the freshly deployed interface;
-  // the local dist/ bundle is only a fallback when the network is down.
-  mainWindow.loadURL(PROD_URL).catch(() => {
-    const indexPath = path.join(__dirname, '..', 'dist', 'index.html');
-    if (fs.existsSync(indexPath)) {
-      mainWindow?.loadFile(indexPath).catch(() => {});
+  // 2. في الخلفية: افحص السحابة؛ إذا كانت متاحة وسريعة انتقل إليها بسلاسة (أحدث إصدار)،
+  //    وإلا ابق على النسخة المدمجة محلياً واعرض شريط "وضع العمل المحلي" دون إغلاق البرنامج.
+  probeCloudConnection().then((ok) => {
+    if (!ok || !mainWindow || mainWindow.isDestroyed()) {
+      showLocalModeBanner();
+      return;
     }
+    mainWindow
+      .loadURL(PROD_URL)
+      .then(() => {})
+      .catch(() => showLocalModeBanner());
   });
+
+  // شاشة خطأ عربية مع زر "إعادة المحاولة" عند أي تعثر — بدلاً من الإغلاق التلقائي للنافذة.
+  function showLoadError() {
+    const errorHtml = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>
+html,body{margin:0;height:100%;background:#0f1115;color:#e5e7eb;font-family:'Segoe UI',Tahoma,Arial,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px}
+.title{font-size:20px;font-weight:700}.sub{font-size:13px;color:#9ca3af}
+.btn{margin-top:12px;padding:10px 20px;border:none;border-radius:8px;background:#2563EB;color:#fff;font-weight:600;cursor:pointer}
+.btn:active{background:#1d4ed8}
+</style></head><body>
+<div class="title">حدث خطأ في التحميل</div>
+<div class="sub">تعذر تشغيل واجهة التطبيق. تأكد من اتصالك بالإنترنت وجرّب مرة أخرى.</div>
+<button class="btn" id="retry">إعادة المحاولة</button>
+<script>
+document.getElementById('retry').onclick = () => window.location.reload();
+</script>
+</body></html>`)}`;
+    mainWindow?.loadURL(errorHtml).catch(() => {});
+  }
 
   mainWindow.webContents.on('did-finish-load', () => {
     if (pendingAuthUrl) {
@@ -118,13 +215,15 @@ function createWindow() {
     }
   });
 
+  // Crashes / load errors guard: never quit automatically — show Arabic error screen with retry.
   mainWindow.webContents.on('did-fail-load', (_event, _code, _description, validatedURL, isMainFrame) => {
     if (!isMainFrame || !validatedURL) return;
     if (validatedURL.startsWith('data:')) return;
-    if (validatedURL.startsWith('file://') && !validatedURL.includes('index.html')) return;
-    if (validatedURL.startsWith('file://')) {
-      mainWindow?.loadURL(PROD_URL).catch(() => {});
-    }
+    showLoadError();
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_event, _details) => {
+    showLoadError();
   });
 
   mainWindow.on('close', (event) => {
@@ -245,6 +344,8 @@ if (!gotTheLock) {
     try {
       session.defaultSession.setCacheSize?.(268435456);
     } catch {}
+    // توجيه طلبات /api/* إلى API المباشرة على Vercel (لضمان عملها من dist/ المحلي).
+    registerApiProxy();
     // Clear stale HTTP/service-worker caches on every cold launch so the
     // new Solar interface (velox-v95) renders immediately, never an old shell.
     try { void session.defaultSession.clearCache(); } catch {}
