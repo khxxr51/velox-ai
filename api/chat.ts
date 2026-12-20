@@ -223,8 +223,12 @@ async function reportGuardianIncident(
   }
 }
 
-// Per-user daily image quota: 10 images per UTC day across all conversations of the account.
-// Counters reset at midnight UTC (date string changes). Text messages are not counted.
+// Per-user daily image quota enforced atomically in Supabase via the
+// consume_daily_image_quota RPC (service_role). Text messages are unlimited and
+// never counted. Falls back to a per-process in-memory counter only when the DB
+// is temporarily unreachable, so a serverless cold start or transient outage
+// never blocks image sending; the in-memory counter is never the authoritative
+// source because serverless instances do not share it.
 const DAILY_IMAGE_LIMIT = 10;
 type DailyQuota = { date: string; images: number };
 const dailyQuotaBuckets = new Map<string, DailyQuota>();
@@ -255,6 +259,45 @@ function dailyQuotaConsumeImage(userId: string): void {
   }
   entry.images += 1;
   dailyQuotaBuckets.set(userId, entry);
+}
+
+// Atomic daily image quota via Supabase (service_role). Consumes one image and
+// returns the remaining count after consumption, or a negative number when the
+// limit is reached. Returns null when the DB is unreachable so the caller can
+// fall back to the in-memory counter for this request only.
+async function consumeDailyImageQuotaDb(userId: string, limit: number): Promise<number | null> {
+  const serviceKey = readEnv('SUPABASE_SERVICE_ROLE_KEY');
+  if (!serviceKey) return null;
+  try {
+    const response = await fetch(`${supabaseApiUrl()}/rest/v1/rpc/consume_daily_image_quota`, {
+      method: 'POST',
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ p_user_id: userId, p_limit: limit }),
+      signal: AbortSignal.timeout(RATE_RPC_TIMEOUT_MS),
+    });
+    if (!response.ok) return null;
+    const remaining = await response.json().catch(() => null);
+    if (typeof remaining !== 'number') return null;
+    return remaining;
+  } catch {
+    return null;
+  }
+}
+
+// consumeDailyImageQuota tries the shared DB counter first; on any DB failure it
+// degrades to the per-process in-memory counter so the request still completes.
+async function consumeDailyImageQuota(userId: string, limit: number): Promise<number | null> {
+  const dbRemaining = await consumeDailyImageQuotaDb(userId, limit);
+  if (dbRemaining !== null) return dbRemaining;
+  // Fallback: authoritative only while the DB is down.
+  const remaining = dailyQuotaImagesRemaining(userId);
+  if (remaining === null || remaining <= 0) return 0;
+  dailyQuotaConsumeImage(userId);
+  return remaining - 1;
 }
 
 // Serverless instances do not share their Map counters, so the authoritative limit is the
@@ -554,21 +597,26 @@ const MAX_BODY_BYTES = 25 * 1024 * 1024;
 const MAX_MESSAGES = 20;
 
 // Dedup in-flight/repeated requests so a double-tap or retry loop never burns quota twice.
-// Keyed by user + normalized payload; entries expire after DEDUPE_TTL_MS.
-const DEDUPE_TTL_MS = 60_000;
+// Keyed by user + full payload fingerprint (last message text + messages + attachment, no
+// 200-char truncation). Entries expire after DEDUPE_TTL_MS so a crashed request cannot block
+// retries forever. A request that fails releases its key immediately, so a retry right after
+// a failure is never blocked — only truly concurrent duplicates are rejected.
+const DEDUPE_TTL_MS = 10_000;
 const dedupeHits = new Map<string, number>();
 
 function dedupeKey(userId: string, body: unknown): string {
   const pick = (b: any) => ({
-    mode: b?.mode,
-    text: typeof b?.text === 'string' ? b.text.slice(0, 200) : undefined,
-    messages: Array.isArray(b?.messages) ? b.messages.slice(-5).map((m: any) => ({ role: m.role, content: (m.content || '').slice(0, 200) })) : undefined,
-    attachment: b?.attachment ? { mimeType: b.attachment.mimeType, name: b.attachment.name } : undefined,
+    text: typeof b?.text === 'string' ? b.text : undefined,
+    messages: Array.isArray(b?.messages) ? b.messages : undefined,
+    attachment: b?.attachment ? { mimeType: b.attachment.mimeType, name: b.attachment.name, data: b.attachment.data } : undefined,
     webSearch: b?.webSearch,
+    mode: b?.mode,
   });
   return createHash('sha256').update(`${userId}|${JSON.stringify(pick(body))}`).digest('hex');
 }
 
+// Returns true if an identical request is already in flight (block this duplicate). Marks the
+// key as in-flight so the next identical request within the TTL is rejected.
 function dedupeCheck(userId: string, body: unknown): boolean {
   const b = body as any;
   const hasText = typeof b?.text === 'string' && b.text.trim().length > 0;
@@ -583,6 +631,15 @@ function dedupeCheck(userId: string, body: unknown): boolean {
     for (const [k, stamp] of dedupeHits) if (now - stamp >= DEDUPE_TTL_MS) dedupeHits.delete(k);
   }
   return false;
+}
+
+// Releases an in-flight dedupe key so an immediate retry after a failure is allowed.
+function dedupeRelease(userId: string, body: unknown): void {
+  const b = body as any;
+  const hasText = typeof b?.text === 'string' && b.text.trim().length > 0;
+  const hasMessages = Array.isArray(b?.messages) && b.messages.length > 0;
+  if (!hasText && !hasMessages) return;
+  dedupeHits.delete(dedupeKey(userId, body));
 }
 // Large enough for the client's 25,000-char document extraction plus the user question.
 const MAX_MESSAGE_CHARS = 40000;
@@ -1678,12 +1735,13 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   }
 
   // Per-user daily image quota: 10 images per UTC day across all conversations of the account.
-  // Text messages are unlimited and are not counted here.
-  const imagesRemaining = attachment ? dailyQuotaImagesRemaining(userId) : null;
-  if (attachment && (imagesRemaining === null || imagesRemaining <= 0)) {
+  // Enforced atomically in Supabase so every serverless instance shares one counter and the
+  // quota survives function restarts. Text messages are unlimited and are not counted here.
+  const imagesRemaining = attachment ? await consumeDailyImageQuota(userId, DAILY_IMAGE_LIMIT) : null;
+  if (attachment && imagesRemaining !== null && imagesRemaining < 0) {
+    dedupeRelease(userId, body);
     return res.status(429).json({ error: 'لقد استهلكت حدك اليومي (10 صور). يتجدد رصيدك تلقائياً غداً.' });
   }
-  if (attachment) dailyQuotaConsumeImage(userId);
 
   if (!GEMINI_KEYS.length && !GROQ_KEYS.length && !CEREBRAS_KEYS.length) {
     return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
@@ -1862,6 +1920,9 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     }
     return res.status(200).json({ text: appendSources(raw, [...groundedSources, ...freeSources]) });
   } catch (error) {
+    // A failed request releases its dedupe key so an immediate retry is never blocked by
+    // a crashed or rate-limited previous attempt.
+    dedupeRelease(userId, body);
     // Every model and both retry passes failed: with web search on, still try one answer from
     // general knowledge; if that fails too, return the real upstream reason instead of a vague text.
     console.error('[api/chat] all models failed:', describeError(error));

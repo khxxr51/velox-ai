@@ -101,7 +101,6 @@ import { App as CapacitorApp } from '@capacitor/app';
 import { SocialLogin } from '@capgo/capacitor-social-login';
 import { LiveVoiceModal } from './LiveVoiceModal';
 import { GuardianModal } from './components/GuardianModal';
-import { PulseScannerModal } from './components/PulseScannerModal';
 import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
 import { decryptJson, encryptJson, isEncrypted, migrateStoredEnvelope, veloxAlarmPlugin } from './lib/cryptoStorage';
 
@@ -2887,7 +2886,6 @@ export default function App() {
   const [personaId, setPersonaId] = useState<string>(() => safeStorageGet(PERSONA_KEY) || 'general');
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [tasksOpen, setTasksOpen] = useState(false);
-  const [pulseOpen, setPulseOpen] = useState(false);
   const [promptLibOpen, setPromptLibOpen] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
@@ -3409,7 +3407,6 @@ export default function App() {
     setSaveError('');
     setLiveOpen(false);
     setTasksOpen(false);
-    setPulseOpen(false);
     setGalleryOpen(false);
     setSettingsOpen(false);
     setPrivacyOpen(false);
@@ -4028,7 +4025,6 @@ export default function App() {
     setSaveError('');
     setLiveOpen(false);
     setTasksOpen(false);
-    setPulseOpen(false);
     setGalleryOpen(false);
     setSettingsOpen(false);
     setPrivacyOpen(false);
@@ -4621,14 +4617,53 @@ export default function App() {
     const att = attachment;
     setInput('');
     setAttachment(null);
+    const draftId = editDraftId;
     setEditDraftId(null);
     setIsLoading(true);
     setStatusText('يفكر...');
     try {
-      await sendMessage(trimmed, att);
+      if (draftId) {
+        await editDraftInPlace(draftId, trimmed, att);
+      } else {
+        await sendMessage(trimmed, att);
+      }
     } finally {
       sendLockRef.current = false;
     }
+  };
+
+  // يعدل الرسالة المختارة في مكانها داخل سجل المحادثة: يحذف الرسالة نفسها وكل ما
+  // تلاها من ردود، ويستبدلها برسالة مستخدم بمحتوى الصندوق، ثم يعيد توليد رد الذكاء
+  // الاصطناعي من تلك النقطة بدلاً من مجرد نسخ النص إلى صندوق الكتابة.
+  const editDraftInPlace = async (draftId: string, text: string, att: Attachment | null) => {
+    const list = displayedMessages;
+    const idx = list.findIndex((m) => m.id === draftId);
+    if (idx < 0) return;
+    const keep = list.slice(0, idx);
+    const question = sanitizeText(text).trim() || 'حلّل هذا الملف من فضلك.';
+    const userMsg: Message = {
+      id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      role: 'user',
+      content: question,
+      image: att && !att.isPdf && !att.docText ? att.dataUrl : undefined,
+      fileName: att && (att.docText || att.isPdf) ? att.name : undefined,
+      docChars: att?.docChars,
+      timestamp: Date.now(),
+    };
+    const history = [...keep, userMsg];
+    let sessionId = activeSessionId;
+
+    if (isTempChat) {
+      setTempMessages(history);
+    } else if (sessionId) {
+      const sid = sessionId;
+      updateCurrentUser((u) => ({
+        ...u,
+        sessions: u.sessions.map((s) => (s.id === sid ? { ...s, messages: history, updatedAt: Date.now() } : s)),
+      }));
+    }
+
+    await runAssistantReply(sessionId, history, att);
   };
 
   const regenerate = async (assistantId: string) => {
@@ -5187,13 +5222,6 @@ export default function App() {
             <DuotoneTasks className="h-[22px] w-[22px] text-[#38BDF8]" />
             <span>المهام المجدولة</span>
             <span className="mr-auto rounded-full bg-[#2563EB]/25 px-1.5 text-[10px] text-[#7DD3FC]">AI</span>
-          </button>
-          <button
-            onClick={() => { setPulseOpen(true); setSidebarOpen(false); }}
-            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm text-[var(--text-main)] transition-colors hover:bg-[var(--bg-elev)]"
-          >
-            <Icon icon={Heart} className="h-[22px] w-[22px] text-red-400" />
-            <span>❤️ قياس نبض القلب</span>
           </button>
           {installEvent && (
             <button
@@ -5822,8 +5850,6 @@ export default function App() {
       )}
 
       {tasksOpen && <ScheduledTasksModal onClose={() => setTasksOpen(false)} />}
-
-      {pulseOpen && <PulseScannerModal onClose={() => setPulseOpen(false)} />}
 
       {settingsOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
