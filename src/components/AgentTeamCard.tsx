@@ -35,11 +35,13 @@ function copyText(text: string) {
 function AgentTeamStage({ section, active }: { section: AgentTeamSection; active: boolean }) {
   const [copied, setCopied] = useState(false);
   const [open, setOpen] = useState(false);
-  const style = STAGE_LABELS[section.stage];
-  const gradient = GRADIENT_COLORS[section.stage];
+  // Defensive: unknown stage values (e.g. server drift) must not crash the card.
+  const style = STAGE_LABELS[section.stage] ?? STAGE_LABELS.reviewer;
+  const gradient = GRADIENT_COLORS[section.stage] ?? GRADIENT_COLORS.reviewer;
 
   const handleCopy = async () => {
-    await copyText(section.content);
+    const text = typeof section.content === 'string' ? section.content : String(section.content ?? '');
+    await copyText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
@@ -101,6 +103,8 @@ function AgentTeamStage({ section, active }: { section: AgentTeamSection; active
 
 export function AgentTeamCard({ sections, open, onClose }: AgentTeamCardProps) {
   if (!open) return null;
+  // Defensive: an undefined sections array must never crash the card.
+  const sectionList = Array.isArray(sections) ? sections : [];
 
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 p-4 md:p-8 backdrop-blur-sm" onClick={onClose}>
@@ -121,7 +125,7 @@ export function AgentTeamCard({ sections, open, onClose }: AgentTeamCardProps) {
           <p className="text-sm text-[var(--text-dim)] leading-relaxed">
             رد منظم من أربعة وكلاء متخصصين في تمريرة واحدة — دون استنزاف الحصة أربع مرات.
           </p>
-          {sections.map((section) => (
+          {sectionList.map((section) => (
             <AgentTeamStage key={section.stage} section={section} />
           ))}
         </div>

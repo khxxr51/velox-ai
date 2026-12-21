@@ -4511,10 +4511,14 @@ export default function App() {
     });
     const reply = data && typeof data.text === 'string' ? data.text.trim() : '';
     if (!reply) throw new Error('لم يصل رد من الخادم. أعد المحاولة.');
-    return {
-      text: reply,
-      agentTeamSections: Array.isArray(data?.agentTeamSections) ? data.agentTeamSections : [],
-    };
+    // Defensive guard: never pass undefined/malformed sections to the card — an empty
+    // array is safe and keeps the UI from crashing on server drift.
+    const sections = Array.isArray(data?.agentTeamSections)
+      ? data.agentTeamSections.filter(
+          (s) => s && typeof s.stage === 'string' && typeof s.title === 'string' && typeof s.content === 'string',
+        )
+      : [];
+    return { text: reply, agentTeamSections: sections };
   };
 
   const appendMsg = (sessionId: string | null, msg: Message) => {

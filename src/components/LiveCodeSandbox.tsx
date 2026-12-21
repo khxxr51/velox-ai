@@ -44,13 +44,20 @@ export function LiveCodeSandbox({ code, language, open, onClose }: LiveCodeSandb
 <iframe id="preview" sandbox="allow-scripts allow-same-origin allow-popups allow-forms"></iframe>
 <script>
   (function() {
-    const code = ${JSON.stringify(code)};
-    const language = ${JSON.stringify(language)};
-    const iframe = document.getElementById('preview');
-    const doc = iframe.contentDocument || iframe.contentWindow.document;
-    doc.open();
-    doc.write(language === 'svg' ? code : code);
-    doc.close();
+    try {
+      const code = ${JSON.stringify(code)};
+      const language = ${JSON.stringify(language)};
+      const iframe = document.getElementById('preview');
+      if (!iframe) return;
+      const doc = iframe.contentDocument || iframe.contentWindow?.document;
+      if (!doc) return;
+      doc.open();
+      doc.write(language === 'svg' ? code : code);
+      doc.close();
+    } catch (err) {
+      // Never let a sandboxed preview crash the host page. A failed preview
+      // is silently ignored — the code block itself remains readable.
+    }
   })();
 </script>
 </body>
