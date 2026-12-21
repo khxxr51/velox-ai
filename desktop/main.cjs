@@ -1,6 +1,7 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, Notification, nativeImage, session, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const http = require('http');
 
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.velox.ai');
@@ -35,63 +36,118 @@ const API_BASE = 'https://velox-ai-five.vercel.app';
 // multi-size .ico next to this file (the transparent crystal mark,
 const ICON_PATH = path.join(__dirname, 'velox-real.ico');
 
-// وجه أي طلب إلى /api/* (من واجهة dist/ المدمجة محلياً) إلى API المباشرة على Vercel,
-// حتى لو פתח التطبيق من ملف محلي وليس من الرابط البعيد.
-function registerApiProxy() {
-  const { session } = require('electron');
-  try {
-    session.defaultSession.webRequest.onBeforeRequest(
-      { urls: ['*://*/api/*'] },
-      (_details, callback) => {
-        const url = _details.url;
-        let target = url;
-        try {
-          const parsed = new URL(url);
-          const apiPath = parsed.pathname + parsed.search;
-          target = `${API_BASE}${apiPath}`;
-        } catch {}
-        callback({ redirectUrl: target });
-      }
-    );
-  } catch {}
-}
 
-// حقن رؤوس CORS لنطاق السحابة وتمكين طلبات OPTIONS المسبقة (Preflight)
-// بحيث تنجح جميع طلبات fetch من النسخة المحلية (file://) إلى السحابة.
+
+// حقن رؤوس CORS لنطاقات السحابة وتمكين طلبات OPTIONS المسبقة (Preflight)
+// بحيث تنجح جميع طلبات fetch من الخادم المحلي إلى السحابة.
 function registerCorsHeaders() {
   const { session } = require('electron');
   try {
-    session.defaultSession.webRequest.onHeadersReceived(
-      { urls: ['https://velox-ai-five.vercel.app/*'] },
-      (_details, callback) => {
-        const headers = {
-          ...(_details.responseHeaders || {}),
-          'Access-Control-Allow-Origin': ['*'],
-          'Access-Control-Allow-Headers': ['*'],
-          'Access-Control-Allow-Methods': ['GET, POST, OPTIONS'],
-        };
-        callback({ responseHeaders: headers });
-      }
-    );
+    for (const pattern of [
+      'https://velox-ai-five.vercel.app/*',
+      'https://*.supabase.co/*',
+    ]) {
+      session.defaultSession.webRequest.onHeadersReceived(
+        { urls: [pattern] },
+        (_details, callback) => {
+          const headers = {
+            ...(_details.responseHeaders || {}),
+            'Access-Control-Allow-Origin': ['*'],
+            'Access-Control-Allow-Headers': ['*'],
+            'Access-Control-Allow-Methods': ['GET, POST, OPTIONS'],
+          };
+          callback({ responseHeaders: headers });
+        }
+      );
+    }
   } catch {}
 }
 
-// فحص اتصال متطور يختبر /api/chat عبر net.fetch في العملية الرئيسية
-// بمهلة 8 ثوانٍ، ويزيل شريط "وضع العمل المحلي" عند النجاح.
-async function probeCloudConnectionAdvanced() {
+// خادم محلي خفيف على 127.0.0.1 يخدم ملفات dist/ مباشرة، لتحذف قيود file://
+// وتنجح طلبات fetch إلى Supabase/Vercيل من داخل Electron بدون أخطاء.
+let localServerPort = null;
+let localServer = null;
+
+const DIST_DIR = path.join(__dirname, '..', 'dist');
+const DIST_DIR_RESOLVED = path.resolve(DIST_DIR);
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript',
+  '.mjs': 'application/javascript',
+  '.css': 'text/css',
+  '.json': 'application/json',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.svg': 'image/svg+xml',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.eot': 'application/vnd.ms-fontobject',
+};
+
+function startLocalServer() {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const safeUrl = req.url.split('?')[0].split('#')[0];
+      let filePath = path.join(DIST_DIR, safeUrl === '/' ? 'index.html' : safeUrl);
+      const resolved = path.resolve(filePath);
+      const underDist = resolved === DIST_DIR_RESOLVED || resolved.startsWith(DIST_DIR_RESOLVED + path.sep);
+      if (!underDist) {
+        res.writeHead(403);
+        res.end();
+        return;
+      }
+      fs.stat(resolved, (err, stat) => {
+        if (err || !stat.isFile()) {
+          // SPA fallback: أي مسار غير ملف فعلي يُعاد إلى index.html للتوجيه من جهة العميل.
+          fs.createReadStream(path.join(DIST_DIR, 'index.html'))
+            .on('error', () => { res.writeHead(404); res.end(); })
+            .pipe(res);
+          return;
+        }
+        const ext = path.extname(resolved).toLowerCase();
+        res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+        fs.createReadStream(resolved).pipe(res);
+      });
+    });
+    server.listen(0, '127.0.0.1', () => {
+      localServerPort = server.address().port;
+      localServer = server;
+      resolve(localServerPort);
+    });
+    server.on('error', () => resolve(null));
+  });
+}
+
+function stopLocalServer() {
+  return new Promise((resolve) => {
+    if (!localServer) { resolve(); return; }
+    localServer.close(() => { localServer = null; localServerPort = null; resolve(); });
+  });
+}
+
+// فحص اتصال بالسحابة (Supabase أو Vercel) بمهلة 8 ثوانٍ.
+async function probeCloudConnection() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const res = await fetch(`${PROD_URL}/api/chat`, {
-      signal: controller.signal,
-      method: 'OPTIONS',
-    });
-    clearTimeout(timer);
-    return res.ok || res.status === 200 || res.status === 204;
-  } catch {
-    clearTimeout(timer);
-    return false;
+  const urls = [
+    'https://bzuffzoguoknpkfygbuf.supabase.co/rest/v1/',
+    `${PROD_URL}/`,
+  ];
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, { signal: controller.signal, method: 'HEAD' });
+      clearTimeout(timer);
+      return res.ok;
+    } catch {}
   }
+  clearTimeout(timer);
+  return false;
 }
 const SPLASH_ICON_PATH = path.join(__dirname, 'splash-icon.png');
 
@@ -210,14 +266,16 @@ function createWindow() {
   mainWindow.setIcon(path.join(__dirname, 'velox-real.ico'));
 
   // السماح بفتح النوافذ المنبثقة (popups) لنطاقات OAuth بحيث لا تُحظر ولا تُفتح في
-  // متصفح خارجي لا يُعيد الجلسة للتطبيق — نافذة Google Sign-In توحد الجلسة داخل التطبيق.
+  // متصفح خارجي لا يُعيد الجلسة للتطبيق. نافذة Google Sign-In توحد الجلسة داخل التطبيق، وعندما يعود الرابط
+  // إلى 127.0.0.1 أو velox-ai-five.vercel.app يُعاد تحميل النافذة الرئيسية ويغلق المنبثق تلقائياً.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     try {
       const parsed = new URL(url);
       const allowed =
         parsed.hostname === 'accounts.google.com' ||
         parsed.hostname.endsWith('.supabase.co') ||
-        parsed.hostname === 'velox-ai-five.vercel.app';
+        parsed.hostname === 'velox-ai-five.vercel.app' ||
+        (parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1');
       if (allowed) {
         return { action: 'allow' };
       }
@@ -225,28 +283,54 @@ function createWindow() {
     return { action: 'deny' };
   });
 
-  // 1. التحميل الفوري من النسخة المدمجة محلياً أولاً — لا شاشة بيضاء حتى مع الإنترنت الضعيف.
-  const distIndex = path.join(__dirname, '..', 'dist', 'index.html');
-  mainWindow.loadFile(distIndex).catch(() => mainWindow?.loadURL(SPLASH_HTML).catch(() => {}));
+  // عندما تُفتح نافذة منبثقة (OAuth popup) ويعود الرابط إلى 127.0.0.1 أو
+  // velox-ai-five.vercel.app أو supabase.co، تُحمل الجلسة في النافذة الرئيسية
+  // وتُغلق المنبثق تلقائياً.
+  let authPopup = null;
+  mainWindow.webContents.on('new-window', (event, url) => {
+    try {
+      const parsed = new URL(url);
+      const isReturn =
+        (parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1') ||
+        parsed.hostname === 'velox-ai-five.vercel.app' ||
+        parsed.hostname.endsWith('.supabase.co');
+      if (isReturn) {
+        event.preventDefault();
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadURL(url);
+        if (authPopup) { authPopup.close(); authPopup = null; }
+        return;
+      }
+    } catch {}
+    // نطاقات OAuth تُفتح كنافذة منبثقة داخل جلسة التطبيق.
+    event.preventDefault();
+    authPopup = new BrowserWindow({
+      width: 500,
+      height: 650,
+      show: true,
+      autoHideMenuBar: true,
+      webPreferences: { nodeIntegration: false, contextIsolation: true },
+    });
+    event.newGuest = authPopup;
+    authPopup.once('closed', () => { authPopup = null; });
+  });
 
-  // 2. في الخلفية: افحص السحابة عبر /api/chat في العملية الرئيسية بمهلة 8 ثوانٍ؛
-  //    إذا نجحت انتقل إلى السحابة وأزل شريط "وضع العمل المحلي"، وإلا ابق محلياً.
-  probeCloudConnectionAdvanced().then((ok) => {
-    if (!ok || !mainWindow || mainWindow.isDestroyed()) {
-      showLocalModeBanner();
-      return;
-    }
+  // 1. التحميل الفوري من الخادم المحلي على 127.0.0.1 — لا شاشة بيضاء حتى مع الإنترنت الضعيف.
+  const localUrl = `http://127.0.0.1:${localServerPort}`;
+  mainWindow.loadURL(localUrl).catch(() => mainWindow?.loadURL(SPLASH_HTML).catch(() => {}));
+
+  // 2. في الخلفية: افحص السحابة عبر Supabase/Vercel بمهلة 8 ثوانٍ؛ إذا نجحت انتقل إلى السحابة وأزل أي شريط تحذير.
+  probeCloudConnection().then((ok) => {
+    if (!ok || !mainWindow || mainWindow.isDestroyed()) return;
     mainWindow
       .loadURL(PROD_URL)
       .then(() => {
-        // إزالة شريط وضع العمل المحلي إن وجد بعد نجاح الاتصال بالسحابة.
         mainWindow?.webContents
           .executeJavaScript(
             `document.getElementById('velox-local-banner')?.remove();`
           )
           .catch(() => {});
       })
-      .catch(() => showLocalModeBanner());
+      .catch(() => {});
   });
 
   // شاشة خطأ عربية مع زر "إعادة المحاولة" عند أي تعثر — بدلاً من الإغلاق التلقائي للنافذة.
@@ -401,6 +485,8 @@ if (!gotTheLock) {
 
   app.whenReady().then(async () => {
     forwardAuthUrl(authUrlFromArgv(process.argv));
+    // خادم محلي على 127.0.0.1 يخدم dist/ مباشرة لحل Failed to fetch و Google Sign-In.
+    try { await startLocalServer(); } catch {}
     // HTTP cache for the default session (assets reused across launches).
     try {
       session.defaultSession.setCacheSize?.(268435456);
@@ -409,9 +495,7 @@ if (!gotTheLock) {
     try {
       await session.defaultSession.setProxy({ mode: 'system' });
     } catch {}
-    // توجيه طلبات /api/* إلى API المباشرة على Vercel (لضمان عملها من dist/ المحلي).
-    registerApiProxy();
-    // حقن رؤوس CORS لنطاق السحابة وتمكين طلبات OPTIONS المسبقة.
+    // حقن رؤوس CORS لنطاقات السحابة وتمكين طلبات OPTIONS المسبقة.
     registerCorsHeaders();
     // Clear stale HTTP/service-worker caches on every cold launch so the
     // new Solar interface (velox-v95) renders immediately, never an old shell.

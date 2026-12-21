@@ -18,13 +18,12 @@
     "publisherName": "Velox AI"
   },
   "nsis": {
-    "include": "desktop/installer.nsh",
-    "oneClick": false,
+    "oneClick": true,
     "perMachine": false,
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true,
     "shortcutName": "Velox AI",
-    "allowToChangeInstallationDirectory": true
+    "include": "desktop/installer.nsh"
   },
   "artifactName": "Velox AI Setup ${version}.exe"
 }
