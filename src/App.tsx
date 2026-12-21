@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { VeloxIcon, VeloxIcons } from './components/VeloxIcon';
 import type { VeloxIconType } from './components/VeloxIcon';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
+import { AgentTeamCard, type AgentTeamSection } from './components/AgentTeamCard';
 
 // Solar icon identity (see src/components/VeloxIcon.tsx): every legacy icon name
 // used below now resolves to its Solar geometric equivalent, so all call sites
@@ -2867,6 +2868,9 @@ export default function App() {
   const [imageSize, setImageSize] = useState<string>('square');
   const [imageModel, setImageModel] = useState<string>('auto');
   const [webSearch, setWebSearch] = useState<boolean>(() => safeStorageGet(WEB_SEARCH_KEY) !== '0');
+  const [agentTeam, setAgentTeam] = useState(false);
+  const [agentTeamOpen, setAgentTeamOpen] = useState(false);
+  const [agentTeamSections, setAgentTeamSections] = useState<AgentTeamSection[]>([]);
   const [enhancing, setEnhancing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -4255,7 +4259,7 @@ export default function App() {
 
   // ---------- Chat + image pipeline ----------
   const postChat = async (body: unknown, opts?: { timeoutMs?: number; retries?: number }) => {
-    const { ok, status, data } = await postJson<{ text?: string; intent?: string; error?: string }>(
+    const { ok, status, data } = await postJson<{ text?: string; intent?: string; error?: string; agentTeamSections?: AgentTeamSection[] }>(
       apiUrl('/api/chat'),
       body,
       opts,
@@ -4481,7 +4485,10 @@ export default function App() {
     };
   };
 
-  const requestChat = async (history: Message[], att: Attachment | null): Promise<string> => {
+  const requestChat = async (
+    history: Message[],
+    att: Attachment | null,
+  ): Promise<{ text: string; agentTeamSections: AgentTeamSection[] }> => {
     const messages = history.slice(-6).map((m) => ({ role: m.role, content: m.content }));
     const docText = att?.docText;
     if (docText && messages.length > 0) {
@@ -4497,13 +4504,17 @@ export default function App() {
           ? { mimeType: att.mimeType, data: att.base64, name: att.name }
           : undefined,
       webSearch,
+      agentTeam,
       settings: currentUser
         ? { tone: currentUser.settings.assistantTone, customInstructions: currentUser.settings.customInstructions, persona: activePersona.instruction }
         : undefined,
     });
     const reply = data && typeof data.text === 'string' ? data.text.trim() : '';
     if (!reply) throw new Error('لم يصل رد من الخادم. أعد المحاولة.');
-    return reply;
+    return {
+      text: reply,
+      agentTeamSections: Array.isArray(data?.agentTeamSections) ? data.agentTeamSections : [],
+    };
   };
 
   const appendMsg = (sessionId: string | null, msg: Message) => {
@@ -4546,7 +4557,11 @@ export default function App() {
         appendMsg(sessionId, botMsg);
         return botMsg.content;
       }
-      const reply = await requestChat(history, att);
+      const { text: reply, agentTeamSections: sections } = await requestChat(history, att);
+      if (agentTeam && sections.length > 0) {
+        setAgentTeamSections(sections);
+        setAgentTeamOpen(true);
+      }
       const botMsg: Message = {
         id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         role: 'assistant',
@@ -5699,16 +5714,28 @@ export default function App() {
                     <span className={`inline-flex transition-transform duration-200 ${attachMenuOpen ? 'rotate-45' : ''}`}><Icon icon={Plus} className="h-[22px] w-[22px]" /></span>
                   </button>
                   {!imageMode && (
-                    <button
-                      type="button"
-                      onClick={() => setWebSearch((v) => !v)}
-                      aria-pressed={webSearch}
-                      title={webSearch ? 'إيقاف البحث في الإنترنت' : 'تفعيل البحث في الإنترنت' }
-                      className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${webSearch ? 'border-[#38BDF8]/50 bg-[#2563EB]/25 text-[#7DD3FC]' : 'border-white/12 bg-white/[0.04] text-[var(--text-muted)] hover:bg-white/[0.08]'}`}
-                    >
-                      <span className={`h-1.5 w-1.5 rounded-full ${webSearch ? 'animate-pulse bg-[#38BDF8]' : 'bg-gray-500'}`} />
-                      <Icon icon={Globe} className="h-4 w-4" /> بحث الويب
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setWebSearch((v) => !v)}
+                        aria-pressed={webSearch}
+                        title={webSearch ? 'إيقاف البحث في الإنترنت' : 'تفعيل البحث في الإنترنت' }
+                        className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${webSearch ? 'border-[#38BDF8]/50 bg-[#2563EB]/25 text-[#7DD3FC]' : 'border-white/12 bg-white/[0.04] text-[var(--text-muted)] hover:bg-white/[0.08]'}`}
+                      >
+                        <span className={`h-1.5 w-1.5 rounded-full ${webSearch ? 'animate-pulse bg-[#38BDF8]' : 'bg-gray-500'}`} />
+                        <Icon icon={Globe} className="h-4 w-4" /> بحث الويب
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setAgentTeam(true); setAgentTeamOpen(true); }}
+                        aria-pressed={agentTeam}
+                        title={agentTeam ? 'إيقاف وضع فريق الوكلاء' : 'تفعيل فريق الوكلاء الذكي'}
+                        className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${agentTeam ? 'border-[#FBBF24]/50 bg-[#FBBF24]/20 text-[#FCD34D]' : 'border-white/12 bg-white/[0.04] text-[var(--text-muted)] hover:bg-white/[0.08]'}`}
+                      >
+                        <span className={`h-1.5 w-1.5 rounded-full ${agentTeam ? 'animate-pulse bg-[#FBBF24]' : 'bg-gray-500'}`} />
+                        <VeloxIcon icon={UserCircle} className="h-4 w-4" /> فريق الوكلاء
+                      </button>
+                    </>
                   )}
                   <button
                     onClick={() => setPromptLibOpen(true)}
@@ -5847,6 +5874,14 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {agentTeamOpen && (
+        <AgentTeamCard
+          sections={agentTeamSections}
+          open={agentTeamOpen}
+          onClose={() => setAgentTeamOpen(false)}
+        />
       )}
 
       {tasksOpen && <ScheduledTasksModal onClose={() => setTasksOpen(false)} />}

@@ -1,11 +1,13 @@
 import React, { useState } from "react";
 import { VeloxIcon, VeloxIcons } from './VeloxIcon';
+import { LiveCodeSandbox } from './LiveCodeSandbox';
 const ChartBar = VeloxIcons.Chart;
 const Check = VeloxIcons.Check;
 const Copy = VeloxIcons.Copy;
 const File = VeloxIcons.FileText;
 const Table = VeloxIcons.ListChecks;
 const IconChart = VeloxIcons.Chart;
+const Play = VeloxIcons.Play;
 
 interface MarkdownRendererProps {
   content: string;
@@ -18,6 +20,9 @@ interface CodeBlockProps {
 
 function CodeBlock({ language, code }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+
+  const isPreviewable = /^(html|svg|xml|javascript|js|jsx|ts|tsx|css)$/i.test(language ?? '');
 
   const handleCopyCode = async () => {
     try {
@@ -38,27 +43,42 @@ function CodeBlock({ language, code }: CodeBlockProps) {
         <span className="font-mono text-xs text-slate-400">
           {language || "code"}
         </span>
-        <button
-          type="button"
-          onClick={handleCopyCode}
-          className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/70"
-        >
-          {copied ? (
-            <>
-              <VeloxIcon icon={Check} className="h-3.5 w-3.5 text-[#38BDF8]" />
-              <span className="text-[#38BDF8]">Copied</span>
-            </>
-          ) : (
-            <>
-              <VeloxIcon icon={Copy} className="h-3.5 w-3.5" />
-              <span>Copy</span>
-            </>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={handleCopyCode}
+            className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/70"
+          >
+            {copied ? (
+              <>
+                <VeloxIcon icon={Check} className="h-3.5 w-3.5 text-[#38BDF8]" />
+                <span className="text-[#38BDF8]">Copied</span>
+              </>
+            ) : (
+              <>
+                <VeloxIcon icon={Copy} className="h-3.5 w-3.5" />
+                <span>Copy</span>
+              </>
+            )}
+          </button>
+          {isPreviewable && (
+            <button
+              type="button"
+              onClick={() => setPreviewOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/70"
+            >
+              <VeloxIcon icon={Play} className="h-3.5 w-3.5" />
+              <span>معاينة حية</span>
+            </button>
           )}
-        </button>
+        </div>
       </div>
       <pre className="overflow-x-auto p-4 font-mono text-[13px] leading-relaxed text-slate-200">
         <code>{code}</code>
       </pre>
+      {previewOpen && (
+        <LiveCodeSandbox code={code} language={language ?? 'html'} open={previewOpen} onClose={() => setPreviewOpen(false)} />
+      )}
     </div>
   );
 }

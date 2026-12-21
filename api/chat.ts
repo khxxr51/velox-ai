@@ -1534,6 +1534,98 @@ async function fetchWeather(city: string | null): Promise<string | null> {
   }
 }
 
+// ---------- Single-Pass Structured Multi-Agent Pipeline (agent team) ----------
+//
+// One Gemini call produces all four agent sections tagged with markdown headings.
+// The model is instructed to emit exactly these headings in order, so the client
+// can render them as four fold/unfold cards. No 4x quota consumption: a single
+// generation call serves all four agents.
+
+const AGENT_STAGES: Array<{ key: AgentTeamStageKey; titleAr: string; titleEn: string; role: string }> = [
+  { key: 'researcher', titleAr: 'الباحث', titleEn: 'Researcher', role: 'اجمع الحقائق والمصادر الموثوقة حول طلب المستخدم، وحدّد الفجوات والمعلومات الناقصة، ورجّح الاتجاهات المحتملة.' },
+  { key: 'architect', titleAr: 'المهندس المعماري', titleEn: 'Architect', role: 'صمّم الحل التقني بناءً على مخرجات الباحث: البنية، المكونات، واجهات العمل، والتقنيات المقترحة، مع تبرير كل قرار.' },
+  { key: 'executor', titleAr: 'المنفذ', titleEn: 'Executor', role: 'حوّل التصميم إلى خطوات تنفيذية ملموسة: أكواد جاهزة للنشر، أوامر، إعدادات، ومسار عمل خطوة بخطوة يمكن تنفيذه مباشرة.' },
+  { key: 'reviewer', titleAr: 'المدقق', titleEn: 'Reviewer', role: 'راجع مخرجات المنفذ والمهندس، وحدّد الثغرات والأخطاء المحتملة، واقترح التحسينات واعتمد الحل أو اطلب تعديله قبل النشر.' },
+];
+
+type AgentTeamStageKey = 'researcher' | 'architect' | 'executor' | 'reviewer';
+
+function agentTeamSystemInstruction(baseInstruction: string, question: string, liveContext: string): string {
+  const stages = AGENT_STAGES.map((s, i) => `## ${i + 1}- ${s.titleAr} (${s.titleEn})
+دورك: ${s.role}`).join('\n\n');
+
+  return `
+${baseInstruction}
+
+أنت الآن تعمل كفريق من أربعة وكلاء ذكيين متخصصين، ويجب أن تنتج مخرجات كل وكيل في تمريرة واحدة (single-pass) دون استدعاء النموذج أربع مرات.
+
+سؤال المستخدم:
+${question}
+
+${liveContext ? liveContext : ''}
+
+مخرجات 팀 العمل المطلوبة (أكتبها بالترتيب بالضبط، وكل قسم يبدأ بعنوانه الخاص):
+
+${stages}
+
+قواعد إلزامية:
+1. لا تتجاوز أي قسم، ولا تدمج قسمين في قسم واحد.
+2. ابدأ كل قسم بعنوانه بالشكل الموضح أعلاه (## الاسم (الإنجليزية)).
+3. اجب دائماً باللغة العربية، مع الحفاظ على المصطلحات التقنية باللغة الإنجليزية بين قوسين عند الحاجة.
+4. لا تضف مقدمة عامة قبل القسم الأول ولا خاتمة بعد القسم الرابع.
+5. أجب فقط بمحتوى الأقسام الأربعة المُعلَّمة أعلاه، ولا تضيف أي نصوص توضيحية خارجها.
+6. إذا لم تتوفر معلومات كافية لقسم ما، أكتب "غير متوفر" داخل ذلك القسم مع توضيح موجز للسبب.
+`;
+}
+
+function parseAgentSections(text: string): AgentTeamSection[] {
+  const sections: AgentTeamSection[] = [];
+  const stageByTitle: Record<string, AgentTeamStageKey> = {
+    الباحث: 'researcher',
+    'المهندس المعماري': 'architect',
+    المنفذ: 'executor',
+    المدقق: 'reviewer',
+  };
+
+  // Split on headings of the form "## N- TitleAr (TitleEn)" — tolerate whitespace variants.
+  const parts = text.split(/##\s*\d+\s*-\s*([^\n(]+)\s*\(([^)]+)\)/);
+  // parts[0] is preamble (ignore), then alternating [titleAr, body, titleAr, body, ...]
+  for (let i = 1; i + 1 < parts.length; i += 2) {
+    const rawTitle = parts[i].trim();
+    const body = (parts[i + 1] || '').trim();
+    const key = stageByTitle[rawTitle];
+    if (key && body.length > 0) {
+      sections.push({ stage: key, title: rawTitle, content: body });
+    }
+  }
+
+  // Fallback: if the tagged split failed, try simpler heading detection per known stage title.
+  if (sections.length === 0) {
+    const lines = text.split('\n');
+    let current: AgentTeamSection | null = null;
+    for (const line of lines) {
+      const match = /^##\s*\d+\s*-\s*([^\n(]+)\s*\(([^)]+)\)/.exec(line);
+      if (match) {
+        if (current) sections.push(current);
+        const key = stageByTitle[match[1].trim()];
+        if (key) current = { stage: key, title: match[1].trim(), content: '' };
+        else current = null;
+      } else if (current) {
+        current.content += (current.content ? '\n' : '') + line;
+      }
+    }
+    if (current) sections.push(current);
+  }
+
+  return sections;
+}
+
+interface AgentTeamSection {
+  stage: AgentTeamStageKey;
+  title: string;
+  content: string;
+}
+
 function buildLiveContext(
   results: FreeResult[],
   weather: string | null,
@@ -1765,6 +1857,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   const ai = new GoogleGenAI({ apiKey: GEMINI_KEYS[0] ?? '' });
 
   const webSearch = body.webSearch !== false;
+  const agentTeam = body.agentTeam === true;
 
   // Live weather is resolved before Gemini on every weather question (phone and laptop share this
   // server path) and injected as real numbers. Free web search runs in parallel for non-weather
@@ -1917,6 +2010,20 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
       });
       raw = result;
       groundedSources = [...groundedSources, ...extractSources(result as unknown as GroundingResponse)];
+    }
+
+    // Single-pass structured multi-agent pipeline: four tagged sections in one generation call.
+    if (agentTeam) {
+      const agentInstruction = agentTeamSystemInstruction(systemInstruction, question, liveContext);
+      const agentResult = await generateWithProviders(GEMINI_KEYS, GROQ_KEYS, CEREBRAS_KEYS, {
+        contents: buildContents(liveContext),
+        config: { systemInstruction: agentInstruction },
+      });
+      const sections = parseAgentSections(agentResult);
+      return res.status(200).json({
+        text: appendSources(agentResult, [...groundedSources, ...freeSources]),
+        agentTeamSections: sections,
+      });
     }
 
     if (!raw.trim()) {
