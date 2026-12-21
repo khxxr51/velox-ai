@@ -5,15 +5,17 @@ import './index.css';
 
 // Global safety net: any unexpected render error shows a themed Arabic screen with a safe
 // reload instead of a white page. Reload never touches localStorage, so chats stay intact.
-class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
-  state = { hasError: false };
+class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; error: string | null }> {
+  state = { hasError: false, error: null };
 
   static getDerivedStateFromError() {
     return { hasError: true };
   }
 
   componentDidCatch(error: unknown) {
+    const message = error instanceof Error ? error.message : String(error ?? 'Unknown error');
     console.error('[velox] uncaught UI error', error);
+    this.setState({ error: message });
   }
 
   render() {
@@ -82,6 +84,11 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
           >
             إعادة تحميل آمنة
           </button>
+          {this.state.error && (
+            <p style={{ margin: '14px 0 0', fontSize: '11px', lineHeight: 1.5, color: '#9ca3af', wordBreak: 'break-word' }}>
+              {this.state.error}
+            </p>
+          )}
         </div>
       </div>
     );

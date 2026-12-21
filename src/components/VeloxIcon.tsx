@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 
 export const VeloxIcons = {
-  Refresh: 'refresh', Undo: 'undo', Restart: 'restart', ArrowDown: 'arrowDown',
+  Refresh: 'refresh', Undo: 'undo', Restart: 'restart', ArrowDown: 'arrowDown', ArrowUp: 'arrowUp',
   ArrowUpRight: 'arrowUpRight', Bell: 'bell', BellOff: 'bellOff', Book: 'book',
   BookOpen: 'bookOpen', CalendarCheck: 'calendarCheck', Camera: 'camera', Chart: 'chart',
   Check: 'check', CheckCircle: 'checkCircle', Code: 'code', Copy: 'copy', Download: 'download',
@@ -31,6 +31,7 @@ const PATHS: Record<VeloxIconType, ReactNode> = {
   undo: <><path d="M9 14 4 9l5-5" stroke={GLASS_TINT} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" fill="none" /><path d="M4 9h9a7 7 0 0 1 0 14h-3" stroke={GLASS_TINT} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" fill="none" /></>,
   restart: <><path d="M21 12a9 9 0 1 1-2.64-6.36" stroke={GLASS_TINT} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" fill="none" /><path d="M21 3v6h-6" stroke={GLASS_TINT} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" fill="none" /><circle cx="12" cy="12" r="1.6" fill={GLASS_TINT} stroke="none" /></>,
   arrowDown: <><path d="M12 4v15" stroke={GLASS_TINT} strokeWidth="2.4" strokeLinecap="round" fill="none" /><path d="M6 13l6 6 6-6" stroke={GLASS_TINT} strokeWidth="2.4" strokeLinecap="round" fill="none" /></>,
+  arrowUp: <><path d="M12 20v-15" stroke={GLASS_TINT} strokeWidth="2.4" strokeLinecap="round" fill="none" /><path d="M6 11l6-6 6 6" stroke={GLASS_TINT} strokeWidth="2.4" strokeLinecap="round" fill="none" /></>,
   arrowUpRight: <><path d="M7 17 17 7" stroke={GLASS_TINT} strokeWidth="2.4" strokeLinecap="round" fill="none" /><path d="M9 7h8v8" stroke={GLASS_TINT} strokeWidth="2.4" strokeLinecap="round" fill="none" /></>,
   bell: <><path d="M6 16v-5a6 6 0 1 1 12 0v5l1.5 3h-15L6 16Z" fill="none" stroke={GLASS_TINT} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /><path d="M10 21a2.2 2.2 0 0 0 4 0" stroke={GLASS_ACCENT} strokeWidth="2.2" strokeLinecap="round" fill="none" /></>,
   bellOff: <><path d="M6 16v-5a6 6 0 1 1 12 0v5l1.5 3h-15L6 16Z" fill="none" stroke={GLASS_TINT} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /><path d="M10 21a2.2 2.2 0 0 0 4 0" stroke={GLASS_ACCENT} strokeWidth="2.2" strokeLinecap="round" fill="none" /><path d="M4 4l16 16" stroke={GLASS_TINT} strokeWidth="2.4" strokeLinecap="round" fill="none" /></>,
