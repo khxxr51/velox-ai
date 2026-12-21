@@ -18,6 +18,7 @@ import {
   bearerToken, verifyTokenUser, globalRateLimit, rateKey,
   TOKEN_EXPIRY_SECONDS,
 } from './_lib/supabase-helpers.js';
+import { getKeyPoolStatus } from './_lib/keyPool.js';
 
 export const GUARDIAN_INCIDENTS_LIMIT = 30;
 export const GUARDIAN_RATE_MAX = 60;
@@ -356,6 +357,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       health,
       incidents,
       hotConfig,
+      keyPoolStatus: getKeyPoolStatus(),
       generatedAt: new Date().toISOString(),
     });
   }

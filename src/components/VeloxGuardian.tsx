@@ -21,6 +21,7 @@ export interface GuardianHealth {
   openIncidents: number;
   failoverActive: boolean;
   lastChecked: string | null;
+  keyPoolStatus?: Record<string, { total: number; active: number; cooldown: number }>;
 }
 
 export interface GuardianSnapshot {

@@ -5,6 +5,7 @@
 // every path answers JSON, and the whole handler is wrapped in one try/catch.
 
 import { createHash } from 'node:crypto';
+import { getAvailableKeys, getNextKey, markKeyCooldown } from './_lib/keyPool.js';
 
 const CF_API_BASE = 'https://api.cloudflare.com/client/v4/accounts';
 const GEN_MODEL = '@cf/black-forest-labs/flux-1-schnell';
@@ -461,6 +462,10 @@ function toUpstreamError(error: unknown): UpstreamError {
   return new UpstreamError(502, 'فشل التوليد من Cloudflare');
 }
 
+function shouldCooldown(error: UpstreamError): boolean {
+  return error.status === 429 || error.status === 502 || error.status === 503;
+}
+
 // Provider error bodies may contain endpoint names, account ids or schema details. Only our
 // own Arabic messages are surfaced; everything else is logged server-side and replaced with
 // a stable Arabic notice that still names the operation and status, so a failure is
@@ -552,12 +557,14 @@ async function rotateAccounts(
   label: string,
 ): Promise<string> {
   let lastError: UpstreamError | null = null;
-  for (const account of accounts) {
+  for (let index = 0; index < accounts.length; index++) {
+    const account = accounts[index];
     if (deadline - Date.now() < 1_500) break;
     try {
       return await attempt(account);
     } catch (error) {
       lastError = toUpstreamError(error);
+      if (shouldCooldown(lastError)) markKeyCooldown('cloudflare', index);
       const id = account.accountId.slice(0, 6);
       console.warn(`[api/image] ${label} failed on account ${id}…: ${lastError.message.slice(0, 160)}`);
     }
@@ -577,7 +584,8 @@ async function generateWithGemini(
   height: number,
   source?: { bytes: Buffer; mime: RasterMime } | null,
 ): Promise<string> {
-  const key = readEnv('GEMINI_API_KEY');
+  const keys = getAvailableKeys('gemini', readEnv('GEMINI_API_KEY') ? [readEnv('GEMINI_API_KEY')] : []);
+  const key = keys.length ? keys[0] : getNextKey('gemini');
   if (!key) throw new UpstreamError(403, 'مفتاح Gemini غير مهيأ');
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_IMAGE_MODEL}:generateContent?key=${encodeURIComponent(key)}`;
   // Nano Banana edits through the same endpoint: text part + inlineData image part.
@@ -602,7 +610,12 @@ async function generateWithGemini(
   });
   if (!response.ok) {
     const text = await response.text().catch(() => '');
-    throw new UpstreamError(response.status || 502, text.slice(0, 300) || `HTTP ${response.status}`);
+    const status = response.status || 502;
+    if (status === 429 || status === 502 || status === 503) {
+      const index = keys.indexOf(key);
+      if (index >= 0) markKeyCooldown('gemini', index);
+    }
+    throw new UpstreamError(status, text.slice(0, 300) || `HTTP ${response.status}`);
   }
   const data = (await response.json().catch(() => null)) as
     | { candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { mimeType?: string; data?: string }; text?: string }> } }> }

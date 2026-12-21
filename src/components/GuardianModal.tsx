@@ -145,6 +145,12 @@ export function GuardianModal({ authAccessToken, onClose, reduceMotion }: Guardi
                 <span>حوادث مفتوحة: {health.openIncidents}</span>
                 <span>إصدار الكاش: {health.cachedConfigVersion || '—'}</span>
                 <span>التحوّل التلقائي: {health.failoverActive ? 'مفعّل' : 'معطّل'}</span>
+                {health.keyPoolStatus && (
+                  <>
+                    <span>المفاتيح النشطة: {Object.values(health.keyPoolStatus).reduce((s, p) => s + p.active, 0)}</span>
+                    <span>المجمّد: {Object.values(health.keyPoolStatus).reduce((s, p) => s + p.cooldown, 0)}</span>
+                  </>
+                )}
               </div>
             </div>
           )}

@@ -3009,12 +3009,12 @@ check(
 );
 
 const publicSw = (await readIfExists('public/sw.js')) || '';
-check("public/sw.js cache name is 'velox-v100'", /CACHE_NAME\s*=\s*'velox-v100'/.test(publicSw));
+check("public/sw.js cache name is 'velox-v101'", /CACHE_NAME\s*=\s*'velox-v101'/.test(publicSw));
 
 const androidSwPath = 'android/app/src/main/assets/public/sw.js';
 const androidSw = await readIfExists(androidSwPath);
 if (androidSw !== null) {
-  check('android web assets match public/sw.js cache version (velox-v100)', /CACHE_NAME\s*=\s*'velox-v100'/.test(androidSw));
+  check('android web assets match public/sw.js cache version (velox-v101)', /CACHE_NAME\s*=\s*'velox-v101'/.test(androidSw));
 } else {
   skipCount++;
   console.log('SKIP  Android web assets not present in this checkout (android assets/public/sw.js missing).');

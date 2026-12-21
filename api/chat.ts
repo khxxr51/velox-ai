@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { request as httpsRequest } from 'node:https';
 import { request as httpRequest } from 'node:http';
 import type { GoogleGenAI } from '@google/genai';
+import { getAvailableKeys, getNextKey, markKeyCooldown } from './_lib/keyPool.js';
 
 // No relative imports on purpose: Vercel runs this file as native ESM (package.json type=module),
 // and extensionless helper imports crash the function at load (FUNCTION_INVOCATION_FAILED).
@@ -418,7 +419,8 @@ async function generateStable(
   let lastError: unknown = null;
   // Smart Failover: 遍历所有可用密钥，每个密钥尝试全部模型；429/临时错误立即
   // 切换下一密钥，永不在返回任何错误前耗尽列表。
-  for (const apiKey of apiKeys) {
+  for (let apiKeyIndex = 0; apiKeyIndex < apiKeys.length; apiKeyIndex++) {
+    const apiKey = apiKeys[apiKeyIndex];
     if (!apiKey) continue;
     let GenAI: GenAIClass;
     try {
@@ -442,6 +444,7 @@ async function generateStable(
           return extractText(result);
         } catch (error) {
           lastError = error;
+          if (shouldTryFallback(error)) markKeyCooldown('gemini', apiKeyIndex);
           if (useTools) {
             // Google Search grounding depends on the tiny free googleSearch quota and fails with
             // 429/400/503 even when the request itself is valid. It is attempted on the first model
@@ -532,7 +535,11 @@ async function generateGroq(apiKeys: string[], params: GenerateParams, timeoutMs
       return await fetchOpenAICompatible('https://api.groq.com/openai/v1', apiKey, 'llama-3.1-8b-instant', messages, timeoutMs);
     } catch (error) {
       lastError = error;
-      if (shouldTryFallback(error)) continue;
+      if (shouldTryFallback(error)) {
+        const index = apiKeys.indexOf(apiKey);
+        if (index >= 0) markKeyCooldown('groq', index);
+        continue;
+      }
       throw error;
     }
   }
@@ -548,7 +555,11 @@ async function generateCerebras(apiKeys: string[], params: GenerateParams, timeo
       return await fetchOpenAICompatible('https://api.cerebras.ai/v1', apiKey, 'llama-3.1-8b', messages, timeoutMs);
     } catch (error) {
       lastError = error;
-      if (shouldTryFallback(error)) continue;
+      if (shouldTryFallback(error)) {
+        const index = apiKeys.indexOf(apiKey);
+        if (index >= 0) markKeyCooldown('cerebras', index);
+        continue;
+      }
       throw error;
     }
   }
@@ -566,7 +577,8 @@ async function generateWithProviders(
   let lastError: unknown = null;
   if (geminiKeys.length) {
     try {
-      return await generateStable(geminiKeys, params);
+      const available = getAvailableKeys('gemini', geminiKeys);
+      return await generateStable(available.length ? available : geminiKeys, params);
     } catch (error) {
       lastError = error;
       console.warn(`[api/chat] Gemini all keys failed (${describeError(error)}), failing over to GROQ/CEREBRAS`);
@@ -574,7 +586,8 @@ async function generateWithProviders(
   }
   if (groqKeys.length) {
     try {
-      return await generateGroq(groqKeys, params);
+      const available = getAvailableKeys('groq', groqKeys);
+      return await generateGroq(available.length ? available : groqKeys, params);
     } catch (error) {
       lastError = error;
       console.warn(`[api/chat] GROQ all keys failed (${describeError(error)}), failing over to CEREBRAS`);
@@ -582,7 +595,8 @@ async function generateWithProviders(
   }
   if (cerebrasKeys.length) {
     try {
-      return await generateCerebras(cerebrasKeys, params);
+      const available = getAvailableKeys('cerebras', cerebrasKeys);
+      return await generateCerebras(available.length ? available : cerebrasKeys, params);
     } catch (error) {
       lastError = error;
     }
