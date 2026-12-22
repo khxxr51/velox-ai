@@ -4,6 +4,7 @@ import { VeloxIcon, VeloxIcons } from './components/VeloxIcon';
 import type { VeloxIconType } from './components/VeloxIcon';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
 import { AgentTeamCard, type AgentTeamSection } from './components/AgentTeamCard';
+import { TutorInteractiveCard } from './components/TutorInteractiveCard';
 
 // Solar icon identity (see src/components/VeloxIcon.tsx): every legacy icon name
 // used below now resolves to its Solar geometric equivalent, so all call sites
@@ -3093,6 +3094,11 @@ export default function App() {
   const [agentTeam, setAgentTeam] = useState(false);
   const [agentTeamOpen, setAgentTeamOpen] = useState(false);
   const [agentTeamSections, setAgentTeamSections] = useState<AgentTeamSection[]>([]);
+  const [tutorMode, setTutorMode] = useState(false);
+  const [tutorOpen, setTutorOpen] = useState(false);
+  const [tutorFlashcards, setTutorFlashcards] = useState<{ q: string; a: string }[]>([]);
+  const [tutorQuiz, setTutorQuiz] = useState<{ q: string; options: string[]; answerIndex: number }[]>([]);
+  const [tutorQuizAnswers, setTutorQuizAnswers] = useState<number[]>([]);
   const [enhancing, setEnhancing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
@@ -4498,7 +4504,7 @@ export default function App() {
   const postChat = async (
     body: unknown,
     opts?: { timeoutMs?: number; retries?: number },
-  ): Promise<{ text?: string; intent?: string; error?: string; agentTeamSections?: AgentTeamSection[] }> => {
+  ): Promise<{ text?: string; intent?: string; error?: string; agentTeamSections?: AgentTeamSection[]; tutorFlashcards?: { q: string; a: string }[]; tutorQuiz?: { q: string; options: string[]; answerIndex: number }[] }> => {
     const result = await postJson<{
       text?: string;
       intent?: string;
@@ -4748,7 +4754,7 @@ export default function App() {
   const requestChat = async (
     history: Message[],
     att: Attachment | null,
-  ): Promise<{ text: string; agentTeamSections: AgentTeamSection[] }> => {
+  ): Promise<{ text: string; agentTeamSections: AgentTeamSection[]; tutorFlashcards: { q: string; a: string }[]; tutorQuiz: { q: string; options: string[]; answerIndex: number }[] }> => {
     const messages = history.slice(-6).map((m) => ({ role: m.role, content: m.content }));
     const docText = att?.docText;
     if (docText && messages.length > 0) {
@@ -4765,6 +4771,7 @@ export default function App() {
           : undefined,
       webSearch,
       agentTeam,
+      tutorMode,
       settings: currentUser
         ? { tone: currentUser.settings.assistantTone, customInstructions: currentUser.settings.customInstructions, persona: activePersona.instruction }
         : undefined,
@@ -4778,7 +4785,13 @@ export default function App() {
           (s) => s && typeof s.stage === 'string' && typeof s.title === 'string' && typeof s.content === 'string',
         )
       : [];
-    return { text: reply, agentTeamSections: sections };
+    const cards = Array.isArray(data?.tutorFlashcards)
+      ? data.tutorFlashcards.filter((c) => c && typeof c.q === 'string' && typeof c.a === 'string')
+      : [];
+    const quiz = Array.isArray(data?.tutorQuiz)
+      ? data.tutorQuiz.filter((q) => q && typeof q.q === 'string' && Array.isArray(q.options) && typeof q.answerIndex === 'number')
+      : [];
+    return { text: reply, agentTeamSections: sections, tutorFlashcards: cards, tutorQuiz: quiz };
   };
 
   const appendMsg = (sessionId: string | null, msg: Message) => {
@@ -4821,10 +4834,16 @@ export default function App() {
         appendMsg(sessionId, botMsg);
         return botMsg.content;
       }
-      const { text: reply, agentTeamSections: sections } = await requestChat(history, att);
+      const { text: reply, agentTeamSections: sections, tutorFlashcards: cards, tutorQuiz: quiz } = await requestChat(history, att);
       if (agentTeam && sections.length > 0) {
         setAgentTeamSections(sections);
         setAgentTeamOpen(true);
+      }
+      if (tutorMode) {
+        setTutorFlashcards(cards);
+        setTutorQuiz(quiz);
+        setTutorQuizAnswers(quiz.map(() => -1));
+        setTutorOpen(true);
       }
       const botMsg: Message = {
         id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -5999,6 +6018,16 @@ export default function App() {
                         <span className={`h-1.5 w-1.5 rounded-full ${agentTeam ? 'animate-pulse bg-[#FBBF24]' : 'bg-gray-500'}`} />
                         <VeloxIcon icon={UserCircle} className="h-4 w-4" /> فريق الوكلاء
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => { setTutorMode(true); setTutorOpen(true); }}
+                        aria-pressed={tutorMode}
+                        title={tutorMode ? 'إيقاف وضع المدرس الذكي التفاعلي' : 'تفعيل المدرس الذكي التفاعلي'}
+                        className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${tutorMode ? 'border-[#38BDF8]/50 bg-[#2563EB]/20 text-[#7DD3FC]' : 'border-white/12 bg-white/[0.04] text-[var(--text-muted)] hover:bg-white/[0.08]'}`}
+                      >
+                        <span className={`h-1.5 w-1.5 rounded-full ${tutorMode ? 'animate-pulse bg-[#38BDF8]' : 'bg-gray-500'}`} />
+                        <VeloxIcon icon={GraduationCap} className="h-4 w-4" /> المدرس الذكي
+                      </button>
                     </>
                   )}
                   <button
@@ -6145,6 +6174,15 @@ export default function App() {
           sections={agentTeamSections}
           open={agentTeamOpen}
           onClose={() => setAgentTeamOpen(false)}
+        />
+      )}
+
+      {tutorOpen && (
+        <TutorInteractiveCard
+          flashcards={tutorFlashcards}
+          quiz={tutorQuiz}
+          open={tutorOpen}
+          onClose={() => setTutorOpen(false)}
         />
       )}
 

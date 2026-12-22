@@ -61,12 +61,12 @@ function AgentTeamStage({ section, active }: { section: AgentTeamSection; active
             <VeloxIcon
               icon={
                 section.stage === 'researcher'
-                  ? 'Globe'
+                  ? 'globe'
                   : section.stage === 'architect'
-                    ? 'Palette'
+                    ? 'palette'
                     : section.stage === 'executor'
-                      ? 'Play'
-                      : 'Shield'
+                      ? 'play'
+                      : 'shield'
               }
               className="h-4 w-4"
             />
@@ -76,7 +76,7 @@ function AgentTeamStage({ section, active }: { section: AgentTeamSection; active
             <div className="text-[10px] text-[var(--text-dim)] uppercase tracking-wider">{style.en}</div>
           </div>
         </div>
-        <VeloxIcon icon={open ? 'ArrowUp' : 'ArrowDown'} className="h-4 w-4 text-[var(--text-dim)] transition-transform duration-200" />
+        <VeloxIcon icon={open ? 'arrowUp' : 'arrowDown'} className="h-4 w-4 text-[var(--text-dim)] transition-transform duration-200" />
       </button>
 
       {open && (
@@ -114,19 +114,19 @@ export function AgentTeamCard({ sections, open, onClose }: AgentTeamCardProps) {
       >
         <div className="flex items-center justify-between border-b border-[var(--border-color)] px-6 py-4">
           <h2 className="flex items-center gap-2 text-base font-bold">
-            <VeloxIcon icon="UserCircle" className="h-5 w-5 text-[#38BDF8]" />
+            <VeloxIcon icon="userCircle" className="h-5 w-5 text-[#38BDF8]" />
             فريق الوكلاء الذكي
           </h2>
           <button onClick={onClose} className="rounded p-1.5 text-[var(--text-dim)] hover:text-[var(--text-strong)]">
-            <VeloxIcon icon="X" className="h-5 w-5" />
+            <VeloxIcon icon="x" className="h-5 w-5" />
           </button>
         </div>
         <div className="overflow-y-auto p-6 md:p-8 space-y-4">
           <p className="text-sm text-[var(--text-dim)] leading-relaxed">
             رد منظم من أربعة وكلاء متخصصين في تمريرة واحدة — دون استنزاف الحصة أربع مرات.
           </p>
-          {sectionList.map((section) => (
-            <AgentTeamStage key={section.stage} section={section} />
+          {sectionList.map((section, i) => (
+            <AgentTeamStage key={section.stage} section={section} active={i === 0} />
           ))}
         </div>
       </div>

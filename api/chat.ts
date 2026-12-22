@@ -1626,6 +1626,95 @@ interface AgentTeamSection {
   content: string;
 }
 
+interface TutorFlashcard { q: string; a: string; }
+interface TutorQuizQuestion { q: string; options: string[]; answerIndex: number; }
+
+function tutorSystemInstruction(source: string, liveContext: string): string {
+  return `
+أنت مدرس ذكي تفاعلي. مهمتك شرح مفهوم أو موضوع للمتعلم بطريقة مبسطة وواضحة، ثم إعداده لاختبار تفاعلي قصير.
+
+الموضوع:
+${source}
+
+${liveContext ? liveContext : ''}
+
+أجب دائماً باللغة العربية، مع الحفاظ على المصطلحات التقنية باللغة الإنجليزية بين قوسين عند الحاجة.
+إنتاج مخرجاتك بالترتيب الدقيق التالي، وكل قسم يبدأ بعنوانه الخاص:
+
+## الشرح (Explanation)
+شرح الموضوع بلغة مبسطة تتناسب مع متعلم مبتدئ، مع أمثلة عملية وتوضيح للأفكار الرئيسية. اجعل الشرح موجزاً ومفيداً.
+
+## بطاقات المراجعة (Flashcards)
+أنجز بالضبط 5 بطاقات مراجعة، كل بطاقة على سطر واحد بالصيغة:
+س: السؤال
+ج: الإجابة
+
+## الاختبار السريع (Quiz)
+أنجز بالضبط 4 أسئلة اختيار من متعدد، كل سؤال بالصيغة:
+س: سؤال السؤال
+أ) الخيار الأول
+ب) الخيار الثاني
+ج) الخيار الثالث
+د) الخيار الرابع
+الإجابة: الحرف الصحيح (أ/ب/ج/د)
+
+قواعد إلزامية:
+1. لا تتجاوز أي قسم ولا تدمج قسمين في قسم واحد.
+2. ابدأ كل قسم بعنوانه بالشكل الموضح أعلاه.
+3. لا تضف مقدمة قبل القسم الأول ولا خاتمة بعد القسم الأخير.
+4. الإجابة على الاختبار يجب أن تكون حرفاً واحداً فقط (أ/ب/ج/د).
+5. إذا لم تتوفر معلومات كافية، أكتب "غير متوفر" داخل القسم المتعلق مع توضيح موجز.
+`;
+}
+
+function parseTutorFlashcards(text: string): TutorFlashcard[] {
+  const cards: TutorFlashcard[] = [];
+  const flashcardSection = text.split(/##\s*بطاقات المراجعة\s*\(Flashcards\)/i)?.[1];
+  if (!flashcardSection) return cards;
+  const quizSplit = flashcardSection.split(/##\s*الاختبار السريع\s*\(Quiz\)/i);
+  const flashcardBlock = quizSplit[0];
+  for (const line of flashcardBlock.split('\n')) {
+    const trimmed = line.trim();
+    const qMatch = trimmed.match(/^س[:：]\s*(.+)$/);
+    const aMatch = trimmed.match(/^ج[:：]\s*(.+)$/);
+    if (qMatch && aMatch) {
+      cards.push({ q: qMatch[1].trim(), a: aMatch[1].trim() });
+    }
+  }
+  return cards.slice(0, 5);
+}
+
+function parseTutorQuiz(text: string): TutorQuizQuestion[] {
+  const questions: TutorQuizQuestion[] = [];
+  const quizSection = text.split(/##\s*الاختبار السريع\s*\(Quiz\)/i)?.[1];
+  if (!quizSection) return questions;
+  const block = quizSection.trim();
+  const answerMap: Record<string, number> = { أ: 0, ب: 1, ج: 2, د: 3 };
+  let current: { q: string; options: string[] } | null = null;
+  let pendingAnswer: string | null = null;
+  for (const line of block.split('\n')) {
+    const trimmed = line.trim();
+    const qMatch = trimmed.match(/^س[:：]\s*(.+)$/i);
+    const optMatch = trimmed.match(/^[أبجد]\)\s*(.+)$/);
+    const ansMatch = trimmed.match(/^الإجابة[:：]\s*([أبجد])$/i);
+    if (qMatch) {
+      if (current && pendingAnswer !== null) {
+        questions.push({ q: current.q, options: current.options, answerIndex: answerMap[pendingAnswer] ?? 0 });
+      }
+      current = { q: qMatch[1].trim(), options: [] };
+      pendingAnswer = null;
+    } else if (optMatch && current) {
+      current.options.push(optMatch[1].trim());
+    } else if (ansMatch && current) {
+      pendingAnswer = ansMatch[1].toString();
+    }
+  }
+  if (current && pendingAnswer !== null) {
+    questions.push({ q: current.q, options: current.options, answerIndex: answerMap[pendingAnswer] ?? 0 });
+  }
+  return questions.slice(0, 4);
+}
+
 function buildLiveContext(
   results: FreeResult[],
   weather: string | null,
@@ -2024,6 +2113,34 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
         text: appendSources(agentResult, [...groundedSources, ...freeSources]),
         agentTeamSections: sections,
       });
+    }
+
+    // Single-pass tutor mode: one Gemini call produces a concise explanation,
+    // five flashcards (Q&A pairs) and four multiple-choice quiz questions.
+    if (body.tutorMode === true) {
+      const source = typeof body.text === 'string' ? cleanText(body.text).slice(0, 2000) : '';
+      if (!source) {
+        return res.status(400).json({ error: 'يرجى إرسال الموضوع المطلوب شرحه والتدرب عليه.' });
+      }
+      try {
+        const tutorResult = await generateWithProviders(GEMINI_KEYS, GROQ_KEYS, CEREBRAS_KEYS, {
+          contents: `الموضوع: ${source}\n${liveContext ? '\n[سياق حي مرفق]\n' + liveContext : ''}`,
+          config: {
+            systemInstruction: tutorSystemInstruction(source, liveContext),
+          },
+        });
+        const flashcards = parseTutorFlashcards(tutorResult);
+        const quiz = parseTutorQuiz(tutorResult);
+        return res.status(200).json({
+          text: appendSources(tutorResult, [...groundedSources, ...freeSources]),
+          tutorFlashcards: flashcards,
+          tutorQuiz: quiz,
+        });
+      } catch (error) {
+        dedupeRelease(userId, body);
+        const mapped = mapError(error);
+        return res.status(mapped.status).json({ error: mapped.message });
+      }
     }
 
     if (!raw.trim()) {

@@ -104,7 +104,7 @@ export function LiveCodeSandbox({ code, language, open, onClose }: LiveCodeSandb
               title="إغلاق"
               className="rounded p-1.5 text-[var(--text-dim)] hover:text-[var(--text-strong)]"
             >
-              <VeloxIcon icon="X" className="h-5 w-5" />
+              <VeloxIcon icon="x" className="h-5 w-5" />
             </button>
           </div>
         </div>
