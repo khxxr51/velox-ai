@@ -16,7 +16,7 @@
   "win": {
     "target": "nsis",
     "icon": "desktop/velox-real.ico",
-    "signAndEditExecutable": false,
+    "signAndEditExecutable": true,
     "requestedExecutionLevel": "asInvoker",
     "publisherName": "Velox AI"
   },
