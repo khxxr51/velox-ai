@@ -485,6 +485,74 @@ function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const STARTUP_GRACE_MS = 1000;
+const AUTH_REQUIRED_MESSAGE = 'يرجى تسجيل الدخول بحسابك للمتابعة';
+const AUTH_REQUIRED_AR = /يجب\s*تسجيل\s*الدخول|access\s*token|انتهت\s*الجلسة|unauthorized/i;
+
+// Session recovery for /api calls. Reads the persisted session through the same
+// cache the rest of the app uses and refreshes with a bounded budget when the
+// token is missing or near expiry (<=60s) so the request is never sent stale.
+// Module-level refresh used by helpers outside the component. It re-reads the
+// sealed session with the current PIN and refreshes through the auth proxy,
+// keeping the shared token in lockstep with storage.
+let refreshAuthSessionModule: ((pin: string, timeoutMs: number) => Promise<boolean>) | null = null;
+
+function setRefreshAuthSessionHook(hook: (pin: string, timeoutMs: number) => Promise<boolean>): void {
+  refreshAuthSessionModule = hook;
+}
+
+async function ensureFreshAccessToken(pin: string): Promise<string | null> {
+  const stored = await readStoredSession(pin);
+  if (!stored) return null;
+  if (stored.access_token && sessionExpiresMs(stored.access_token) - Date.now() > 60_000) {
+    authAccessToken = stored.access_token;
+    return stored.access_token;
+  }
+  // Near expiry: refresh through the auth proxy, then fall back to the
+  // in-memory token so a slow network never blocks the request.
+  const hook = refreshAuthSessionModule;
+  if (hook) await hook(pin, 10_000);
+  const after = await readStoredSession(pin);
+  return after?.access_token ?? authAccessToken;
+}
+
+// Returns the token to send, or null when there is no usable session at all.
+async function getRequestToken(pin: string): Promise<string | null> {
+  if (authAccessToken && sessionExpiresMs(authAccessToken) - Date.now() > 60_000) return authAccessToken;
+  return ensureFreshAccessToken(pin);
+}
+
+function sessionExpiresMs(token: string | null): number {
+  if (!token) return 0;
+  const parts = token.split('.');
+  if (parts.length !== 3) return 0;
+  try {
+    const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return typeof payload.exp === 'number' ? payload.exp * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function authRequiredError(detail?: string): Error {
+  return new Error(
+    `${AUTH_REQUIRED_MESSAGE}${detail && detail !== AUTH_REQUIRED_MESSAGE ? ` (${detail})` : ''}`,
+  );
+}
+
+function isAuthRequired(status: number, data: unknown): boolean {
+  if (status === 401 || status === 403) return true;
+  if (status === 419) return true;
+  if (data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string') {
+    return AUTH_REQUIRED_AR.test((data as { error: string }).error);
+  }
+  return false;
+}
+
+async function getPinForRequest(): Promise<string> {
+  return activeVaultPin;
+}
+
 function friendlyStatusMessage(status: number): string {
   if (status === 429) return 'الخادم مشغول حالياً بسبب كثرة الطلبات. انتظر لحظات ثم أعد المحاولة.';
   if (status === 413) return 'حجم الصورة أو الطلب كبير جداً. جرّب ملفاً أصغر.';
@@ -494,26 +562,27 @@ function friendlyStatusMessage(status: number): string {
   return `تعذّر إكمال الطلب الآن (HTTP ${status}). أعد المحاولة.`;
 }
 
-type JsonResponse<T> = { ok: boolean; status: number; data: T | null };
+type JsonResponse<T> = { ok: boolean; status: number; data: T | null; token: string | null };
 
 // POSTs JSON with an AbortController timeout and up to two smart retries on transient
 // failures (network drop, 429/502/503/504) before surfacing a friendly Arabic message.
+// `getToken` is awaited before every attempt so the header always carries a live token
+// (refreshed in background, never blocking the first paint). On a 401 it re-resolves once
+// and retries before returning the failure, so a single expiry never reaches the user.
 async function postJson<T>(
   url: string,
   body: unknown,
-  opts?: { timeoutMs?: number; retries?: number },
+  opts?: { timeoutMs?: number; retries?: number; getToken?: (pin: string) => Promise<string | null> },
 ): Promise<JsonResponse<T>> {
   const timeoutMs = opts?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const retries = opts?.retries ?? 2;
+  const getToken = opts?.getToken;
   // Fail immediately when the device is offline instead of burning the retry budget.
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     throw new Error('لا يوجد اتصال بالإنترنت الآن. تحقّق من الشبكة ثم أعد المحاولة.');
   }
-  let lastError: unknown = null;
-  let lastStatus: number | null = null;
-  let lastData: unknown = null;
 
-  for (let attempt = 0; attempt <= retries; attempt++) {
+  const send = async (token: string | null, attempt: number) => {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -523,7 +592,7 @@ async function postJson<T>(
           'Content-Type': 'application/json',
           // The server accepts only a Supabase-verified Bearer token; there is no static
           // client header that can bypass authentication.
-          ...(authAccessToken ? { Authorization: `Bearer ${authAccessToken}` } : {}),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify(body),
         signal: controller.signal,
@@ -539,31 +608,58 @@ async function postJson<T>(
         if (controller.signal.aborted) throw parseError;
       }
       if (!res.ok) {
-        lastStatus = res.status;
-        lastData = data;
         if (RETRYABLE_STATUSES.has(res.status) && attempt < retries) {
           await waitMs(900 * (attempt + 1));
-          continue;
+          return { retry: true as const, status: res.status, data, token };
         }
-        return { ok: false, status: res.status, data };
+        return { retry: false as const, ok: false as const, status: res.status, data, token };
       }
       if (!parsed) {
         if (attempt < retries) {
           await waitMs(900 * (attempt + 1));
-          continue;
+          return { retry: true as const, status: res.status, data: null, token };
         }
         throw new Error('انقطع تنزيل رد الخادم قبل اكتماله. تحقق من اتصالك ثم أعد المحاولة.');
       }
-      return { ok: true, status: res.status, data };
+      return { retry: false as const, ok: true as const, status: res.status, data, token };
     } catch (error) {
       lastError = error;
       if (attempt < retries) {
         await waitMs(900 * (attempt + 1));
-        continue;
+        return { retry: true as const, status: null, data: null, token };
       }
+      return { retry: false as const, ok: false as const, status: null, data: null, token };
     } finally {
       window.clearTimeout(timer);
     }
+  };
+
+  let lastError: unknown = null;
+  let lastStatus: number | null = null;
+  let lastData: unknown = null;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const token = getToken ? await getToken(activeVaultPin) : authAccessToken;
+    const outcome = await send(token, attempt);
+    if (outcome.retry) continue;
+    if (outcome.ok) return { ok: true, status: outcome.status, data: outcome.data, token: outcome.token };
+    lastStatus = outcome.status;
+    lastData = outcome.data;
+    // 401/403 with a resolvable session: refresh once and resend with the fresh token.
+    if (isAuthRequired(outcome.status, outcome.data)) {
+      // Resolve again: this refreshes a near/expired token through the auth
+      // proxy, or falls back to the last known token when the refresh is slow.
+      const fresh = getToken ? await getToken(activeVaultPin) : null;
+      if (fresh && fresh !== token) {
+        const retry = await send(fresh, retries + 1);
+        if (retry.ok) return { ok: true, status: retry.status, data: retry.data, token: fresh };
+        if (!retry.retry) {
+          lastStatus = retry.status;
+          lastData = retry.data;
+        }
+      }
+    }
+    return { ok: false, status: lastStatus ?? 0, data: lastData as T | null, token };
   }
 
   if (lastError instanceof DOMException && lastError.name === 'AbortError') {
@@ -937,6 +1033,9 @@ function escalatingLockMs(totalLocks: number): number {
 let sessionCache: StoredSession | null = null;
 let sessionCacheLoaded = false;
 
+// Current vault PIN (module-level mirror so helpers can read it during a request).
+let activeVaultPin = '';
+
 function validateStoredSession(parsed: Partial<StoredSession> | null): StoredSession | null {
   if (
     !parsed ||
@@ -1011,8 +1110,8 @@ function createCallAuthProxy(setGoogleDiagnostic: (v: { stage: string; code?: st
         const dataKeys = data ? Object.keys(data) : [];
         setGoogleDiagnostic({
           stage: 'callAuthProxy',
-          code: data && typeof data === 'object' && !Array.isArray(data) && typeof (data as { error?: unknown }).error === 'string'
-            ? `error=${(data as { error: string }).error} status=${res.status} ok=${res.ok}`
+          code: data && typeof data === 'object' && !Array.isArray(data) && typeof (data as unknown as { error?: unknown }).error === 'string'
+            ? `error=${(data as unknown as { error: string }).error} status=${res.status} ok=${res.ok}`
             : `raw_keys=[${rawKeys.join(',')}] data_keys=[${dataKeys.join(',')}] status=${res.status} ok=${res.ok}`,
         });
       } catch {}
@@ -1325,7 +1424,7 @@ async function tasksRequest<T>(
         data = null;
       }
     }
-    return { ok: res.ok, status: res.status, data };
+    return { ok: res.ok, status: res.status, data, token: authAccessToken };
   } finally {
     window.clearTimeout(timer);
   }
@@ -2818,6 +2917,128 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
   );
 }
 
+interface AuthPromptModalProps {
+  notice: string;
+  name: string;
+  pass: string;
+  busy: boolean;
+  error: string;
+  googleBusy: boolean;
+  lockRemaining: number;
+  onNameChange: (value: string) => void;
+  onPassChange: (value: string) => void;
+  onSubmit: (event: React.FormEvent) => void;
+  onGoogle: () => void;
+  onSwitchToRegister: () => void;
+  onClose: () => void;
+}
+
+// Compact login dialog used when an API call proves the session is gone.
+// It reuses the same credentials/Google entry points as the full login screen so a
+// single sign-in restores access without a second modal stack.
+function AuthPromptModal({
+  notice,
+  name,
+  pass,
+  busy,
+  error,
+  googleBusy,
+  lockRemaining,
+  onNameChange,
+  onPassChange,
+  onSubmit,
+  onGoogle,
+  onSwitchToRegister,
+  onClose,
+}: AuthPromptModalProps) {
+  return (
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
+      <motion.div
+        initial={{ opacity: 0, scale: 0.97, y: 8 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ type: 'spring', stiffness: 320, damping: 28 }}
+        className="w-full max-w-sm space-y-3 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-5 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="تسجيل الدخول"
+      >
+        <div className="flex items-start gap-2.5">
+          <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#38BDF8]/15 text-[#38BDF8]">
+            <Icon icon={Lock} className="h-4.5 w-4.5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h2 className="text-base font-bold text-[var(--text-strong)]">تسجيل الدخول مطلوب</h2>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">{notice}</p>
+          </div>
+          <button onClick={onClose} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] transition-colors hover:text-[var(--text-strong)]">
+            <Icon icon={X} className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={onSubmit} className="space-y-2.5">
+          <label className="auth-field flex items-center gap-2 px-3 py-2">
+            <Icon icon={Envelope} className="h-4 w-4 shrink-0 text-[var(--text-dim)]" />
+            <input
+              type="text"
+              placeholder="البريد الإلكتروني أو اسم المستخدم"
+              value={name}
+              onChange={(e) => onNameChange(e.target.value)}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              className="min-w-0 flex-1 bg-transparent text-sm text-[var(--text-main)] focus:outline-none"
+            />
+          </label>
+          <label className="auth-field flex items-center gap-2 px-3 py-2">
+            <Icon icon={Lock} className="h-4 w-4 shrink-0 text-[var(--text-dim)]" />
+            <input
+              type="password"
+              placeholder="كلمة المرور"
+              value={pass}
+              onChange={(e) => onPassChange(e.target.value)}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              className="min-w-0 flex-1 bg-transparent text-sm text-[var(--text-main)] focus:outline-none"
+            />
+          </label>
+          {error && <p className="text-xs text-red-500 dark:text-red-400">{error}</p>}
+          <button
+            type="submit"
+            disabled={lockRemaining > 0 || busy}
+            className="w-full rounded-xl bg-gradient-to-l from-[#2563EB] to-[#3B82F6] py-2.5 text-sm font-semibold text-white shadow-lg shadow-[#2563EB]/30 transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {busy ? 'جارٍ التحقق...' : 'تسجيل الدخول'}
+          </button>
+        </form>
+
+        <div className="flex items-center gap-2 text-[11px] text-[var(--text-dim)]">
+          <span className="h-px flex-1 bg-white/10" />
+          <span>أو</span>
+          <span className="h-px flex-1 bg-white/10" />
+        </div>
+        <button
+          type="button"
+          onClick={onGoogle}
+          disabled={googleBusy || busy}
+          className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-white shadow ring-1 ring-black/10 transition-all hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <GoogleIcon size={22} />
+          <span className="sr-only">{googleBusy ? 'جارٍ الاتصال بـ Google...' : 'المتابعة باستخدام Google'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={onSwitchToRegister}
+          className="w-full text-center text-xs text-[#0284C7] hover:text-[#38BDF8] dark:text-[#38BDF8]"
+        >
+          إنشاء حساب جديد
+        </button>
+      </motion.div>
+    </div>
+  );
+}
+
 export default function App() {
   // The profile blob is sealed with AES-GCM, so it can only be loaded asynchronously
   // (and, when a PIN is configured, only after the vault is unlocked).
@@ -2874,6 +3095,8 @@ export default function App() {
   const [agentTeamSections, setAgentTeamSections] = useState<AgentTeamSection[]>([]);
   const [enhancing, setEnhancing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authPromptNotice, setAuthPromptNotice] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [guardianOpen, setGuardianOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
@@ -2929,6 +3152,7 @@ export default function App() {
 
   useEffect(() => {
     vaultPinRef.current = vaultPin;
+    activeVaultPin = vaultPin;
   }, [vaultPin]);
 
   // Serialized encrypt-and-store: every state change re-seals the whole profile with the
@@ -3181,6 +3405,14 @@ export default function App() {
 
   // ---------- Auth proxy session + cloud chat sync ----------
 
+  // Register the component's refresh so module-level request helpers can refresh
+  // without duplicating proxy logic (and without re-reading a stale PIN).
+  useEffect(() => {
+    setRefreshAuthSessionHook(refreshAuthSession);
+    return () => setRefreshAuthSessionHook(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const refreshAuthSession = async (pin = vaultPinRef.current, timeoutMs?: number): Promise<boolean> => {
     const stored = await readStoredSession(pin);
     if (!stored) return false;
@@ -3232,12 +3464,14 @@ export default function App() {
 
   // Session is unrecoverable (refresh token rejected/gone): clear it and land
   // on the login screen with a plain Arabic notice instead of a raw 401 bubble.
-  const expireSessionToLogin = async () => {
+  const expireSessionToLogin = async (message = AUTH_REQUIRED_MESSAGE) => {
     authAccessToken = null;
     await writeStoredSession(null, vaultPinRef.current).catch(() => {});
-    setActiveUserId(null);
-    setIsUnlocked(false);
-    setAuthError('انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً');
+    // Keep the account mounted so the login dialog can offer a quick password /
+    // Google re-entry; only the session is dropped, not the local vault contents.
+    setAuthError('');
+    setAuthPromptNotice(message);
+    setAuthOpen(true);
   };
 
   const loadCloudChats = async (userId: string) => {
@@ -3566,36 +3800,45 @@ export default function App() {
 
   // Boot: decrypt the local vault. Without a PIN the key is derivable immediately; with a
   // PIN the profile stays sealed and only the lock screen is rendered until it is unlocked.
+  // Hard 1s cap: the UI always paints within STARTUP_GRACE_MS, and any leftover vault work
+  // continues in the background so a slow disk/Keystore can never delay first paint.
   useEffect(() => {
     void (async () => {
+      const bootStarted = Date.now();
+      const remaining = () => Math.max(0, STARTUP_GRACE_MS - (Date.now() - bootStarted));
       const meta = readVaultMeta();
       const raw = safeStorageGet(STORAGE_KEY);
-      // Only an actually sealed payload is worth locking. A stale flag with cleared or legacy
-      // plaintext storage must never trap the user behind a PIN that cannot decrypt anything.
       if (meta.pinRequired && raw && isEncrypted(raw)) {
-        const guard = await readPinGuard();
-        if (guard) {
-          setPinLockUntil(guard.lockUntil);
-          setPinFails(guard.count);
-        } else {
-          const rawGuard = safeStorageGet(PIN_GUARD_KEY);
-          if (rawGuard || hasPinLockMarker()) {
-            setPinLockUntil(Date.now() + ESCALATING_LOCK_MS[ESCALATING_LOCK_MS.length - 1]);
-            setVaultError('تم اكتشاف تعديل في بيانات الحماية — قفل مؤقت.');
-          }
-        }
         setVaultLocked(true);
         setVaultReady(true);
-        // Cold start stays on an empty new chat; chats load into the sidebar but are
-        // never auto-selected. Only a manual sidebar click sets activeSessionId.
+        // Lock screen first: decrypt lazily on unlock so the cap cannot trap the user.
+        void readPinGuard().then((guard) => {
+          if (guard) {
+            setPinLockUntil(guard.lockUntil);
+            setPinFails(guard.count);
+          } else {
+            const rawGuard = safeStorageGet(PIN_GUARD_KEY);
+            if (rawGuard || hasPinLockMarker()) {
+              setPinLockUntil(Date.now() + ESCALATING_LOCK_MS[ESCALATING_LOCK_MS.length - 1]);
+              setVaultError('تم اكتشاف تعديل في بيانات الحماية — قفل مؤقت.');
+            }
+          }
+        });
         setActiveSessionId(null);
         return;
       }
       if (meta.pinRequired) writeVaultMeta({ pinRequired: false });
-      if (raw) {
-        const decoded = await decryptJson<UserAccount[]>(raw, '');
+      if (raw && remaining() > 0) {
+        let timedOut = false;
+        const decoded = await Promise.race([
+          decryptJson<UserAccount[]>(raw, ''),
+          new Promise<null>((resolve) => window.setTimeout(() => { timedOut = true; resolve(null); }, remaining())),
+        ]);
         if (Array.isArray(decoded)) {
           setAccounts(decoded);
+        } else if (timedOut) {
+          // Vault is sealed at startup: unlock screen appears instantly, decrypt on demand.
+          setVaultLocked(true);
         } else {
           console.warn('[storage] local profile could not be decrypted on this device');
         }
@@ -3758,10 +4001,13 @@ export default function App() {
       pendingSessionRef.current = session;
       authAccessToken = session.access_token;
       adoptCloudUser(user, false);
+      setAuthOpen(false);
       return;
     }
     await writeStoredSession(session, vaultPinRef.current);
     adoptCloudUser(user, true);
+    setAuthOpen(false);
+    setAuthPromptNotice('');
   };
 
   // ---------- Google sign-in ----------
@@ -4259,16 +4505,35 @@ export default function App() {
   };
 
   // ---------- Chat + image pipeline ----------
-  const postChat = async (body: unknown, opts?: { timeoutMs?: number; retries?: number }) => {
-    const { ok, status, data } = await postJson<{ text?: string; intent?: string; error?: string; agentTeamSections?: AgentTeamSection[] }>(
-      apiUrl('/api/chat'),
-      body,
-      opts,
-    );
-    if (!ok) {
-      throw new Error((data && typeof data.error === 'string' && data.error) || friendlyStatusMessage(status));
+  // Every /api/chat, /api/image and /api/guardian call goes through here: the token is
+  // resolved (and refreshed in the background when near expiry) immediately before the
+  // request, and a 401 triggers one refresh-and-resend. A session-less or rejected
+  // request surfaces the friendly Arabic notice instead of the server's raw 401.
+  const postChat = async (
+    body: unknown,
+    opts?: { timeoutMs?: number; retries?: number },
+  ): Promise<{ text?: string; intent?: string; error?: string; agentTeamSections?: AgentTeamSection[] }> => {
+    const result = await postJson<{
+      text?: string;
+      intent?: string;
+      error?: string;
+      agentTeamSections?: AgentTeamSection[];
+    }>(apiUrl('/api/chat'), body, {
+      ...opts,
+      getToken: getRequestToken,
+    });
+    if (!result.ok) {
+      if (isAuthRequired(result.status, result.data)) {
+        await expireSessionToLogin();
+        throw authRequiredError();
+      }
+      throw new Error(
+        (result.data && typeof result.data.error === 'string' && result.data.error
+          ? result.data.error
+          : friendlyStatusMessage(result.status)),
+      );
     }
-    return data;
+    return result.data;
   };
 
   // Explicit generation gate: auto-image (imageMode off) only fires on a clear
@@ -4418,7 +4683,11 @@ export default function App() {
         timestamp: Date.now(),
       };
     }
-    let result = await postJson<ImageResult>('/api/image', payload, { timeoutMs: 300_000, retries: 0 });
+    let result = await postJson<ImageResult>('/api/image', payload, {
+      timeoutMs: 300_000,
+      retries: 0,
+      getToken: getRequestToken,
+    });
     // 401 despite the gate (token revoked server-side / clock skew): refresh
     // once and resend with the fresh token; a second 401 means the session is
     // unrecoverable — clear it and show the login screen.
@@ -4427,7 +4696,11 @@ export default function App() {
       if (refreshed) {
         const fresh = await readStoredSession(vaultPinRef.current);
         if (fresh) authAccessToken = fresh.access_token;
-        result = await postJson<ImageResult>('/api/image', payload, { timeoutMs: 300_000, retries: 0 });
+        result = await postJson<ImageResult>('/api/image', payload, {
+          timeoutMs: 300_000,
+          retries: 0,
+          getToken: getRequestToken,
+        });
       }
       if (!result.ok && result.status === 401) {
         await expireSessionToLogin();
@@ -6167,6 +6440,27 @@ export default function App() {
             await submitContentReport(reportTarget.id, reason, details);
             setReportedIds((prev) => new Set(prev).add(reportTarget.id));
           }}
+        />
+      )}
+
+      {authOpen && currentUser && (
+        <AuthPromptModal
+          notice={authPromptNotice || AUTH_REQUIRED_MESSAGE}
+          name={nameInput}
+          pass={passInput}
+          busy={authBusy}
+          error={authError}
+          googleBusy={googleBusy}
+          lockRemaining={loginLockRemaining}
+          onNameChange={setNameInput}
+          onPassChange={setPassInput}
+          onSubmit={handleAuth}
+          onGoogle={() => void handleGoogleSignIn()}
+          onSwitchToRegister={() => {
+            setAuthOpen(false);
+            setAuthMode('register');
+          }}
+          onClose={() => setAuthOpen(false)}
         />
       )}
 
