@@ -1,6 +1,12 @@
-import React, { useState } from "react";
+import React, { lazy, memo, Suspense, useState } from "react";
 import { VeloxIcon, VeloxIcons } from './VeloxIcon';
-import { LiveCodeSandbox } from './LiveCodeSandbox';
+
+// The live-code preview mounts an iframe-based sandbox; it is only ever used by an
+// explicit "معاينة حية" click, so it stays a separate chunk loaded on demand.
+const LiveCodeSandbox = lazy(() =>
+  import("./LiveCodeSandbox").then((m) => ({ default: m.LiveCodeSandbox })),
+);
+
 const ChartBar = VeloxIcons.Chart;
 const Check = VeloxIcons.Check;
 const Copy = VeloxIcons.Copy;
@@ -77,7 +83,9 @@ function CodeBlock({ language, code }: CodeBlockProps) {
         <code>{code}</code>
       </pre>
       {previewOpen && (
-        <LiveCodeSandbox code={code} language={language ?? 'html'} open={previewOpen} onClose={() => setPreviewOpen(false)} />
+        <Suspense fallback={null}>
+          <LiveCodeSandbox code={code} language={language ?? 'html'} open={previewOpen} onClose={() => setPreviewOpen(false)} />
+        </Suspense>
       )}
     </div>
   );
@@ -555,7 +563,7 @@ function renderMarkdownBlocks(markdown: string, keyPrefix: string): React.ReactN
   return elements;
 }
 
-export function MarkdownRenderer({ content }: MarkdownRendererProps) {
+function splitCodeFences(content: string): Array<{ type: "text" | "code"; content: string; language?: string }> {
   const parts: Array<{ type: "text" | "code"; content: string; language?: string }> = [];
   const fenceRegex = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g;
   let lastIndex = 0;
@@ -595,6 +603,15 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
     }
   }
 
+  return parts;
+}
+
+// Memoized on the rendered text only: a keystroke in the composer re-renders the
+// whole tree, but previous assistant bubbles keep the same content string and
+// therefore skip their (expensive) Markdown re-parse entirely.
+function MarkdownRendererBase({ content }: MarkdownRendererProps) {
+  const parts = splitCodeFences(content);
+
   return (
     <div className="space-y-1 break-words">
       {parts.map((part, idx) =>
@@ -613,3 +630,5 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
     </div>
   );
 }
+
+export const MarkdownRenderer = React.memo(MarkdownRendererBase);

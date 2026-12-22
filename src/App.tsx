@@ -1,10 +1,23 @@
 /// <reference types="vite/client" />
-import React, { useState, useEffect, useRef } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { VeloxIcon, VeloxIcons } from './components/VeloxIcon';
 import type { VeloxIconType } from './components/VeloxIcon';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
-import { AgentTeamCard, type AgentTeamSection } from './components/AgentTeamCard';
-import { TutorInteractiveCard } from './components/TutorInteractiveCard';
+import { LiveVoiceModal } from './LiveVoiceModal';
+import { GuardianModal } from './components/GuardianModal';
+import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
+import { decryptJson, encryptJson, isEncrypted, migrateStoredEnvelope, veloxAlarmPlugin } from './lib/cryptoStorage';
+import type { AgentTeamSection } from './components/AgentTeamCard';
+
+// Heavy, rarely-opened modals are split into their own chunks and loaded on first
+// open. They stay out of the initial bundle so a cold start on a mid-range phone
+// or over a weak link does not pay for UI the user may never see.
+const AgentTeamCard = lazy(() =>
+  import('./components/AgentTeamCard').then((m) => ({ default: m.AgentTeamCard })),
+);
+const TutorInteractiveCard = lazy(() =>
+  import('./components/TutorInteractiveCard').then((m) => ({ default: m.TutorInteractiveCard })),
+);
 
 // Solar icon identity (see src/components/VeloxIcon.tsx): every legacy icon name
 // used below now resolves to its Solar geometric equivalent, so all call sites
@@ -102,10 +115,6 @@ import { LocalNotifications } from '@capacitor/local-notifications';
 import { Browser } from '@capacitor/browser';
 import { App as CapacitorApp } from '@capacitor/app';
 import { SocialLogin } from '@capgo/capacitor-social-login';
-import { LiveVoiceModal } from './LiveVoiceModal';
-import { GuardianModal } from './components/GuardianModal';
-import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
-import { decryptJson, encryptJson, isEncrypted, migrateStoredEnvelope, veloxAlarmPlugin } from './lib/cryptoStorage';
 
 interface Message { id: string; role: 'user' | 'assistant'; content: string; image?: string; imagePrompt?: string; fileName?: string; docChars?: number; timestamp: number; }
 interface ChatSession { id: string; title: string; messages: Message[]; updatedAt: number; pinned?: boolean; }
@@ -149,6 +158,9 @@ const AUTH_EMAIL_DOMAIN = 'veloxai.app';
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCK_MS = 60_000;
 const CLOUD_CHAT_ROW_LIMIT = 700_000;
+// Chat window: only the newest 40 messages are rendered by default; "عرض الرسائل الأقدم"
+// expands it to the full history.
+const MAX_VISIBLE_MESSAGES = 40;
 
 const DEFAULT_SETTINGS: UserSettings = {
   customInstructions: '',
@@ -3125,6 +3137,7 @@ export default function App() {
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
+  const [showOlder, setShowOlder] = useState(false);
   const [taskAlerts, setTaskAlerts] = useState<Array<{ id: string; title: string; status: 'completed' | 'failed'; result: string | null }>>([]);
   const [saveError, setSaveError] = useState('');
   const reduceMotion = useReducedMotion();
@@ -3301,6 +3314,10 @@ export default function App() {
   const currentUser = accounts.find((a) => a.id === activeUserId) || null;
   const activeSession = currentUser?.sessions.find((s) => s.id === activeSessionId) || null;
   const displayedMessages = isTempChat ? tempMessages : activeSession?.messages || [];
+  // The full history stays in state and is used as request context on send. Only the
+  // newest window is painted while typing; "عرض الرسائل الأقدم" renders it all.
+  const visibleMessages = showOlder ? displayedMessages : displayedMessages.slice(-MAX_VISIBLE_MESSAGES);
+  const hasOlderMessages = displayedMessages.length > MAX_VISIBLE_MESSAGES;
   const activePersona = PERSONAS.find((p) => p.id === personaId) || PERSONAS[0];
   const activeTheme: ThemeMode = currentUser?.settings.theme || 'dark';
 
@@ -3360,6 +3377,21 @@ export default function App() {
     scrollChatTo(el.scrollHeight, behavior);
   };
 
+  // Jump the viewport to the newest rendered message. Used when the "show older"
+  // affordance expands the window: messages above the viewport would otherwise
+  // push the newest ones out of view.
+  const scrollChatToNewest = (behavior: ScrollBehavior) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const node = el.querySelector<HTMLElement>(`[data-mid="${lastMessageIdRef.current}"]`);
+    if (node) {
+      const offset = node.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+      scrollChatTo(Math.max(0, offset), behavior);
+      return;
+    }
+    scrollChatTo(el.scrollHeight, behavior);
+  };
+
   const handleChatScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -3382,6 +3414,7 @@ export default function App() {
     if (lastSessionKeyRef.current !== sessionKey) {
       lastSessionKeyRef.current = sessionKey;
       lastMessageIdRef.current = lastId;
+      setShowOlder(false);
       scrollChatToBottom('auto');
       return;
     }
@@ -4755,7 +4788,7 @@ export default function App() {
     history: Message[],
     att: Attachment | null,
   ): Promise<{ text: string; agentTeamSections: AgentTeamSection[]; tutorFlashcards: { q: string; a: string }[]; tutorQuiz: { q: string; options: string[]; answerIndex: number }[] }> => {
-    const messages = history.slice(-6).map((m) => ({ role: m.role, content: m.content }));
+    const messages = history.slice(-12).map((m) => ({ role: m.role, content: m.content }));
     const docText = att?.docText;
     if (docText && messages.length > 0) {
       const lastUser = [...messages].reverse().find((m) => m.role === 'user');
@@ -5679,7 +5712,7 @@ export default function App() {
               </div>
             ) : (
               <div className="flex flex-col gap-6">
-                {displayedMessages.map((m) =>
+                {visibleMessages.map((m) =>
                   m.role === 'user' ? (
                     <div key={m.id} data-mid={m.id} className="flex items-start gap-2.5 velox-msg-in">
                       <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/[0.06] text-white/90"><Icon icon={User} className="h-4 w-4" /></span>
@@ -5791,6 +5824,28 @@ export default function App() {
                     </div>
                   </div>
                 )}
+                <div className="flex flex-col gap-1.5">
+                  {hasOlderMessages && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowOlder(true);
+                        requestAnimationFrame(() => scrollChatToNewest('smooth'));
+                      }}
+                      title="عرض الرسائل الأقدم من آخر 40 رسالة"
+                      className="mx-auto inline-flex items-center gap-1.5 rounded-full border border-[var(--border-color)] bg-[var(--bg-elev-2)] px-3 py-1 text-[11px] text-[var(--text-muted)] shadow-md transition-colors hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]"
+                    >
+                      <Icon icon={ArrowCounterClockwise} className="h-3.5 w-3.5" />
+                      عرض الرسائل الأقدم
+                    </button>
+                  )}
+                  {!showOlder && displayedMessages.length > 0 && (
+                    <div className="flex items-center justify-center gap-2 text-[10px] text-[var(--text-dim)]">
+                      <Icon icon={Timer} className="h-3 w-3" />
+                      آخر 40 رسالة من {displayedMessages.length}
+                    </div>
+                  )}
+                </div>
                 <div ref={endRef} />
               </div>
             )}
@@ -6170,20 +6225,24 @@ export default function App() {
       )}
 
       {agentTeamOpen && (
-        <AgentTeamCard
-          sections={agentTeamSections}
-          open={agentTeamOpen}
-          onClose={() => setAgentTeamOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <AgentTeamCard
+            sections={agentTeamSections}
+            open={agentTeamOpen}
+            onClose={() => setAgentTeamOpen(false)}
+          />
+        </Suspense>
       )}
 
       {tutorOpen && (
-        <TutorInteractiveCard
-          flashcards={tutorFlashcards}
-          quiz={tutorQuiz}
-          open={tutorOpen}
-          onClose={() => setTutorOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <TutorInteractiveCard
+            flashcards={tutorFlashcards}
+            quiz={tutorQuiz}
+            open={tutorOpen}
+            onClose={() => setTutorOpen(false)}
+          />
+        </Suspense>
       )}
 
       {tasksOpen && <ScheduledTasksModal onClose={() => setTasksOpen(false)} />}

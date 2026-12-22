@@ -608,7 +608,7 @@ async function generateWithProviders(
 }
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024;
-const MAX_MESSAGES = 20;
+const MAX_MESSAGES = 12;
 
 // Dedup in-flight/repeated requests so a double-tap or retry loop never burns quota twice.
 // Keyed by user + full payload fingerprint (last message text + messages + attachment, no
@@ -1921,7 +1921,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
 
   const messages = normalizeMessages(body.messages);
   if (!messages) {
-    return res.status(400).json({ error: 'بيانات الرسائل غير صالحة (الحد الأقصى 20 رسالة و40,000 حرف لكل رسالة).' });
+    return res.status(400).json({ error: 'بيانات الرسائل غير صالحة (الحد الأقصى 12 رسالة و40,000 حرف لكل رسالة).' });
   }
 
   const attachment = normalizeAttachment(body.attachment);
@@ -2022,7 +2022,10 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
 
   type Part = { text: string } | { inlineData: { mimeType: string; data: string } };
   const buildContents = (context: string): Array<{ role: 'user' | 'model'; parts: Part[] }> => {
-    const built: Array<{ role: 'user' | 'model'; parts: Part[] }> = messages.map((m) => ({
+    // Hard window identical to the client's 12-message trim: never let a malformed or
+    // future client payload inflate the prompt past the context budget.
+    const windowMessages = messages.slice(-MAX_MESSAGES);
+    const built: Array<{ role: 'user' | 'model'; parts: Part[] }> = windowMessages.map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: m.content }],
     }));
