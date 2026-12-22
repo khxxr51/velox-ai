@@ -1,5 +1,7 @@
 !macro customInit
   nsExec::ExecToLog 'taskkill /F /IM "Velox AI.exe" /T'
+  SetShellVarContext current
+  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\Velox AI"
 !macroend
 
 !macro customInstall

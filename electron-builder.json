@@ -4,6 +4,9 @@
   "directories": {
     "output": "desktop-dist"
   },
+  "extraMetadata": {
+    "name": "Velox AI"
+  },
   "files": [
     "dist/**/*",
     "desktop/**/*",
@@ -12,7 +15,7 @@
   ],
   "win": {
     "target": "nsis",
-    "icon": "desktop/icon.ico",
+    "icon": "desktop/velox-real.ico",
     "signAndEditExecutable": false,
     "requestedExecutionLevel": "asInvoker",
     "publisherName": "Velox AI"
