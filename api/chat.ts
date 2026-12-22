@@ -28,19 +28,26 @@ function readEnv(...names: string[]): string {
   return '';
 }
 
+function splitKeys(raw: string): string[] {
+  return raw
+    .split(/[,\n\r]+/)
+    .map((k) => k.trim().replace(/^["'`]+|["'`]+$/g, '').trim())
+    .filter(Boolean);
+}
+
 function readGeminiKey(): string {
-  const raw = readEnv('GEMINI_API_KEY');
-  const keys = raw.split(',').map(k => k.trim()).filter(Boolean);
+  const raw = readEnv('GEMINI_API_KEY', 'GEMINI_API_KEYS');
+  const keys = splitKeys(raw);
   return keys.length > 0 ? keys[Math.floor(Math.random() * keys.length)] : '';
 }
 
-// 解析逗号分隔的多密钥环境变量，返回去空后的密钥列表。
+// 解析逗号/换行分隔的多密钥环境变量，返回去空后的密钥列表。
 function readKeys(envName: string): string[] {
-  const raw = readEnv(envName);
-  return raw.split(',').map(k => k.trim()).filter(Boolean);
+  const raw = readEnv(envName, envName + 'S');
+  return splitKeys(raw);
 }
 
-// 所有可用的提供商密钥列表（逗号分隔皆支持）。空列表表示未配置该提供商。
+// 所有可用的提供商密钥列表（逗号/换行皆支持）。空列表表示未配置该提供商。
 const GEMINI_KEYS = readKeys('GEMINI_API_KEY');
 const MISTRAL_KEYS = readKeys('MISTRAL_API_KEY');
 const GROQ_KEYS = readKeys('GROQ_API_KEY');

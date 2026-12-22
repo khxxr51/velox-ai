@@ -14,8 +14,8 @@ const cursors = new Map<string, number>();
 
 function splitKeys(raw: string): string[] {
   return raw
-    .split(/[,\n]/)
-    .map((k) => k.trim().replace(/^["'`]+|["'`]+$/g, ''))
+    .split(/[,\n\r]+/)
+    .map((k) => k.trim().replace(/^["'`]+|["'`]+$/g, '').trim())
     .filter(Boolean);
 }
 
@@ -41,15 +41,32 @@ function ensurePool(provider: string, keys: string[]): void {
   cursors.set(provider, 0);
 }
 
-export function configurePool(provider: string, envNames: string[]): void {
+export function refreshPool(provider: string, envNames: string[]): void {
+  // Force re-read env even if pool already populated.
   const keys = readProviderKeys(envNames);
-  ensurePool(provider, keys);
-  // Rebalance: keep existing entries, drop keys that disappeared from env.
+  if (!pools.has(provider)) ensurePool(provider, keys);
   const pool = pools.get(provider);
   if (!pool) return;
   const current = pool.get(provider) || [];
   const kept = current.filter((entry) => keys.includes(entry.value));
   const added = keys.filter((value) => !current.some((entry) => entry.value === value));
+  const removed = current.filter((entry) => !keys.includes(entry.value));
+  void removed;
+  const next = [...kept, ...added.map((value) => ({ value, cooldownUntil: 0 }))];
+  pool.set(provider, next);
+  if (next.length === 0) cursors.set(provider, 0);
+}
+
+export function configurePool(provider: string, envNames: string[]): void {
+  const keys = readProviderKeys(envNames);
+  if (!pools.has(provider)) ensurePool(provider, keys);
+  const pool = pools.get(provider);
+  if (!pool) return;
+  const current = pool.get(provider) || [];
+  // Re-read env if pool is empty (lazy init for late-loaded env vars).
+  const effectiveKeys = current.length === 0 ? keys : keys.length ? keys : current.map((e) => e.value);
+  const kept = current.filter((entry) => effectiveKeys.includes(entry.value));
+  const added = effectiveKeys.filter((value) => !current.some((entry) => entry.value === value));
   const next = [...kept, ...added.map((value) => ({ value, cooldownUntil: 0 }))];
   pool.set(provider, next);
   if (next.length === 0) cursors.set(provider, 0);
