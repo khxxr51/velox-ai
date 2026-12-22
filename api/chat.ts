@@ -2118,7 +2118,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     // Single-pass tutor mode: one Gemini call produces a concise explanation,
     // five flashcards (Q&A pairs) and four multiple-choice quiz questions.
     if (body.tutorMode === true) {
-      const source = typeof body.text === 'string' ? cleanText(body.text).slice(0, 2000) : '';
+      const source = typeof question === 'string' ? cleanText(question).slice(0, 2000) : '';
       if (!source) {
         return res.status(400).json({ error: 'يرجى إرسال الموضوع المطلوب شرحه والتدرب عليه.' });
       }
