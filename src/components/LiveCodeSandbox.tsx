@@ -1,4 +1,5 @@
 import React, { useState, useCallback } from 'react';
+import { VeloxIcon } from './VeloxIcon';
 
 interface LiveCodeSandboxProps {
   code: string;
