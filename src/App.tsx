@@ -572,7 +572,7 @@ async function getPinForRequest(): Promise<string> {
 }
 
 function friendlyStatusMessage(status: number): string {
-  if (status === 429) return 'الخادم مشغول حالياً بسبب كثرة الطلبات. انتظر لحظات ثم أعد المحاولة.';
+  if (status === 429) return 'الخادم مشغول حالياً بسبب كثرة الطلبات. يمكنك إضافة مفتاحك المجاني الخاص في الإعدادات للمتابعة فوراً، أو انتظر لحظات ثم أعد المحاولة.';
   if (status === 413) return 'حجم الصورة أو الطلب كبير جداً. جرّب ملفاً أصغر.';
   if (status === 502 || status === 503 || status === 504) {
     return 'الخادم غير متاح مؤقتاً. تحقق من اتصالك وأعد المحاولة بعد لحظات.';
@@ -619,6 +619,11 @@ async function postJson<T>(
           // The server accepts only a Supabase-verified Bearer token; there is no static
           // client header that can bypass authentication.
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          // Optional user-supplied AI keys (stored locally only) — bypass server quota.
+          ...(localStorage.getItem('velox_user_gemini_key') ? { 'X-User-Gemini-Key': localStorage.getItem('velox_user_gemini_key')! } : {}),
+          ...(localStorage.getItem('velox_user_mistral_key') ? { 'X-User-Mistral-Key': localStorage.getItem('velox_user_mistral_key')! } : {}),
+          ...(localStorage.getItem('velox_user_groq_key') ? { 'X-User-Groq-Key': localStorage.getItem('velox_user_groq_key')! } : {}),
+          ...(localStorage.getItem('velox_user_cerebras_key') ? { 'X-User-Cerebras-Key': localStorage.getItem('velox_user_cerebras_key')! } : {}),
         },
         body: JSON.stringify(body),
         signal: controller.signal,
@@ -6347,6 +6352,19 @@ export default function App() {
                 onChange={(e) => updateCurrentUser((u) => ({ ...u, settings: { ...u.settings, customInstructions: e.target.value } }))}
                 className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
               />
+            </div>
+            <div className="space-y-2 border-t border-[var(--border-color)] pt-3">
+              <h3 className="text-xs font-bold text-[var(--text-strong)]">مفاتيح الذكاء الاصطناعي الخاصة (اختياري)</h3>
+              <p className="text-[10px] text-[var(--text-muted)]">ضع مفتاحك المجاني الخاص من أي منصة (Gemini/Mistral/Groq/Cerebras) للعمل بلا قيود وبلا استهلاك حصة الخادم. تُحفظ محلياً في متصفحك فقط.</p>
+              {['gemini','mistral','groq','cerebras'].map((prov)=>(
+                <input key={prov} type="password" placeholder={prov.toUpperCase()+' API KEY'} defaultValue={localStorage.getItem('velox_user_'+prov+'_key')||''}
+                  onBlur={(e)=>{const v=e.target.value.trim(); if(v) localStorage.setItem('velox_user_'+prov+'_key',v); else localStorage.removeItem('velox_user_'+prov+'_key');}}
+                  className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none" />
+              ))}
+              <div className="flex gap-1">
+                <button onClick={()=>{['gemini','mistral','groq','cerebras'].forEach(p=>{const el=document.querySelector('input[placeholder="'+p.toUpperCase()+' API KEY"]') as HTMLInputElement; if(el&&el.value.trim()) localStorage.setItem('velox_user_'+p+'_key',el.value.trim());});}} className="flex-1 rounded-lg bg-[#2563EB] py-1 text-xs text-white hover:bg-[#1D4ED8]">حفظ</button>
+                <button onClick={()=>{['gemini','mistral','groq','cerebras'].forEach(p=>localStorage.removeItem('velox_user_'+p+'_key')); window.location.reload();}} className="rounded-lg bg-red-600/30 px-2 py-1 text-xs text-red-500 dark:text-red-300 hover:bg-red-600/40">مسح الكل</button>
+              </div>
             </div>
             <div>
               <label className="mb-1 block text-xs text-[var(--text-muted)]">رمز قفل PIN (مشفّر PBKDF2-SHA-512):</label>

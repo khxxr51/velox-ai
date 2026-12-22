@@ -1436,7 +1436,7 @@ async function extractCityWithModel(question: string, history: ChatMessage[]): P
   try {
     // One cheap call with a hard timeout. It only runs for pronoun follow-ups where the local
     // pattern scan found no city, and it must never delay or fail the whole request.
-    const result = await generateStable(GEMINI_KEYS, {
+    const result = await generateStable(effectiveGemini, {
       contents: `استخرج المدينة التي يقصدها المستخدم في آخر رسالة من سياق المحادثة الآتي:\n${context}\n\nاكتب اسم المدينة بالإنجليزية فقط بحروف لاتينية، أو NONE إذا لم تُذكر أي مدينة.`,
       config: {
         systemInstruction:
@@ -1819,17 +1819,26 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   if (!userId) {
     return res.status(401).json({ error: 'يجب تسجيل الدخول للمتابعة. أرسل Access Token صالحاً.' });
   }
+  const userGeminiKeys = splitKeys(getHeader('x-user-gemini-key') || '');
+  const userMistralKeys = splitKeys(getHeader('x-user-mistral-key') || '');
+  const userGroqKeys = splitKeys(getHeader('x-user-groq-key') || '');
+  const userCerebrasKeys = splitKeys(getHeader('x-user-cerebras-key') || '');
+  const hasUserKeys = userGeminiKeys.length || userMistralKeys.length || userGroqKeys.length || userCerebrasKeys.length;
+  const effectiveGemini = hasUserKeys ? userGeminiKeys : GEMINI_KEYS;
+  const effectiveMistral = hasUserKeys ? userMistralKeys : MISTRAL_KEYS;
+  const effectiveGroq = hasUserKeys ? userGroqKeys : GROQ_KEYS;
+  const effectiveCerebras = hasUserKeys ? userCerebrasKeys : CEREBRAS_KEYS;
 
   const rateState = await globalRateLimit('chat', userId, CHAT_RATE_MAX, CHAT_RATE_WINDOW_MS / 1000);
   if (rateState === 'unavailable') {
     return res.status(503).json({ error: 'خدمة تحديد الطلبات غير متاحة الآن. أعد المحاولة بعد لحظات.' });
   }
   if (rateState === 'limited') {
-    return res.status(429).json({ error: 'الرسائل كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
+    return res.status(429).json({ error: 'الرسائل كثيرة جداً الآن. يمكنك إضافة مفتاحك المجاني الخاص في الإعدادات للمتابعة فوراً، أو انتظر دقيقة ثم أعد المحاولة.' });
   }
 
   if (!chatRateCheck(userId)) {
-    return res.status(429).json({ error: 'الرسائل كثيرة جداً الآن. انتظر دقيقة ثم أعد المحاولة.' });
+    return res.status(429).json({ error: 'الرسائل كثيرة جداً الآن. يمكنك إضافة مفتاحك المجاني الخاص في الإعدادات للمتابعة فوراً، أو انتظر دقيقة ثم أعد المحاولة.' });
   }
 
   const contentLength = Number(req.headers?.['content-length'] || 0);
@@ -1869,7 +1878,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
       return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
     try {
-      const result = await generateStable(GEMINI_KEYS, {
+      const result = await generateStable(effectiveGemini, {
         contents: `Translate this image request into a clear, detailed English Stable Diffusion prompt ONLY (no Arabic, no explanation, no quotes): ${source}`,
         config: {
           systemInstruction:
@@ -1902,7 +1911,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
       return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
     try {
-      const result = await generateStable(GEMINI_KEYS, {
+      const result = await generateStable(effectiveGemini, {
         contents: `Rewrite the following idea as ONE professional English image-generation prompt. Enrich it with vivid visual details: subject, environment, composition, camera and lens, color palette, mood, and cinematic lighting. Remove any duplicated style words and translate every Arabic word to English. End the prompt with the quality tags: 8k, sharp focus, masterpiece. Output ONLY the English prompt with no quotes, no Arabic, no explanations.\n\nIdea: ${source}`,
         config: {
           systemInstruction:
@@ -1938,7 +1947,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
       return res.status(500).json({ error: 'خدمة المحادثة غير مهيأة على الخادم حالياً.' });
     }
     try {
-      const result = await generateStable(GEMINI_KEYS, {
+      const result = await generateStable(effectiveGemini, {
         contents: `هل يطلب المستخدم في هذه الرسالة إنشاء/رسم صورة أم يريد محادثة نصية عادية؟ أجب بكلمة IMAGE أو CHAT فقط: ${source}`,
         config: {
           systemInstruction:
@@ -2087,7 +2096,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
   // When the web search toggle is on but live search returns nothing new, answer from Gemini's
   // general knowledge instead of replying that no fresh internet information arrived.
   const answerFromGeneralKnowledge = async (budgetMs = GENERAL_ANSWER_BUDGET_MS): Promise<string> => {
-    const result = await generateStable(GEMINI_KEYS, {
+    const result = await generateStable(effectiveGemini, {
       contents: buildContents(liveContext),
       config: {
         systemInstruction: `${systemInstruction}\n\n[قاعدة إلزامية: نتائج البحث الحية لم تُرجع معلومات جديدة كافية الآن، لذلك أجب عن سؤال المستخدم مباشرةً من معرفتك العامة بدقة وثقة. لا تكتب أبداً عبارات مثل "لم تصلني معلومات جديدة" أو "لم أجد نتائج"، ولا تطلب من المستخدم إعادة إرسال السؤال. إن كان السؤال يتطلب بيانات لحظية متغيرة (الطقس، الأسعار، النتائج المباشرة) فاذكر ما تعرفه مع تنويه موجز واحد فقط أنها غير محدّثة لحظياً.]`,
@@ -2138,7 +2147,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     }
 
     if (!raw) {
-      const result = await generateWithProviders(GEMINI_KEYS, MISTRAL_KEYS, GROQ_KEYS, CEREBRAS_KEYS, {
+      const result = await generateWithProviders(effectiveGemini, effectiveMistral, effectiveGroq, effectiveCerebras, {
         contents: buildContents(liveContext),
         config: { systemInstruction },
       });
@@ -2149,7 +2158,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     // Single-pass structured multi-agent pipeline: four tagged sections in one generation call.
     if (agentTeam) {
       const agentInstruction = agentTeamSystemInstruction(systemInstruction, question, liveContext);
-      const agentResult = await generateWithProviders(GEMINI_KEYS, MISTRAL_KEYS, GROQ_KEYS, CEREBRAS_KEYS, {
+      const agentResult = await generateWithProviders(effectiveGemini, effectiveMistral, effectiveGroq, effectiveCerebras, {
         contents: buildContents(liveContext),
         config: { systemInstruction: agentInstruction },
       });
@@ -2168,7 +2177,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
         return res.status(400).json({ error: 'يرجى إرسال الموضوع المطلوب شرحه والتدرب عليه.' });
       }
       try {
-        const tutorResult = await generateWithProviders(GEMINI_KEYS, MISTRAL_KEYS, GROQ_KEYS, CEREBRAS_KEYS, {
+        const tutorResult = await generateWithProviders(effectiveGemini, effectiveMistral, effectiveGroq, effectiveCerebras, {
           contents: `الموضوع: ${source}\n${liveContext ? '\n[سياق حي مرفق]\n' + liveContext : ''}`,
           config: {
             systemInstruction: tutorSystemInstruction(source, liveContext),

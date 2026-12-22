@@ -875,7 +875,8 @@ function taskSystemInstruction(): string {
 }
 
 async function generateTaskText(task: ClaimedTask, deadline: number): Promise<string> {
-  const apiKey = readEnv('GEMINI_API_KEY');
+  const taskKeys = readGeminiKeys();
+  const apiKey = taskKeys.length ? taskKeys[Math.floor(Math.random()*taskKeys.length)] : '';
   if (!apiKey) throw new TaskFailure('خدمة المحادثة غير مهيأة على الخادم حالياً.');
   const GoogleGenAI = await loadGenAIClass();
   const ai = new GoogleGenAI({ apiKey });
@@ -927,7 +928,8 @@ function stripArabic(value: string): string {
 }
 
 async function translateToEnglish(prompt: string, deadline: number): Promise<string> {
-  const apiKey = readEnv('GEMINI_API_KEY');
+  const tKeys = readGeminiKeys();
+  const apiKey = tKeys.length ? tKeys[Math.floor(Math.random()*tKeys.length)] : '';
   if (!apiKey) return '';
   const source = prompt.slice(0, 1200);
   for (const model of MODELS) {
@@ -982,6 +984,12 @@ const CF_GEN_MODEL = '@cf/black-forest-labs/flux-1-schnell';
 const CF_GEN_STEPS = 4;
 
 type CloudflareAccount = { accountId: string; token: string };
+
+function readGeminiKeys(): string[] {
+  const raw = readEnv('GEMINI_API_KEY', 'GEMINI_API_KEYS');
+  const re = new RegExp('[\n\r,]+');
+  return raw.split(re).map(k => k.trim().replace(/^["'`]+|["'`]+$/g, '').trim()).filter(Boolean);
+}
 
 function readEnvList(primary: string | undefined, secondary: string | undefined): string[] {
   return (primary || secondary || '')

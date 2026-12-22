@@ -228,8 +228,16 @@ async function reportGuardianIncident(scope: string, message: string): Promise<v
 
 function readList(primary: string | undefined, secondary: string | undefined): string[] {
   return (primary || secondary || '')
-    .split(',')
-    .map((value) => value.trim().replace(/^["']|["']$/g, ''))
+    .split(/[,\n\r]+/)
+    .map((value) => value.trim().replace(/^["'`]+|["'`]+$/g, '').trim())
+    .filter(Boolean);
+}
+
+function readGeminiKeys(): string[] {
+  const raw = readEnv('GEMINI_API_KEY', 'GEMINI_API_KEYS');
+  return raw
+    .split(/[,\n\r]+/)
+    .map((k) => k.trim().replace(/^["'`]+|["'`]+$/g, '').trim())
     .filter(Boolean);
 }
 
@@ -276,7 +284,8 @@ function stripArabic(value: string): string {
 }
 
 async function translateToEnglish(prompt: string): Promise<string> {
-  const key = readEnv('GEMINI_API_KEY');
+  const keys = readGeminiKeys();
+  const key = keys.length ? keys[Math.floor(Math.random() * keys.length)] : '';
   if (!key) return '';
   for (const model of GEMINI_MODELS) {
     try {
@@ -584,7 +593,7 @@ async function generateWithGemini(
   height: number,
   source?: { bytes: Buffer; mime: RasterMime } | null,
 ): Promise<string> {
-  const keys = getAvailableKeys('gemini', readEnv('GEMINI_API_KEY') ? [readEnv('GEMINI_API_KEY')] : []);
+  const keys = getAvailableKeys('gemini', readGeminiKeys());
   const key = keys.length ? keys[0] : getNextKey('gemini');
   if (!key) throw new UpstreamError(403, 'مفتاح Gemini غير مهيأ');
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_IMAGE_MODEL}:generateContent?key=${encodeURIComponent(key)}`;
@@ -704,7 +713,9 @@ export default async function handler(req: any, res: any) {
     }
 
     const accounts = cloudflareAccounts();
-    const geminiKey = readEnv('GEMINI_API_KEY');
+    const userGeminiKey = (req.headers?.['x-user-gemini-key'] as string || '').trim();
+    const geminiKeys = userGeminiKey ? [userGeminiKey] : readGeminiKeys();
+    const geminiKey = geminiKeys.length ? geminiKeys[0] : '';
 
     let body: any = {};
     try {
