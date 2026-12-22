@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
+const root = createRoot(document.getElementById('root')!);
+
 // Global safety net: any unexpected render error shows a themed Arabic screen with a safe
 // reload instead of a white page. Reload never touches localStorage, so chats stay intact.
 class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; error: string | null }> {
@@ -69,7 +71,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
           </p>
           <button
             type="button"
-            onClick={() => window.location.reload()}
+            onClick={safeReload}
             style={{
               width: '100%',
               border: 'none',
@@ -95,7 +97,25 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
   }
 }
 
-createRoot(document.getElementById('root')!).render(
+// Safe reload: drop every cached asset and unregister stale service workers so the
+// device picks up the new build (old sw.js would otherwise keep serving the v104 bundle).
+const safeReload = async () => {
+  try {
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    }
+  } catch {
+    // ignore cleanup failures — still force a reload below
+  }
+  window.location.reload();
+};
+
+root.render(
   <ErrorBoundary>
     <App />
   </ErrorBoundary>,

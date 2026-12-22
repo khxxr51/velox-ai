@@ -55,6 +55,7 @@ const {
   Translate,
   Trash,
   User,
+  UserCircle,
   Speaker: SpeakerHigh,
   Gear,
   Send: PaperPlaneRight,
