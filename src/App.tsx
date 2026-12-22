@@ -6353,19 +6353,7 @@ export default function App() {
                 className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
               />
             </div>
-            <div className="space-y-2 border-t border-[var(--border-color)] pt-3">
-              <h3 className="text-xs font-bold text-[var(--text-strong)]">مفاتيح الذكاء الاصطناعي الخاصة (اختياري)</h3>
-              <p className="text-[10px] text-[var(--text-muted)]">ضع مفتاحك المجاني الخاص من أي منصة (Gemini/Mistral/Groq/Cerebras) للعمل بلا قيود وبلا استهلاك حصة الخادم. تُحفظ محلياً في متصفحك فقط.</p>
-              {['gemini','mistral','groq','cerebras'].map((prov)=>(
-                <input key={prov} type="password" placeholder={prov.toUpperCase()+' API KEY'} defaultValue={localStorage.getItem('velox_user_'+prov+'_key')||''}
-                  onBlur={(e)=>{const v=e.target.value.trim(); if(v) localStorage.setItem('velox_user_'+prov+'_key',v); else localStorage.removeItem('velox_user_'+prov+'_key');}}
-                  className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none" />
-              ))}
-              <div className="flex gap-1">
-                <button onClick={()=>{['gemini','mistral','groq','cerebras'].forEach(p=>{const el=document.querySelector('input[placeholder="'+p.toUpperCase()+' API KEY"]') as HTMLInputElement; if(el&&el.value.trim()) localStorage.setItem('velox_user_'+p+'_key',el.value.trim());});}} className="flex-1 rounded-lg bg-[#2563EB] py-1 text-xs text-white hover:bg-[#1D4ED8]">حفظ</button>
-                <button onClick={()=>{['gemini','mistral','groq','cerebras'].forEach(p=>localStorage.removeItem('velox_user_'+p+'_key')); window.location.reload();}} className="rounded-lg bg-red-600/30 px-2 py-1 text-xs text-red-500 dark:text-red-300 hover:bg-red-600/40">مسح الكل</button>
-              </div>
-            </div>
+            {/* قسم مفاتيح AI الخاصة مخفي مؤقتاً (المنطق في الخلفية يبقى فعّالاً) */}
             <div>
               <label className="mb-1 block text-xs text-[var(--text-muted)]">رمز قفل PIN (مشفّر PBKDF2-SHA-512):</label>
               <input
