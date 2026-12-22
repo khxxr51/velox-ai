@@ -3799,34 +3799,19 @@ export default function App() {
   }, []);
 
   // Boot: decrypt the local vault. Without a PIN the key is derivable immediately; with a
-  // PIN the profile stays sealed and only the lock screen is rendered until it is unlocked.
-  // Hard 1s cap: the UI always paints within STARTUP_GRACE_MS, and any leftover vault work
-  // continues in the background so a slow disk/Keystore can never delay first paint.
+  // PIN the profile stays sealed until the user locks the session manually from settings.
+  // The app always opens straight to the main UI on cold start: the local lock screen is
+  // only ever shown after a manual lockVault(), never automatically at launch.
+  // Hard 1s cap: the UI always paints within STARTUP_GRACE_MS. If decryption does not
+  // finish within the cap we open the main UI anyway (vaultLocked stays false) and retry
+  // decryption on demand, so a slow disk/Keystore can never force the lock screen.
   useEffect(() => {
     void (async () => {
       const bootStarted = Date.now();
       const remaining = () => Math.max(0, STARTUP_GRACE_MS - (Date.now() - bootStarted));
       const meta = readVaultMeta();
       const raw = safeStorageGet(STORAGE_KEY);
-      if (meta.pinRequired && raw && isEncrypted(raw)) {
-        setVaultLocked(true);
-        setVaultReady(true);
-        // Lock screen first: decrypt lazily on unlock so the cap cannot trap the user.
-        void readPinGuard().then((guard) => {
-          if (guard) {
-            setPinLockUntil(guard.lockUntil);
-            setPinFails(guard.count);
-          } else {
-            const rawGuard = safeStorageGet(PIN_GUARD_KEY);
-            if (rawGuard || hasPinLockMarker()) {
-              setPinLockUntil(Date.now() + ESCALATING_LOCK_MS[ESCALATING_LOCK_MS.length - 1]);
-              setVaultError('تم اكتشاف تعديل في بيانات الحماية — قفل مؤقت.');
-            }
-          }
-        });
-        setActiveSessionId(null);
-        return;
-      }
+      // A stale pinRequired flag must never trap the user behind a PIN on cold start.
       if (meta.pinRequired) writeVaultMeta({ pinRequired: false });
       if (raw && remaining() > 0) {
         let timedOut = false;
@@ -3837,8 +3822,9 @@ export default function App() {
         if (Array.isArray(decoded)) {
           setAccounts(decoded);
         } else if (timedOut) {
-          // Vault is sealed at startup: unlock screen appears instantly, decrypt on demand.
-          setVaultLocked(true);
+          // Vault sealed at startup: open main UI immediately, decrypt on demand. Do not
+          // force vaultLocked — the lock screen is manual-only from here on.
+          console.warn('[storage] local profile could not be decrypted within startup grace period');
         } else {
           console.warn('[storage] local profile could not be decrypted on this device');
         }
