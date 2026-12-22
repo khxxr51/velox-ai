@@ -32,5 +32,8 @@ backups/
 # Local diagnostic folders — never commit
 2026-12-*/
 
+# Local audit rebuild output — never commit
+audit-rebuild/
+
 # Extracted Electron build temp — never commit
 electron-dist-extracted/

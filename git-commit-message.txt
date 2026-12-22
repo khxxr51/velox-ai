@@ -1,8 +1,0 @@
-feat: rebuild futuristic UI, inline SVG icons, and clean crystal logo (v1.0.9 / v95)
-
-- Replaced @iconify/react with 58 exact inline SVG icons in src/components/VeloxIcon.tsx
-- Updated gen-logo.mjs with navy night gradient (#060A16→#111B36) and 64% crystal star (18% safety margin)
-- Bumped version strings to v95 across sw.js, App.tsx, main.tsx, security-test.mjs, build.gradle (1.1.0)
-- Completed full UI rebuild: login robot+card+fields, welcome plasma+3 bento cards, chat composer+send, sidebar/gallery/tasks/settings/logout modal
-- All 365 security checks passed with 0 errors
-- No changes to api/, MainActivity.java, Google @capgo/capacitor-social-login, cloud sync, image generation logic, or WindowInsets

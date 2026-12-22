@@ -118,5 +118,6 @@ export function getKeyPoolStatus(): Record<string, { total: number; active: numb
 
 // Convenience: configure the standard providers once at module load.
 configurePool('gemini', ['GEMINI_API_KEY', 'GEMINI_API_KEYS']);
+configurePool('mistral', ['MISTRAL_API_KEY', 'MISTRAL_API_KEYS']);
 configurePool('groq', ['GROQ_API_KEY', 'GROQ_API_KEYS']);
 configurePool('cerebras', ['CEREBRAS_API_KEY', 'CEREBRAS_API_KEYS']);

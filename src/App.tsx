@@ -484,6 +484,13 @@ function safeStorageGet(key: string): string | null {
 }
 
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
+// HTTP 0 (browser network-layer failure) and AbortError / "Failed to fetch" are
+// treated as network errors: they merit a single delayed retry on chat requests.
+function isNetworkFailure(error: unknown): boolean {
+  if (error instanceof DOMException && error.name === 'AbortError') return true;
+  if (error instanceof TypeError && /failed to fetch/i.test(error.message)) return true;
+  return false;
+}
 // Normal chat uses a 15s budget; image requests override it with 45s at the call site.
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
@@ -583,10 +590,11 @@ type JsonResponse<T> = { ok: boolean; status: number; data: T | null; token: str
 async function postJson<T>(
   url: string,
   body: unknown,
-  opts?: { timeoutMs?: number; retries?: number; getToken?: (pin: string) => Promise<string | null> },
+  opts?: { timeoutMs?: number; retries?: number; retryDelayMs?: number; signal?: AbortSignal; getToken?: (pin: string) => Promise<string | null> },
 ): Promise<JsonResponse<T>> {
   const timeoutMs = opts?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const retries = opts?.retries ?? 2;
+  const retryDelayMs = opts?.retryDelayMs ?? 900;
   const getToken = opts?.getToken;
   // Fail immediately when the device is offline instead of burning the retry budget.
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -596,6 +604,13 @@ async function postJson<T>(
   const send = async (token: string | null, attempt: number) => {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    // External "Stop generation" wins over the timer: the user's click aborts the
+    // in-flight fetch immediately instead of waiting for the retry/timeout budget.
+    const stopExternal = () => controller.abort();
+    if (opts?.signal) {
+      if (opts.signal.aborted) controller.abort();
+      else opts.signal.addEventListener('abort', stopExternal, { once: true });
+    }
     try {
       const res = await fetch(url, {
         method: 'POST',
@@ -619,6 +634,16 @@ async function postJson<T>(
         if (controller.signal.aborted) throw parseError;
       }
       if (!res.ok) {
+        if (opts?.signal?.aborted) {
+          // Stop generation: drop the attempt immediately, no retry.
+          return { retry: false as const, ok: false as const, status: res.status, data, token };
+        }
+        // HTTP 0 (network-layer failure / CORS abort) behaves like a network error:
+        // retry once on chat-heavy requests so a transient drop never surfaces as HTTP 0.
+        if (res.status === 0 && attempt < retries) {
+          await waitMs(retryDelayMs);
+          return { retry: true as const, status: res.status, data, token };
+        }
         if (RETRYABLE_STATUSES.has(res.status) && attempt < retries) {
           await waitMs(900 * (attempt + 1));
           return { retry: true as const, status: res.status, data, token };
@@ -626,6 +651,10 @@ async function postJson<T>(
         return { retry: false as const, ok: false as const, status: res.status, data, token };
       }
       if (!parsed) {
+        if (opts?.signal?.aborted) {
+          // Stop generation: drop the attempt immediately, no retry.
+          return { retry: false as const, ok: false as const, status: res.status, data: null, token };
+        }
         if (attempt < retries) {
           await waitMs(900 * (attempt + 1));
           return { retry: true as const, status: res.status, data: null, token };
@@ -635,13 +664,21 @@ async function postJson<T>(
       return { retry: false as const, ok: true as const, status: res.status, data, token };
     } catch (error) {
       lastError = error;
+      if (opts?.signal?.aborted) {
+        // Stop generation aborts the external signal: stop immediately, do not retry.
+        return { retry: false as const, ok: false as const, status: null, data: null, token };
+      }
       if (attempt < retries) {
-        await waitMs(900 * (attempt + 1));
+        // HTTP 0 / network failure: one delayed retry so a transient drop never surfaces
+        // as HTTP 0 before exhausting the budget.
+        if (isNetworkFailure(error)) await waitMs(retryDelayMs);
+        else await waitMs(900 * (attempt + 1));
         return { retry: true as const, status: null, data: null, token };
       }
       return { retry: false as const, ok: false as const, status: null, data: null, token };
     } finally {
       window.clearTimeout(timer);
+      if (opts?.signal) opts.signal.removeEventListener('abort', stopExternal);
     }
   };
 
@@ -3154,6 +3191,10 @@ export default function App() {
   const lastMessageIdRef = useRef<string | null>(null);
   const lastSessionKeyRef = useRef<string | null>(null);
   const sendLockRef = useRef(false);
+  // External "Stop generation" handle: cancelling this controller aborts the /api/chat
+  // fetch (including the agent-team / tutor streaming paths) so the pending request dies
+  // immediately instead of burning the 65s budget or the retry loop.
+  const generationAbortRef = useRef<AbortController | null>(null);
   const enhanceLockRef = useRef(false);
   const cloudLoadedRef = useRef<Set<string>>(new Set());
   const cloudReadyRef = useRef<Set<string>>(new Set());
@@ -4516,7 +4557,7 @@ export default function App() {
   // request surfaces the friendly Arabic notice instead of the server's raw 401.
   const postChat = async (
     body: unknown,
-    opts?: { timeoutMs?: number; retries?: number },
+    opts?: { timeoutMs?: number; retries?: number; retryDelayMs?: number; signal?: AbortSignal },
   ): Promise<{ text?: string; intent?: string; error?: string; agentTeamSections?: AgentTeamSection[]; tutorFlashcards?: { q: string; a: string }[]; tutorQuiz?: { q: string; options: string[]; answerIndex: number }[] }> => {
     const result = await postJson<{
       text?: string;
@@ -4767,6 +4808,7 @@ export default function App() {
   const requestChat = async (
     history: Message[],
     att: Attachment | null,
+    signal?: AbortSignal,
   ): Promise<{ text: string; agentTeamSections: AgentTeamSection[]; tutorFlashcards: { q: string; a: string }[]; tutorQuiz: { q: string; options: string[]; answerIndex: number }[] }> => {
     const messages = history.slice(-12).map((m) => ({ role: m.role, content: m.content }));
     const docText = att?.docText;
@@ -4776,19 +4818,25 @@ export default function App() {
         lastUser.content = `${lastUser.content}\n\n[محتوى المستند المرفق «${att!.name}» — ${att!.docChars || docText.length} حرف]\n${docText}`;
       }
     }
-    const data = await postChat({
-      messages,
-      attachment:
-        att && !att.docText && att.base64
-          ? { mimeType: att.mimeType, data: att.base64, name: att.name }
+    const longRunning = tutorMode || agentTeam || webSearch;
+    const data = await postChat(
+      {
+        messages,
+        attachment:
+          att && !att.docText && att.base64
+            ? { mimeType: att.mimeType, data: att.base64, name: att.name }
+            : undefined,
+        webSearch,
+        agentTeam,
+        tutorMode,
+        settings: currentUser
+          ? { tone: currentUser.settings.assistantTone, customInstructions: currentUser.settings.customInstructions, persona: activePersona.instruction }
           : undefined,
-      webSearch,
-      agentTeam,
-      tutorMode,
-      settings: currentUser
-        ? { tone: currentUser.settings.assistantTone, customInstructions: currentUser.settings.customInstructions, persona: activePersona.instruction }
-        : undefined,
-    });
+      },
+      longRunning
+        ? { timeoutMs: 65_000, retryDelayMs: 1_500, signal }
+        : { signal },
+    );
     const reply = data && typeof data.text === 'string' ? data.text.trim() : '';
     if (!reply) throw new Error('لم يصل رد من الخادم. أعد المحاولة.');
     // Defensive guard: never pass undefined/malformed sections to the card — an empty
@@ -4827,6 +4875,12 @@ export default function App() {
     const question = [...history].reverse().find((m) => m.role === 'user')?.content || '';
     setIsLoading(true);
     setStatusText(webSearch && isLiveInfoQuery(question) ? 'يبحث في الإنترنت...' : 'يفكر...');
+    // A previous in-flight generation must not survive an abort/restart: cancel it so
+    // Stop generation can only kill one request at a time.
+    generationAbortRef.current?.abort();
+    const abortController = new AbortController();
+    generationAbortRef.current = abortController;
+    const signal = abortController.signal;
     try {
       const imageAttachment = att && !att.isPdf && !att.docText ? att : null;
       // An attached image plus an explicit edit verb becomes image-to-image editing;
@@ -4847,7 +4901,7 @@ export default function App() {
         appendMsg(sessionId, botMsg);
         return botMsg.content;
       }
-      const { text: reply, agentTeamSections: sections, tutorFlashcards: cards, tutorQuiz: quiz } = await requestChat(history, att);
+      const { text: reply, agentTeamSections: sections, tutorFlashcards: cards, tutorQuiz: quiz } = await requestChat(history, att, signal);
       if (agentTeam && sections.length > 0) {
         setAgentTeamSections(sections);
         setAgentTeamOpen(true);
@@ -4868,6 +4922,10 @@ export default function App() {
       startTypewriter(botMsg.id, reply);
       return reply;
     } catch (err) {
+      if (abortController.signal.aborted) {
+        // Stop generation: drop the turn silently, no error bubble.
+        return '';
+      }
       const message = err instanceof Error ? err.message : 'حاول مرة أخرى';
       const errMsg: Message = {
         id: `err-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -4878,6 +4936,7 @@ export default function App() {
       appendMsg(sessionId, errMsg);
       return '';
     } finally {
+      if (generationAbortRef.current === abortController) generationAbortRef.current = null;
       setIsLoading(false);
       setStatusText('');
     }
@@ -4919,6 +4978,15 @@ export default function App() {
 
     return runAssistantReply(sessionId, history, att);
   };
+
+  // يوقف طلب الشات الجارٍ (وكل الأقواس المتفرعة مثل فريق الوكلاء / المدرّس الذكي)
+  // ويغلق مؤشر التفكير دون إضافة رسالة خطأ للمستخدم.
+  const stopGeneration = useCallback(() => {
+    generationAbortRef.current?.abort();
+    generationAbortRef.current = null;
+    setIsLoading(false);
+    setStatusText('');
+  }, []);
 
   const handleSend = async () => {
     if (isLoading || attachmentBusy || !currentUser || sendLockRef.current) return;
@@ -6023,7 +6091,15 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => { setAgentTeam(true); setAgentTeamOpen(true); }}
+                        onClick={() => {
+                          const next = !agentTeam;
+                          setAgentTeam(next);
+                          if (next) {
+                            setTutorMode(false);
+                            setTutorOpen(false);
+                          }
+                          setAgentTeamOpen(next);
+                        }}
                         aria-pressed={agentTeam}
                         title={agentTeam ? 'إيقاف وضع فريق الوكلاء' : 'تفعيل فريق الوكلاء الذكي'}
                         className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${agentTeam ? 'border-[#FBBF24]/50 bg-[#FBBF24]/20 text-[#FCD34D]' : 'border-white/12 bg-white/[0.04] text-[var(--text-muted)] hover:bg-white/[0.08]'}`}
@@ -6033,7 +6109,15 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => { setTutorMode(true); setTutorOpen(true); }}
+                        onClick={() => {
+                          const next = !tutorMode;
+                          setTutorMode(next);
+                          if (next) {
+                            setAgentTeam(false);
+                            setAgentTeamOpen(false);
+                          }
+                          setTutorOpen(next);
+                        }}
                         aria-pressed={tutorMode}
                         title={tutorMode ? 'إيقاف وضع المدرس الذكي التفاعلي' : 'تفعيل المدرس الذكي التفاعلي'}
                         className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${tutorMode ? 'border-[#38BDF8]/50 bg-[#2563EB]/20 text-[#7DD3FC]' : 'border-white/12 bg-white/[0.04] text-[var(--text-muted)] hover:bg-white/[0.08]'}`}
@@ -6089,6 +6173,14 @@ export default function App() {
                     <button
                       onClick={stopReveal}
                       title="إيقاف العرض"
+                      className="tool-capsule h-10 w-10 shrink-0 bg-red-600 text-white shadow-[0_0_18px_rgba(239,68,68,0.5)] transition-colors hover:bg-red-500"
+                    >
+                      <Icon icon={Square} weight="fill" className="h-5 w-5" />
+                    </button>
+                  ) : isLoading ? (
+                    <button
+                      onClick={stopGeneration}
+                      title="إيقاف التوليد (Stop generation)"
                       className="tool-capsule h-10 w-10 shrink-0 bg-red-600 text-white shadow-[0_0_18px_rgba(239,68,68,0.5)] transition-colors hover:bg-red-500"
                     >
                       <Icon icon={Square} weight="fill" className="h-5 w-5" />

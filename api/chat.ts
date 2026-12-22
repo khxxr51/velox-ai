@@ -42,6 +42,7 @@ function readKeys(envName: string): string[] {
 
 // 所有可用的提供商密钥列表（逗号分隔皆支持）。空列表表示未配置该提供商。
 const GEMINI_KEYS = readKeys('GEMINI_API_KEY');
+const MISTRAL_KEYS = readKeys('MISTRAL_API_KEY');
 const GROQ_KEYS = readKeys('GROQ_API_KEY');
 const CEREBRAS_KEYS = readKeys('CEREBRAS_API_KEY');
 
@@ -546,6 +547,26 @@ async function generateGroq(apiKeys: string[], params: GenerateParams, timeoutMs
   throw lastError ?? new Error('لا توجد مفاتيح GROQ متاحة');
 }
 
+async function generateMistral(apiKeys: string[], params: GenerateParams, timeoutMs = ATTEMPT_TIMEOUT_MS): Promise<string> {
+  const messages = toOpenAIMessages(params);
+  let lastError: unknown = null;
+  const models = ['mistral-small-latest', 'open-mistral-nemo'];
+  for (const apiKey of apiKeys) {
+    if (!apiKey) continue;
+    for (const model of models) {
+      try {
+        return await fetchOpenAICompatible('https://api.mistral.ai/v1', apiKey, model, messages, timeoutMs);
+      } catch (error) {
+        lastError = error;
+        if (!shouldTryFallback(error)) throw error;
+        const index = apiKeys.indexOf(apiKey);
+        if (index >= 0) markKeyCooldown('mistral', index);
+      }
+    }
+  }
+  throw lastError ?? new Error('لا توجد مفاتيح MISTRAL متاحة');
+}
+
 async function generateCerebras(apiKeys: string[], params: GenerateParams, timeoutMs = ATTEMPT_TIMEOUT_MS): Promise<string> {
   const messages = toOpenAIMessages(params);
   let lastError: unknown = null;
@@ -570,6 +591,7 @@ async function generateCerebras(apiKeys: string[], params: GenerateParams, timeo
 // 只要任一提供商成功，立即返回文本；所有提供商耗尽后才抛出最后错误。
 async function generateWithProviders(
   geminiKeys: string[],
+  mistralKeys: string[],
   groqKeys: string[],
   cerebrasKeys: string[],
   params: GenerateParams,
@@ -581,7 +603,16 @@ async function generateWithProviders(
       return await generateStable(available.length ? available : geminiKeys, params);
     } catch (error) {
       lastError = error;
-      console.warn(`[api/chat] Gemini all keys failed (${describeError(error)}), failing over to GROQ/CEREBRAS`);
+      console.warn(`[api/chat] Gemini all keys failed (${describeError(error)}), failing over to MISTRAL/GROQ/CEREBRAS`);
+    }
+  }
+  if (mistralKeys.length) {
+    try {
+      const available = getAvailableKeys('mistral', mistralKeys);
+      return await generateMistral(available.length ? available : mistralKeys, params);
+    } catch (error) {
+      lastError = error;
+      console.warn(`[api/chat] MISTRAL all keys failed (${describeError(error)}), failing over to GROQ/CEREBRAS`);
     }
   }
   if (groqKeys.length) {
@@ -1673,12 +1704,16 @@ function parseTutorFlashcards(text: string): TutorFlashcard[] {
   if (!flashcardSection) return cards;
   const quizSplit = flashcardSection.split(/##\s*الاختبار السريع\s*\(Quiz\)/i);
   const flashcardBlock = quizSplit[0];
+  let pendingQuestion: string | null = null;
   for (const line of flashcardBlock.split('\n')) {
     const trimmed = line.trim();
     const qMatch = trimmed.match(/^س[:：]\s*(.+)$/);
     const aMatch = trimmed.match(/^ج[:：]\s*(.+)$/);
-    if (qMatch && aMatch) {
-      cards.push({ q: qMatch[1].trim(), a: aMatch[1].trim() });
+    if (qMatch) {
+      pendingQuestion = qMatch[1].trim();
+    } else if (aMatch && pendingQuestion) {
+      cards.push({ q: pendingQuestion, a: aMatch[1].trim() });
+      pendingQuestion = null;
     }
   }
   return cards.slice(0, 5);
@@ -2096,7 +2131,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     }
 
     if (!raw) {
-      const result = await generateWithProviders(GEMINI_KEYS, GROQ_KEYS, CEREBRAS_KEYS, {
+      const result = await generateWithProviders(GEMINI_KEYS, MISTRAL_KEYS, GROQ_KEYS, CEREBRAS_KEYS, {
         contents: buildContents(liveContext),
         config: { systemInstruction },
       });
@@ -2107,7 +2142,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
     // Single-pass structured multi-agent pipeline: four tagged sections in one generation call.
     if (agentTeam) {
       const agentInstruction = agentTeamSystemInstruction(systemInstruction, question, liveContext);
-      const agentResult = await generateWithProviders(GEMINI_KEYS, GROQ_KEYS, CEREBRAS_KEYS, {
+      const agentResult = await generateWithProviders(GEMINI_KEYS, MISTRAL_KEYS, GROQ_KEYS, CEREBRAS_KEYS, {
         contents: buildContents(liveContext),
         config: { systemInstruction: agentInstruction },
       });
@@ -2126,7 +2161,7 @@ export default async function handler(req: HandlerRequest, res: HandlerResponse)
         return res.status(400).json({ error: 'يرجى إرسال الموضوع المطلوب شرحه والتدرب عليه.' });
       }
       try {
-        const tutorResult = await generateWithProviders(GEMINI_KEYS, GROQ_KEYS, CEREBRAS_KEYS, {
+        const tutorResult = await generateWithProviders(GEMINI_KEYS, MISTRAL_KEYS, GROQ_KEYS, CEREBRAS_KEYS, {
           contents: `الموضوع: ${source}\n${liveContext ? '\n[سياق حي مرفق]\n' + liveContext : ''}`,
           config: {
             systemInstruction: tutorSystemInstruction(source, liveContext),
