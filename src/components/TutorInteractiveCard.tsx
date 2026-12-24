@@ -15,7 +15,7 @@ interface TutorInteractiveCardProps {
   onClose: () => void;
 }
 
-const CARD_COLOR = 'border-[#38BDF8]/20 bg-[#38BDF8]/10';
+const CARD_COLOR = 'border-[#10B981]/20 bg-[#10B981]/10';
 const QUIZ_COLOR = 'border-[#A78BFA]/20 bg-[#A78BFA]/10';
 
 function copyText(text: string) {
@@ -41,11 +41,11 @@ function TutorCardStage({ section, active }: { section: TutorFlashcard; active: 
         className="flex w-full items-center justify-between px-4 py-3 text-left transition-colors hover:bg-white/[0.03]"
       >
         <div className="flex items-center gap-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-full border border-[#38BDF8]/20 bg-white/[0.08] text-[#38BDF8]">
+          <div className="flex h-8 w-8 items-center justify-center rounded-full border border-[#10B981]/20 bg-white/[0.08] text-[#10B981]">
             <VeloxIcon icon={StudyIcon} className="h-4 w-4" />
           </div>
           <div>
-            <div className="text-sm font-semibold text-[#38BDF8]">بطاقة مراجعة</div>
+            <div className="text-sm font-semibold text-[#10B981]">بطاقة مراجعة</div>
             <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">Flashcard</div>
           </div>
         </div>
@@ -55,7 +55,7 @@ function TutorCardStage({ section, active }: { section: TutorFlashcard; active: 
       {open && (
         <div className="border-t border-[var(--border-color)] bg-[var(--bg-elev)] p-4">
           <div className="mb-2 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-main)]">
-            <span className="font-semibold text-[#38BDF8]">س: </span>{section.q}
+            <span className="font-semibold text-[#10B981]">س: </span>{section.q}
           </div>
           <div className="mb-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-main)]">
             <span className="font-semibold text-[#34D399]">ج: </span>{section.a}
@@ -184,7 +184,7 @@ export function TutorInteractiveCard({ flashcards, quiz, open, onClose }: TutorI
       >
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-color)] px-4 py-3 sm:px-6 sm:py-4">
           <h2 className="flex items-center gap-2 text-base font-bold">
-            <VeloxIcon icon={StudyIcon} className="h-5 w-5 text-[#38BDF8]" />
+            <VeloxIcon icon={StudyIcon} className="h-5 w-5 text-[#10B981]" />
             المدرس الذكي التفاعلي
           </h2>
           <button
@@ -204,8 +204,8 @@ export function TutorInteractiveCard({ flashcards, quiz, open, onClose }: TutorI
           </p>
 
           <div className="overflow-hidden rounded-xl border border-[var(--border-color)]">
-            <div className="border-b border-[var(--border-color)] bg-[#38BDF8]/10 px-4 py-3">
-              <h3 className="text-sm font-semibold text-[#38BDF8]">بطاقات المراجعة ({flashcards.length})</h3>
+            <div className="border-b border-[var(--border-color)] bg-[#10B981]/10 px-4 py-3">
+              <h3 className="text-sm font-semibold text-[#10B981]">بطاقات المراجعة ({flashcards.length})</h3>
             </div>
             <div className="space-y-3 p-4">
               {flashcards.length === 0 ? (
@@ -265,7 +265,7 @@ export function TutorInteractiveCard({ flashcards, quiz, open, onClose }: TutorI
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#2563EB] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8]"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#059669] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8]"
             >
               إغلاق
             </button>

@@ -15,17 +15,17 @@ export interface AgentTeamSection {
 }
 
 const STAGE_LABELS: Record<AgentTeamSection['stage'], { ar: string; en: string; color: string }> = {
-  researcher: { ar: 'الباحث', en: 'Researcher', color: 'text-[#38BDF8]' },
+  researcher: { ar: 'الباحث', en: 'Researcher', color: 'text-[#10B981]' },
   architect: { ar: 'المهندس المعماري', en: 'Architect', color: 'text-[#A78BFA]' },
   executor: { ar: 'المنفذ', en: 'Executor', color: 'text-[#34D399]' },
-  reviewer: { ar: 'المدقق', en: 'Reviewer', color: 'text-[#FBBF24]' },
+  reviewer: { ar: 'المدقق', en: 'Reviewer', color: 'text-[#34D399]' },
 };
 
 const GRADIENT_COLORS: Record<AgentTeamSection['stage'], string> = {
-  researcher: 'bg-[#38BDF8]/10 border-[#38BDF8]/20',
+  researcher: 'bg-[#10B981]/10 border-[#10B981]/20',
   architect: 'bg-[#A78BFA]/10 border-[#A78BFA]/20',
   executor: 'bg-[#34D399]/10 border-[#34D399]/20',
-  reviewer: 'bg-[#FBBF24]/10 border-[#FBBF24]/20',
+  reviewer: 'bg-[#34D399]/10 border-[#34D399]/20',
 };
 
 function copyText(text: string) {
@@ -120,7 +120,7 @@ export function AgentTeamCard({ sections, open, onClose }: AgentTeamCardProps) {
       >
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-color)] px-4 py-3 sm:px-6 sm:py-4">
           <h2 className="flex items-center gap-2 text-base font-bold">
-            <VeloxIcon icon="userCircle" className="h-5 w-5 text-[#38BDF8]" />
+            <VeloxIcon icon="userCircle" className="h-5 w-5 text-[#10B981]" />
             فريق الوكلاء الذكي
           </h2>
           <button
@@ -152,7 +152,7 @@ export function AgentTeamCard({ sections, open, onClose }: AgentTeamCardProps) {
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#2563EB] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8]"
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#059669] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8]"
           >
             إغلاق
           </button>

@@ -57,8 +57,8 @@ function CodeBlock({ language, code }: CodeBlockProps) {
           >
             {copied ? (
               <>
-                <VeloxIcon icon={Check} className="h-3.5 w-3.5 text-[#38BDF8]" />
-                <span className="text-[#38BDF8]">Copied</span>
+                <VeloxIcon icon={Check} className="h-3.5 w-3.5 text-[#10B981]" />
+                <span className="text-[#10B981]">Copied</span>
               </>
             ) : (
               <>
@@ -135,7 +135,7 @@ function renderInline(text: string): React.ReactNode[] {
             href={link[2]}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-[#38BDF8] underline decoration-[#38BDF8]/40 underline-offset-2 transition-colors hover:text-[#38BDF8]"
+            className="text-[#10B981] underline decoration-[#10B981]/40 underline-offset-2 transition-colors hover:text-[#10B981]"
           >
             {link[1]}
           </a>
@@ -259,7 +259,7 @@ function TableChart({
               onClick={() => onSelectColumn(col)}
               className={`rounded-full border px-2 py-0.5 text-[10px] transition-colors ${
                 col === activeColumn
-                  ? "border-[#38BDF8]/50 bg-[#38BDF8]/20 text-[#0284C7] dark:text-[#7DD3FC]"
+                  ? "border-[#10B981]/50 bg-[#10B981]/20 text-[#0284C7] dark:text-[#34D399]"
                   : "border-[var(--md-border)] text-[var(--md-text-dim)] hover:bg-[var(--md-surface-2)]"
               }`}
             >
@@ -283,7 +283,7 @@ function TableChart({
                 {format(value)}
               </span>
               <div
-                className="w-full max-w-[64px] rounded-t-md bg-gradient-to-t from-[#2563EB]/80 to-[#38BDF8] transition-all duration-300 group-hover:from-[#38BDF8] group-hover:to-[#7DD3FC] group-hover:shadow-lg group-hover:shadow-[#2563EB]/25"
+                className="w-full max-w-[64px] rounded-t-md bg-gradient-to-t from-[#059669]/80 to-[#10B981] transition-all duration-300 group-hover:from-[#10B981] group-hover:to-[#34D399] group-hover:shadow-lg group-hover:shadow-[#059669]/25"
                 style={{ height }}
               />
               <span
@@ -322,7 +322,7 @@ function TableBlock({ headers, rows, blockKey }: TableBlockProps) {
             type="button"
             onClick={() => downloadCsv(headers, rows)}
             title="تحميل الجدول كملف Excel متوافق (.csv بترميز UTF-8)"
-            className="inline-flex items-center gap-1 rounded-md border border-[#38BDF8]/40 bg-[#38BDF8]/15 px-2 py-1 text-[11px] font-medium text-[#0284C7] transition-colors hover:bg-[#38BDF8]/25 dark:text-[#7DD3FC]"
+            className="inline-flex items-center gap-1 rounded-md border border-[#10B981]/40 bg-[#10B981]/15 px-2 py-1 text-[11px] font-medium text-[#0284C7] transition-colors hover:bg-[#10B981]/25 dark:text-[#34D399]"
           >
             <VeloxIcon icon={File} className="h-3.5 w-3.5" />
             Excel

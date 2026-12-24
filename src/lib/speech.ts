@@ -14,10 +14,17 @@ export function stripMarkdownForSpeech(markdown: string): string {
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/^#{1,6}\s*/gm, '')
-    .replace(/[*_~>|#]/g, ' ')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/[*_~>|#{}[\]]/g, ' ')
+    .replace(/---+/g, ' ')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 1500);
+}
+
+function isArabic(text: string): boolean {
+  return /[\u0600-\u06FF]/.test(text);
 }
 
 let activeUtterance: SpeechSynthesisUtterance | null = null;
@@ -38,12 +45,19 @@ export function speakText(
   if (!clean) return false;
 
   const utterance = new SpeechSynthesisUtterance(clean);
-  utterance.lang = 'ar-SA';
-  utterance.rate = 1;
+  const arabic = isArabic(clean);
+  utterance.lang = arabic ? 'ar-SA' : 'en-US';
+  utterance.rate = arabic ? 0.95 : 1;
   utterance.pitch = 1;
 
-  const arabicVoice = window.speechSynthesis.getVoices().find((voice) => voice.lang?.toLowerCase().startsWith('ar'));
-  if (arabicVoice) utterance.voice = arabicVoice;
+  const voices = window.speechSynthesis.getVoices();
+  const preferred = arabic
+    ? voices.find((v) => /ar/i.test(v.lang) && /google/i.test(v.name))
+      || voices.find((v) => /ar/i.test(v.lang) && /microsoft/i.test(v.name))
+      || voices.find((v) => /ar/i.test(v.lang))
+    : voices.find((v) => v.lang?.toLowerCase().startsWith('en') && /google/i.test(v.name))
+      || voices.find((v) => v.lang?.toLowerCase().startsWith('en'));
+  if (preferred) utterance.voice = preferred;
 
   activeUtterance = utterance;
   let finished = false;

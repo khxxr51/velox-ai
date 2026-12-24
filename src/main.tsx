@@ -77,7 +77,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
               border: 'none',
               borderRadius: '12px',
               padding: '12px 18px',
-              background: 'linear-gradient(135deg, #2563EB, #4F46E5)',
+              background: 'linear-gradient(135deg, #059669, #4F46E5)',
               color: '#ffffff',
               fontSize: '14px',
               fontWeight: 700,

@@ -248,7 +248,7 @@ function createWindow() {
     minHeight: 600,
     title: 'Velox AI',
     icon: path.join(__dirname, 'velox-real.ico'),
-    backgroundColor: '#0f1115',
+    backgroundColor: '#040d0a',
     autoHideMenuBar: true,
     // Show immediately (splash + dark background) instead of waiting for
     // ready-to-show, so launch feels instant with no white flash.

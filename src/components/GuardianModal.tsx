@@ -117,7 +117,7 @@ export function GuardianModal({ authAccessToken, onClose, reduceMotion }: Guardi
       >
         <div className="flex items-center justify-between border-b border-[var(--border-color)] px-4 py-3">
           <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--text-strong)]">
-            <Icon icon="shieldAlert" className="h-4 w-4 text-[#38BDF8]" />
+            <Icon icon="shieldAlert" className="h-4 w-4 text-[#10B981]" />
             🛡️ مراقب التطبيق الذكي (Velox Guardian)
           </h2>
           <button onClick={onClose} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
@@ -159,7 +159,7 @@ export function GuardianModal({ authAccessToken, onClose, reduceMotion }: Guardi
             <button
               disabled={busy}
               onClick={() => void runAction('health-check-all')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-3 py-1.5 text-xs text-white hover:bg-[#1D4ED8] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#059669] px-3 py-1.5 text-xs text-white hover:bg-[#1D4ED8] disabled:opacity-50"
             >
               <Icon icon="activity" className="h-3.5 w-3.5" /> فحص صحة شامل
             </button>
@@ -180,7 +180,7 @@ export function GuardianModal({ authAccessToken, onClose, reduceMotion }: Guardi
                 onClick={() => toggleHotConfig('autoFailover')}
                 className="flex items-center gap-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] px-3 py-2 text-right text-xs transition-colors hover:bg-[var(--hover-tint)] disabled:opacity-50"
               >
-                <Icon icon="wrench" className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
+                <Icon icon="wrench" className="h-3.5 w-3.5 shrink-0 text-[#10B981]" />
                 <span className="flex-1">
                   <span className="block font-medium">التحوّل التلقائي (autoFailover)</span>
                   <span className="block text-[10px] text-[var(--text-muted)]">
@@ -194,7 +194,7 @@ export function GuardianModal({ authAccessToken, onClose, reduceMotion }: Guardi
                 onClick={() => toggleHotConfig('forceCacheBump')}
                 className="flex items-center gap-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] px-3 py-2 text-right text-xs transition-colors hover:bg-[var(--hover-tint)] disabled:opacity-50"
               >
-                <Icon icon="wrench" className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
+                <Icon icon="wrench" className="h-3.5 w-3.5 shrink-0 text-[#10B981]" />
                 <span className="flex-1">
                   <span className="block font-medium">فرض رفع الكاش (forceCacheBump)</span>
                   <span className="block text-[10px] text-[var(--text-muted)]">
@@ -212,7 +212,7 @@ export function GuardianModal({ authAccessToken, onClose, reduceMotion }: Guardi
               <button
                 disabled={busy}
                 onClick={() => void runAction('report', { scope: 'manual', message: 'manual ping' })}
-                className="text-[10px] text-[#38BDF8] hover:underline disabled:opacity-50"
+                className="text-[10px] text-[#10B981] hover:underline disabled:opacity-50"
               >
                 أبلغ عن حادثة
               </button>
@@ -244,7 +244,7 @@ export function GuardianModal({ authAccessToken, onClose, reduceMotion }: Guardi
         </div>
 
         <div className="flex justify-end border-t border-[var(--border-color)] px-4 py-2">
-          <button onClick={onClose} className="rounded-lg bg-[#2563EB] px-4 py-1.5 text-xs text-white hover:bg-[#1D4ED8]">
+          <button onClick={onClose} className="rounded-lg bg-[#059669] px-4 py-1.5 text-xs text-white hover:bg-[#1D4ED8]">
             تم
           </button>
         </div>

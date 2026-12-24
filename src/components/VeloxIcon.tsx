@@ -22,8 +22,8 @@ export type VeloxIconType = (typeof VeloxIcons)[keyof typeof VeloxIcons];
 // Primary gradient: red/silver crystal logo colors → glass surface with duotone fills.
 // Each icon uses layered fills: base glass tint + accent duotone + specular highlight,
 // all referenced through currentColor so Tailwind text-* classes still tint the icon.
-const GLASS_TINT = '#e11d48';        // crystal red base
-const GLASS_ACCENT = '#fbbf24';      // duotone silver/gold accent
+const GLASS_TINT = '#10b981';        // emerald crystal base
+const GLASS_ACCENT = '#34d399';      // emerald crystal accent
 const GLASS_HIGHLIGHT = '#ffffff';   // specular rim
 
 const PATHS: Record<VeloxIconType, ReactNode> = {

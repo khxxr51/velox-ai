@@ -8,7 +8,13 @@ import { GuardianModal } from './components/GuardianModal';
 import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
 import { decryptJson, encryptJson, isEncrypted, migrateStoredEnvelope, veloxAlarmPlugin } from './lib/cryptoStorage';
 import type { AgentTeamSection } from './components/AgentTeamCard';
+import { Icon, DuotoneSend, DuotoneMic, DuotoneImage, DuotoneAttach, DuotoneTasks, DuotoneNewChat, DuotoneSettings } from './components/Icons';
+import { PromptLibraryModal } from './components/PromptLibraryModal';
+import { DeleteAccountModal } from './components/DeleteAccountModal';
+import { ReportContentModal } from './components/ReportContentModal';
+import { GalleryModal, downloadImage } from './components/GalleryModal';
 
+import { motion, useReducedMotion } from 'motion/react';
 // Heavy, rarely-opened modals are split into their own chunks and loaded on first
 // open. They stay out of the initial bundle so a cold start on a mid-range phone
 // or over a weak link does not pay for UI the user may never see.
@@ -82,34 +88,6 @@ const {
   Heart,
 } = VeloxIcons;
 
-const Icon = ({ icon, className }: {
-  icon: VeloxIconType;
-  className?: string;
-  weight?: unknown;
-}) => <VeloxIcon icon={icon} className={className} />;
-
-const DuotoneSend = ({ className }: { className?: string }) => (
-  <Icon icon={PaperPlaneRight} className={className} />
-);
-const DuotoneMic = ({ className }: { className?: string }) => (
-  <Icon icon={Microphone} className={className} />
-);
-const DuotoneImage = ({ className }: { className?: string }) => (
-  <Icon icon={ImageIcon} className={className} />
-);
-const DuotoneAttach = ({ className }: { className?: string }) => (
-  <Icon icon={Paperclip} className={className} />
-);
-const DuotoneTasks = ({ className }: { className?: string }) => (
-  <Icon icon={CalendarCheck} className={className} />
-);
-const DuotoneNewChat = ({ className }: { className?: string }) => (
-  <Icon icon={Plus} className={className} />
-);
-const DuotoneSettings = ({ className }: { className?: string }) => (
-  <Icon icon={Gear} className={className} />
-);
-import { motion, useReducedMotion } from 'motion/react';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { Browser } from '@capacitor/browser';
@@ -268,77 +246,7 @@ const SMART_ACTIONS: SmartAction[] = [
   { id: 'ideas', label: 'استخراج الأفكار الرئيسية', icon: Lightbulb, instruction: 'استخرج أهم الأفكار والنقاط الرئيسية من المحتوى التالي وأعد صياغتها في قائمة مرتبة.' },
 ];
 
-interface PromptTemplate { id: string; category: string; title: string; prompt: string; }
-const PROMPT_CATEGORIES = ['تلخيص وترجمة', 'برمجة', 'دراسة وبحث', 'صور سينمائية', 'رسائل رسمية'] as const;
-const PROMPT_CATEGORY_ICONS: Record<string, VeloxIconType> = {
-  'تلخيص وترجمة': Translate,
-  'برمجة': Code,
-  'دراسة وبحث': GraduationCap,
-  'صور سينمائية': Camera,
-  'رسائل رسمية': Envelope,
-};
-const PROMPT_LIBRARY: PromptTemplate[] = [
-  { id: 'sum-1', category: 'تلخيص وترجمة', title: 'تلخيص نص', prompt: 'لخّص النص التالي في 5 نقاط رئيسية واضحة، ثم اذكر الفكرة الجوهرية في سطر واحد:\n\n' },
-  { id: 'sum-2', category: 'تلخيص وترجمة', title: 'ترجمة احترافية', prompt: 'ترجم النص التالي إلى الإنجليزية ترجمة احترافية تحافظ على المعنى والأسلوب، ثم أضف ملاحظات لغوية مختصرة:\n\n' },
-  { id: 'sum-3', category: 'تلخيص وترجمة', title: 'ملخص تنفيذي', prompt: 'اكتب ملخصاً تنفيذياً موجزاً (150 كلمة كحد أقصى) للمحتوى التالي يصلح لتقرير إداري:\n\n' },
-  { id: 'dev-1', category: 'برمجة', title: 'مراجعة كود', prompt: 'راجع الكود التالي: حدد الأخطاء والمشاكل الأمنية ونقاط ضعف الأداء، ثم اقترح نسخة محسّنة مع شرح مختصر لكل تعديل:\n\n' },
-  { id: 'dev-2', category: 'برمجة', title: 'كتابة دالة', prompt: 'اكتب دالة نظيفة بلغة TypeScript تنفّذ المهمة التالية، مع معالجة الحالات الحدية وأمثلة استخدام:\n\n' },
-  { id: 'dev-3', category: 'برمجة', title: 'شرح كود', prompt: 'اشرح الكود التالي خطوة بخطوة بالعربية: ماذا يفعل، وكيف يعمل، وما أبرز نقاطه:\n\n' },
-  { id: 'study-1', category: 'دراسة وبحث', title: 'خطة مراجعة', prompt: 'أنشئ خطة مراجعة دراسية عملية لمدة 7 أيام بمعدل ساعتين يومياً للمادة التالية، موزعة على الأيام مع تقنيات تثبيت المعلومات:\n\n' },
-  { id: 'study-2', category: 'دراسة وبحث', title: 'بحث سريع', prompt: 'ابحث لي عن أحدث المعلومات الموثوقة حول الموضوع التالي مع ذكر المصادر والأرقام المهمة:\n\n' },
-  { id: 'img-1', category: 'صور سينمائية', title: 'مشهد واقعي', prompt: 'صورة سينمائية واقعية بدقة 8K: [الموضوع] في [المكان]، إضاءة درامية ذهبية وقت الغروب، عدسة 85mm وعمق ميدان ضحل، تفاصيل فائقة، 8k, masterpiece' },
-  { id: 'img-2', category: 'صور سينمائية', title: 'شعار خطي', prompt: 'صمّم شعاراً خطياً بسيطاً وأنيقاً لعلامة تجارية باسم [الاسم]، خلفية شفافة، خط هندسي حديث، ألوان [لونان]، متجهات نظيفة' },
-  { id: 'mail-1', category: 'رسائل رسمية', title: 'بريد رسمي', prompt: 'اكتب رسالة بريد إلكتروني رسمية ومهنية بالعربية إلى [الجهة/الشخص] بخصوص [الموضوع]، بنبرة لبقة ونهاية واضحة لخطوات المتابعة:' },
-  { id: 'mail-2', category: 'رسائل رسمية', title: 'اعتذار مهني', prompt: 'اكتب رسالة اعتذار مهنية رسمية عن [الموقف]، تتضمن الاعتراف بالخطأ وخطة تصحيح واضحة وتحافظ على العلاقة المهنية:' },
-];
 
-function PromptLibraryModal({ onClose, onPick }: { onClose: () => void; onPick: (prompt: string) => void }) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 md:p-6" onClick={onClose}>
-      <div
-        className="glass-modal-dark flex max-h-[88vh] w-full max-w-3xl flex-col rounded-[24px] shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-[var(--border-color)] px-4 py-3">
-          <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--text-strong)]">
-            <Icon icon={BookOpen} weight="bold" className="h-4 w-4 text-[#38BDF8]" />
-            مكتبة القوالب والبرومبتات
-            <span className="text-xs font-normal text-[var(--text-dim)]">({PROMPT_LIBRARY.length} قالباً)</span>
-          </h2>
-          <button onClick={onClose} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
-            <Icon icon={X} className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="overflow-y-auto p-3 md:p-4">
-          {PROMPT_CATEGORIES.map((category) => {
-            const CategoryIcon = PROMPT_CATEGORY_ICONS[category] ?? Sparkle;
-            return (
-              <section key={category} className="mb-4 last:mb-0">
-                <h3 className="mb-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)]">
-                  <Icon icon={CategoryIcon} className="h-3.5 w-3.5 text-[#38BDF8]" />
-                  {category}
-                </h3>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {PROMPT_LIBRARY.filter((tpl) => tpl.category === category).map((tpl) => (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onClick={() => onPick(tpl.prompt)}
-                      className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev-2)] p-3 text-right transition-colors hover:border-sky-400/50 hover:bg-[var(--hover-tint)]"
-                    >
-                      <span className="block text-xs font-semibold text-[var(--text-strong)]">{tpl.title}</span>
-                      <span className="mt-1 line-clamp-2 block text-[11px] leading-relaxed text-[var(--text-dim)]">{tpl.prompt}</span>
-                    </button>
-                  ))}
-                </div>
-              </section>
-            );
-          })}
-        </div>
-      </div>
-    </div>
-  );
-}
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -436,33 +344,6 @@ async function compressImage(src: string, quality = 0.85): Promise<string> {
   }
 }
 
-async function downloadImage(src: string, baseName: string): Promise<void> {
-  const pickExt = (): string => {
-    const dataMatch = /^data:image\/([a-z0-9.+-]+)/i.exec(src);
-    if (dataMatch) {
-      const ext = dataMatch[1].toLowerCase();
-      return ext === 'jpeg' ? 'jpg' : ext.split('+')[0];
-    }
-    const urlMatch = /\.(png|jpe?g|webp|gif)(?:[?#]|$)/i.exec(src);
-    return urlMatch ? urlMatch[1].toLowerCase() : 'png';
-  };
-  const name = `${baseName}.${pickExt()}`;
-  try {
-    const res = await fetch(src);
-    if (!res.ok) throw new Error('fetch failed');
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = name;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
-  } catch {
-    window.open(src, '_blank', 'noopener');
-  }
-}
 
 function isQuotaError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
@@ -2616,7 +2497,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
       >
         <div className="flex items-center justify-between border-b border-[var(--border-color)] px-4 py-3">
           <div className="flex items-center gap-2">
-            <Icon icon={CalendarCheck} className="h-4 w-4 text-[#38BDF8]" />
+            <Icon icon={CalendarCheck} className="h-4 w-4 text-[#10B981]" />
             <h2 className="text-sm font-semibold text-[var(--text-strong)]">المهام المجدولة</h2>
             <span className="rounded-full bg-[var(--bg-elev)] px-1.5 text-[10px] text-[var(--text-muted)]">{tasks.length}</span>
           </div>
@@ -2629,7 +2510,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
           <div className="flex items-center justify-between rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)]/40 px-3 py-2.5">
             <div className="flex items-center gap-2">
               {pushSubscribed ? (
-                <Icon icon={Bell} className="h-3.5 w-3.5 text-[#38BDF8]" />
+                <Icon icon={Bell} className="h-3.5 w-3.5 text-[#10B981]" />
               ) : (
                 <Icon icon={BellSlash} className="h-3.5 w-3.5 text-[var(--text-dim)]" />
               )}
@@ -2653,7 +2534,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
               className={`rounded-lg px-3 py-1.5 text-[11px] font-medium transition-colors disabled:opacity-60 ${
                 pushSubscribed
                   ? 'border border-red-500/30 text-red-500 hover:bg-red-500/10'
-                  : 'bg-[#2563EB] text-white hover:bg-[#1D4ED8]'
+                  : 'bg-[#059669] text-white hover:bg-[#1D4ED8]'
               }`}
             >
               {pushLoading
@@ -2728,7 +2609,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
             </div>
           )}
           {notice && (
-            <div className="flex items-start gap-1.5 rounded-lg border border-sky-400/30 bg-sky-400/10 px-3 py-2 text-[11px] text-[#0284C7] dark:text-[#7DD3FC]">
+            <div className="flex items-start gap-1.5 rounded-lg border border-sky-400/30 bg-sky-400/10 px-3 py-2 text-[11px] text-[#0284C7] dark:text-[#34D399]">
               <Icon icon={CheckCircle} className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>{notice}</span>
             </div>
@@ -2741,7 +2622,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
               className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-[var(--text-main)] hover:bg-[var(--bg-elev)]"
             >
               <span className="flex items-center gap-1.5">
-                <Icon icon={Plus} className="h-3.5 w-3.5 text-[#38BDF8]" /> مهمة جديدة
+                <Icon icon={Plus} className="h-3.5 w-3.5 text-[#10B981]" /> مهمة جديدة
               </span>
               <span className="text-[10px] text-[var(--text-dim)]">3 مهام نشطة كحد أقصى · المنطقة الزمنية: {browserTimezone}</span>
             </button>
@@ -2813,7 +2694,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                   type="button"
                   onClick={() => void createTask()}
                   disabled={saving}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:opacity-60"
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#059669] px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:opacity-60"
                 >
                   {saving ? <Icon icon={CircleNotch} className="h-3.5 w-3.5 animate-spin" /> : <Icon icon={Plus} className="h-4.5 w-4.5" />}
                   {saving ? 'جارٍ الإنشاء…' : 'إنشاء المهمة'}
@@ -2884,7 +2765,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                             onClick={() => void copyResult(task)}
                             className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]"
                           >
-                            {copiedId === task.id ? <Icon icon={Check} className="h-3 w-3 text-[#38BDF8]" /> : <Icon icon={Copy} className="h-4 w-4" />}
+                            {copiedId === task.id ? <Icon icon={Check} className="h-3 w-3 text-[#10B981]" /> : <Icon icon={Copy} className="h-4 w-4" />}
                             {copiedId === task.id ? 'تم النسخ' : 'نسخ'}
                           </button>
                         </div>
@@ -2909,7 +2790,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                                 onClick={() => void copyImage(task)}
                                 className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] px-2 py-1 text-[10px] text-[var(--text-soft)] hover:bg-[var(--bg-elev)]"
                               >
-                                {copiedId === `img-${task.id}` ? <Icon icon={Check} className="h-3 w-3 text-[#38BDF8]" /> : <Icon icon={Copy} className="h-4 w-4" />}
+                                {copiedId === `img-${task.id}` ? <Icon icon={Check} className="h-3 w-3 text-[#10B981]" /> : <Icon icon={Copy} className="h-4 w-4" />}
                                 {copiedId === `img-${task.id}` ? 'تم النسخ' : 'نسخ الصورة'}
                               </button>
                               <a
@@ -2938,7 +2819,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                         type="button"
                         onClick={() => void runNow(task)}
                         disabled={running || !task.is_active}
-                        className="inline-flex items-center gap-1 rounded-lg bg-[#2563EB] px-2.5 py-1 text-[10px] font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:opacity-50"
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#059669] px-2.5 py-1 text-[10px] font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:opacity-50"
                       >
                         {running ? <Icon icon={CircleNotch} className="h-3 w-3 animate-spin" /> : <Icon icon={Play} className="h-4 w-4" />}
                         {running ? 'جارٍ التشغيل…' : 'تشغيل الآن'}
@@ -3017,7 +2898,7 @@ function AuthPromptModal({
         aria-label="تسجيل الدخول"
       >
         <div className="flex items-start gap-2.5">
-          <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#38BDF8]/15 text-[#38BDF8]">
+          <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#10B981]/15 text-[#10B981]">
             <Icon icon={Lock} className="h-4.5 w-4.5" />
           </span>
           <div className="min-w-0 flex-1">
@@ -3060,7 +2941,7 @@ function AuthPromptModal({
           <button
             type="submit"
             disabled={lockRemaining > 0 || busy}
-            className="w-full rounded-xl bg-gradient-to-l from-[#2563EB] to-[#3B82F6] py-2.5 text-sm font-semibold text-white shadow-lg shadow-[#2563EB]/30 transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+            className="w-full rounded-xl bg-gradient-to-l from-[#059669] to-[#3B82F6] py-2.5 text-sm font-semibold text-white shadow-lg shadow-[#059669]/30 transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {busy ? 'جارٍ التحقق...' : 'تسجيل الدخول'}
           </button>
@@ -3083,7 +2964,7 @@ function AuthPromptModal({
         <button
           type="button"
           onClick={onSwitchToRegister}
-          className="w-full text-center text-xs text-[#0284C7] hover:text-[#38BDF8] dark:text-[#38BDF8]"
+          className="w-full text-center text-xs text-[#0284C7] hover:text-[#10B981] dark:text-[#10B981]"
         >
           إنشاء حساب جديد
         </button>
@@ -5247,16 +5128,6 @@ export default function App() {
     await sendMessage(composed, att);
   };
 
-  const copyPrompt = async (prompt: string, id: string) => {
-    try {
-      await navigator.clipboard.writeText(prompt);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1600);
-    } catch {
-      alert('تعذّر النسخ إلى الحافظة.');
-    }
-  };
-
   const promptInstall = async () => {
     if (!installEvent) return;
     try {
@@ -5297,7 +5168,7 @@ export default function App() {
   @page { margin: 16mm; }
   * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   body { margin: 0; color: #1a1a1a; background: #fff; font-family: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif; font-size: 12.5pt; line-height: 1.9; }
-  .doc-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 2px solid #2563EB; padding-bottom: 10px; margin-bottom: 22px; }
+  .doc-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 2px solid #059669; padding-bottom: 10px; margin-bottom: 22px; }
   .doc-head h1 { font-size: 17pt; margin: 0; }
   .doc-head .brand { font-size: 11pt; font-weight: 700; color: #059669; }
   .doc-head .meta { font-size: 9.5pt; color: #666; margin-top: 2px; }
@@ -5377,7 +5248,7 @@ export default function App() {
             value={pinInput}
             onChange={(e) => setPinInput(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && void handleVaultUnlock()}
-            className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-4 py-2 text-center text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-[#38BDF8]/50"
+            className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-4 py-2 text-center text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-[#10B981]/50"
           />
           {vaultError && <p className="text-xs text-red-500 dark:text-red-400">{vaultError}</p>}
           {pinLockRemaining > 0 && (
@@ -5388,7 +5259,7 @@ export default function App() {
           <button
             onClick={() => void handleVaultUnlock()}
             disabled={pinLockRemaining > 0 || vaultBusy}
-            className="w-full rounded-xl bg-[#2563EB] py-2 text-sm text-white hover:bg-[#1D4ED8] disabled:opacity-50"
+            className="w-full rounded-xl bg-[#059669] py-2 text-sm text-white hover:bg-[#1D4ED8] disabled:opacity-50"
           >
             {vaultBusy ? 'جارٍ التحقق...' : 'فك القفل'}
           </button>
@@ -5441,7 +5312,7 @@ export default function App() {
             </label>
             {authError && <p className="text-xs text-red-500 dark:text-red-400">{authError}</p>}
             {authMode === 'login' && (
-              <a href="/delete-account" className="block text-left text-xs text-[#0284C7]/70 hover:text-[#38BDF8] dark:text-[#38BDF8]/70 dark:hover:text-[#7DD3FC]">نسيت كلمة المرور؟</a>
+              <a href="/delete-account" className="block text-left text-xs text-[#0284C7]/70 hover:text-[#10B981] dark:text-[#10B981]/70 dark:hover:text-[#34D399]">نسيت كلمة المرور؟</a>
             )}
             {loginLockRemaining > 0 && (
               <p className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
@@ -5451,7 +5322,7 @@ export default function App() {
             <button
               type="submit"
               disabled={loginLockRemaining > 0 || authBusy}
-              className="w-full rounded-2xl bg-gradient-to-l from-[#2563EB] to-[#3B82F6] py-3 text-sm font-semibold text-white shadow-lg shadow-[#2563EB]/40 transition-all duration-200 hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+              className="w-full rounded-2xl bg-gradient-to-l from-[#059669] to-[#3B82F6] py-3 text-sm font-semibold text-white shadow-lg shadow-[#059669]/40 transition-all duration-200 hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {authBusy ? 'جارٍ التحقق...' : authMode === 'login' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}
             </button>
@@ -5477,7 +5348,7 @@ export default function App() {
               ))}
             </div>
           )}
-          <button onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }} className="w-full pt-1 text-center text-xs text-[#0284C7] hover:text-[#38BDF8] dark:text-[#38BDF8] dark:hover:text-[#7DD3FC]">
+          <button onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }} className="w-full pt-1 text-center text-xs text-[#0284C7] hover:text-[#10B981] dark:text-[#10B981] dark:hover:text-[#34D399]">
             {authMode === 'login' ? 'إنشاء حساب جديد' : 'العودة لتسجيل الدخول'}
           </button>
           </div>
@@ -5499,7 +5370,7 @@ export default function App() {
             value={pinInput}
             onChange={(e) => setPinInput(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handlePinSubmit()}
-            className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-4 py-2 text-center text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-[#38BDF8]/50"
+            className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-4 py-2 text-center text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-[#10B981]/50"
           />
           {pinLockRemaining > 0 && (
             <p className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
@@ -5507,7 +5378,7 @@ export default function App() {
             </p>
           )}
           <div className="flex gap-2">
-            <button onClick={handlePinSubmit} disabled={pinLockRemaining > 0} className="flex-1 rounded-xl bg-[#2563EB] py-2 text-sm text-white hover:bg-[#1D4ED8] disabled:opacity-50">فتح</button>
+            <button onClick={handlePinSubmit} disabled={pinLockRemaining > 0} className="flex-1 rounded-xl bg-[#059669] py-2 text-sm text-white hover:bg-[#1D4ED8] disabled:opacity-50">فتح</button>
             <button onClick={() => { setShowLogoutConfirm(true); setSidebarOpen(false); }} className="rounded-xl bg-[var(--bg-elev)] px-4 py-2 text-xs text-[var(--text-soft)] hover:bg-[var(--bg-hover)]">خروج</button>
           </div>
         </div>
@@ -5545,7 +5416,7 @@ export default function App() {
         />
       ) : (
         <span className="inline-flex min-w-0 flex-1 items-center gap-1 truncate">
-          {s.pinned && <Icon icon={PushPin} className="h-3 w-3 shrink-0 text-[#38BDF8]" />}
+          {s.pinned && <Icon icon={PushPin} className="h-3 w-3 shrink-0 text-[#10B981]" />}
           <span className="truncate">{s.title}</span>
         </span>
       )}
@@ -5579,10 +5450,10 @@ export default function App() {
         <div className="space-y-2 p-3">
           <button
             onClick={startNewChat}
-            className="flex w-full items-center justify-between rounded-2xl border border-[#38BDF8]/30 bg-gradient-to-l from-[#2563EB]/25 to-[#4F46E5]/10 px-3.5 py-3 text-sm font-semibold text-[var(--text-main)] shadow-[0_0_18px_rgba(37,99,235,0.25)] transition-all duration-200 hover:shadow-[0_0_24px_rgba(37,99,235,0.35)]"
+            className="flex w-full items-center justify-between rounded-2xl border border-[#10B981]/30 bg-gradient-to-l from-[#059669]/25 to-[#4F46E5]/10 px-3.5 py-3 text-sm font-semibold text-[var(--text-main)] shadow-[0_0_18px_rgba(37,99,235,0.25)] transition-all duration-200 hover:shadow-[0_0_24px_rgba(37,99,235,0.35)]"
           >
             <span>محادثة جديدة</span>
-            <DuotoneNewChat className="h-6 w-6 text-[#7DD3FC]" />
+            <DuotoneNewChat className="h-6 w-6 text-[#34D399]" />
           </button>
           <button
             onClick={startTempChat}
@@ -5603,14 +5474,14 @@ export default function App() {
             onClick={() => { setTasksOpen(true); setSidebarOpen(false); }}
             className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm text-[var(--text-main)] transition-colors hover:bg-[var(--bg-elev)]"
           >
-            <DuotoneTasks className="h-[22px] w-[22px] text-[#38BDF8]" />
+            <DuotoneTasks className="h-[22px] w-[22px] text-[#10B981]" />
             <span>المهام المجدولة</span>
-            <span className="mr-auto rounded-full bg-[#2563EB]/25 px-1.5 text-[10px] text-[#7DD3FC]">AI</span>
+            <span className="mr-auto rounded-full bg-[#059669]/25 px-1.5 text-[10px] text-[#34D399]">AI</span>
           </button>
           {installEvent && (
             <button
               onClick={() => void promptInstall()}
-              className="flex w-full items-center gap-2 rounded-xl border border-sky-400/30 bg-sky-400/10 px-3 py-2 text-sm text-[#0284C7] dark:text-[#7DD3FC] transition-colors hover:bg-sky-400/25"
+              className="flex w-full items-center gap-2 rounded-xl border border-sky-400/30 bg-sky-400/10 px-3 py-2 text-sm text-[#0284C7] dark:text-[#34D399] transition-colors hover:bg-sky-400/25"
             >
               <Icon icon={DownloadSimple} className="h-4 w-4" />
               <span>تثبيت التطبيق</span>
@@ -5691,7 +5562,7 @@ export default function App() {
           </div>
           <div className="pointer-events-none absolute left-1/2 top-1/2 hidden -translate-x-1/2 -translate-y-1/2 sm:block">
             <span className="persona-pill inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium text-white/90">
-              <Icon icon={Sparkle} className="h-3.5 w-3.5 text-[#38BDF8]" /> {activePersona.label}
+              <Icon icon={Sparkle} className="h-3.5 w-3.5 text-[#10B981]" /> {activePersona.label}
             </span>
           </div>
           <div className="ms-auto flex items-center gap-1.5">
@@ -5721,7 +5592,7 @@ export default function App() {
                   title={persona.label}
                   className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
                     personaId === persona.id
-                      ? 'velox-icon-active border-[#38BDF8]/50 bg-[#2563EB]/25 text-[#0284C7] dark:text-[#7DD3FC]'
+                      ? 'velox-icon-active border-[#10B981]/50 bg-[#059669]/25 text-[#0284C7] dark:text-[#34D399]'
                       : 'border-transparent text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
                   }`}
                 >
@@ -5799,7 +5670,7 @@ export default function App() {
                                 <div className="flex shrink-0 items-center gap-1.5">
                                   <button
                                     onClick={() => pinImageForEdit(m.image!)}
-                                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#2563EB] px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8]"
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#059669] px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8]"
                                   >
                                     <Icon icon={PencilSimple} className="h-4.5 w-4.5" /> عدّل هذه الصورة
                                   </button>
@@ -5817,7 +5688,7 @@ export default function App() {
                           <div className="msg-assistant-bubble msg-bubble-dark rounded-[24px] rounded-tl-md px-5 py-3.5 text-[15px] leading-relaxed text-[var(--text-main)]">
                             <MarkdownRenderer content={displayedContent(m)} />
                             {revealingId === m.id && (
-                              <span aria-hidden="true" className="ml-0.5 inline-block animate-pulse text-[#38BDF8] align-middle">●</span>
+                              <span aria-hidden="true" className="ml-0.5 inline-block animate-pulse text-[#10B981] align-middle">●</span>
                             )}
                           </div>
                         )}
@@ -5825,7 +5696,7 @@ export default function App() {
                           <MsgAction onClick={() => copyMessage(m)} title="نسخ الرد">
                             {copiedId === m.id ? (
                               <>
-                                <Icon icon={Check} className="h-3.5 w-3.5 text-[#38BDF8]" /> تم النسخ
+                                <Icon icon={Check} className="h-3.5 w-3.5 text-[#10B981]" /> تم النسخ
                               </>
                             ) : (
                               <>
@@ -5870,7 +5741,7 @@ export default function App() {
                         <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--text-muted)] [animation-delay:-0.15s]" />
                         <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--text-muted)]" />
                       </span>
-                      <span className={`inline-flex items-center gap-1.5 animate-pulse ${statusText.includes('الإنترنت') ? 'text-[#0284C7] dark:text-[#7DD3FC]' : ''}`}>
+                      <span className={`inline-flex items-center gap-1.5 animate-pulse ${statusText.includes('الإنترنت') ? 'text-[#0284C7] dark:text-[#34D399]' : ''}`}>
                         {statusText.includes('الإنترنت') && <Icon icon={Globe} className="h-4.5 w-4.5" />}
                         {statusText || 'يفكر...'}
                       </span>
@@ -5907,7 +5778,7 @@ export default function App() {
                     <button
                       key={action.id}
                       onClick={() => void runSmartAction(action)}
-                      className="inline-flex items-center gap-1 rounded-full border border-sky-400/30 bg-sky-400/10 px-2.5 py-1 text-[11px] text-[#0284C7] dark:text-[#7DD3FC] transition-colors hover:bg-sky-400/25"
+                      className="inline-flex items-center gap-1 rounded-full border border-sky-400/30 bg-sky-400/10 px-2.5 py-1 text-[11px] text-[#0284C7] dark:text-[#34D399] transition-colors hover:bg-sky-400/25"
                     >
                       <Icon icon={ActionIcon} className="h-4 w-4" /> {action.label}
                     </button>
@@ -5933,7 +5804,7 @@ export default function App() {
                       title={`${size.width} × ${size.height}`}
                       className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
                         imageSize === size.id
-                          ? 'velox-icon-active border-[#38BDF8]/50 bg-[#2563EB]/25 text-[#0284C7] dark:text-[#7DD3FC]'
+                          ? 'velox-icon-active border-[#10B981]/50 bg-[#059669]/25 text-[#0284C7] dark:text-[#34D399]'
                           : 'border-[var(--border-color)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
                       }`}
                     >
@@ -5952,7 +5823,7 @@ export default function App() {
                       title={style.prompt}
                       className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
                         imageStyle === style.id
-                          ? 'velox-icon-active border-[#38BDF8]/50 bg-[#2563EB]/25 text-[#0284C7] dark:text-[#7DD3FC]'
+                          ? 'velox-icon-active border-[#10B981]/50 bg-[#059669]/25 text-[#0284C7] dark:text-[#34D399]'
                           : 'border-[var(--border-color)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
                       }`}
                     >
@@ -5971,7 +5842,7 @@ export default function App() {
                       title={model.hint}
                       className={`shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
                         imageModel === model.id
-                          ? 'velox-icon-active border-[#38BDF8]/50 bg-[#2563EB]/25 text-[#0284C7] dark:text-[#7DD3FC]'
+                          ? 'velox-icon-active border-[#10B981]/50 bg-[#059669]/25 text-[#0284C7] dark:text-[#34D399]'
                           : 'border-[var(--border-color)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
                       }`}
                     >
@@ -6014,16 +5885,16 @@ export default function App() {
                   title={webSearch ? 'إيقاف البحث في الإنترنت' : 'تفعيل البحث في الإنترنت'}
                   className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                     webSearch
-                      ? 'border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#0284C7] dark:text-[#7DD3FC] hover:bg-sky-400/25'
+                      ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#0284C7] dark:text-[#34D399] hover:bg-sky-400/25'
                       : 'border-[var(--border-color)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
                   }`}
                 >
-                  <span className={`h-1.5 w-1.5 rounded-full ${webSearch ? 'animate-pulse bg-[#38BDF8]' : 'bg-gray-500'}`} />
+                  <span className={`h-1.5 w-1.5 rounded-full ${webSearch ? 'animate-pulse bg-emerald-400' : 'bg-gray-500'}`} />
                   <Icon icon={Globe} className="h-4.5 w-4.5" />
                   بحث الويب
                 </button>
                 {isLoading && statusText.includes('الإنترنت') ? (
-                  <span className="animate-pulse text-[10px] text-[#0284C7] dark:text-[#7DD3FC]">يبحث في الإنترنت...</span>
+                  <span className="animate-pulse text-[10px] text-[#0284C7] dark:text-[#34D399]">يبحث في الإنترنت...</span>
                 ) : webSearch ? (
                   <span className="hidden text-[10px] text-[var(--text-dim)] sm:inline">أحدث المعلومات من Google تلقائياً</span>
                 ) : null}
@@ -6039,7 +5910,7 @@ export default function App() {
               />
               {attachMenuOpen && (
                 <div className="mb-2 grid grid-cols-4 gap-1.5 rounded-2xl border border-white/10 bg-black/30 p-2">
-                  <button onClick={() => { fileInputRef.current?.click(); setAttachMenuOpen(false); }} title="إرفاق صورة أو مستند" className="flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] text-[var(--text-soft)] transition-colors hover:bg-white/[0.06]"><Icon icon={Paperclip} className="h-5 w-5 text-[#38BDF8]" />مرفقات</button>
+                  <button onClick={() => { fileInputRef.current?.click(); setAttachMenuOpen(false); }} title="إرفاق صورة أو مستند" className="flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] text-[var(--text-soft)] transition-colors hover:bg-white/[0.06]"><Icon icon={Paperclip} className="h-5 w-5 text-[#10B981]" />مرفقات</button>
                   <button onClick={() => { setImageMode((v) => !v); setAttachMenuOpen(false); }} title="توليد / تعديل صورة" className={`flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] transition-colors hover:bg-white/[0.06] ${imageMode ? 'text-violet-300' : 'text-[var(--text-soft)]'}`}><DuotoneImage className="h-5 w-5 text-violet-300" />صورة</button>
                   <button onClick={() => { void enhanceInputPrompt(); setAttachMenuOpen(false); }} disabled={enhancing || !input.trim()} title="تحسين النص" className="flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] text-[var(--text-soft)] transition-colors hover:bg-white/[0.06] disabled:opacity-40"><Icon icon={Sparkle} className="h-5 w-5 text-amber-300" />تحسين</button>
                   <button onClick={() => { setPromptLibOpen(true); setAttachMenuOpen(false); }} title="مكتبة القوالب" className="flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] text-[var(--text-soft)] transition-colors hover:bg-white/[0.06]"><Icon icon={BookOpen} className="h-5 w-5 text-cyan-300" />قوالب</button>
@@ -6089,9 +5960,9 @@ export default function App() {
                         onClick={() => setWebSearch((v) => !v)}
                         aria-pressed={webSearch}
                         title={webSearch ? 'إيقاف البحث في الإنترنت' : 'تفعيل البحث في الإنترنت' }
-                        className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${webSearch ? 'border-[#38BDF8]/50 bg-[#2563EB]/25 text-[#7DD3FC]' : 'border-white/12 bg-white/[0.04] text-[var(--text-muted)] hover:bg-white/[0.08]'}`}
+                        className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${webSearch ? 'border-[#10B981]/50 bg-[#059669]/25 text-[#34D399]' : 'border-white/12 bg-white/[0.04] text-[var(--text-muted)] hover:bg-white/[0.08]'}`}
                       >
-                        <span className={`h-1.5 w-1.5 rounded-full ${webSearch ? 'animate-pulse bg-[#38BDF8]' : 'bg-gray-500'}`} />
+                        <span className={`h-1.5 w-1.5 rounded-full ${webSearch ? 'animate-pulse bg-emerald-400' : 'bg-gray-500'}`} />
                         <Icon icon={Globe} className="h-4 w-4" /> بحث الويب
                       </button>
                       <button
@@ -6107,9 +5978,9 @@ export default function App() {
                         }}
                         aria-pressed={agentTeam}
                         title={agentTeam ? 'إيقاف وضع فريق الوكلاء' : 'تفعيل فريق الوكلاء الذكي'}
-                        className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${agentTeam ? 'border-[#FBBF24]/50 bg-[#FBBF24]/20 text-[#FCD34D]' : 'border-white/12 bg-white/[0.04] text-[var(--text-muted)] hover:bg-white/[0.08]'}`}
+                        className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${agentTeam ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-300 velox-icon-glow' : 'border-white/12 bg-white/[0.04] text-[var(--text-muted)] hover:bg-white/[0.08]'}`}
                       >
-                        <span className={`h-1.5 w-1.5 rounded-full ${agentTeam ? 'animate-pulse bg-[#FBBF24]' : 'bg-gray-500'}`} />
+                        <span className={`h-1.5 w-1.5 rounded-full ${agentTeam ? 'animate-pulse bg-emerald-400' : 'bg-gray-500'}`} />
                         <VeloxIcon icon={UserCircle} className="h-4 w-4" /> فريق الوكلاء
                       </button>
                       <button
@@ -6125,9 +5996,9 @@ export default function App() {
                         }}
                         aria-pressed={tutorMode}
                         title={tutorMode ? 'إيقاف وضع المدرس الذكي التفاعلي' : 'تفعيل المدرس الذكي التفاعلي'}
-                        className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${tutorMode ? 'border-[#38BDF8]/50 bg-[#2563EB]/20 text-[#7DD3FC]' : 'border-white/12 bg-white/[0.04] text-[var(--text-muted)] hover:bg-white/[0.08]'}`}
+                        className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium transition-colors ${tutorMode ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-300 velox-icon-glow' : 'border-white/12 bg-white/[0.04] text-[var(--text-muted)] hover:bg-white/[0.08]'}`}
                       >
-                        <span className={`h-1.5 w-1.5 rounded-full ${tutorMode ? 'animate-pulse bg-[#38BDF8]' : 'bg-gray-500'}`} />
+                        <span className={`h-1.5 w-1.5 rounded-full ${tutorMode ? 'animate-pulse bg-emerald-400' : 'bg-gray-500'}`} />
                         <VeloxIcon icon={GraduationCap} className="h-4 w-4" /> المدرس الذكي
                       </button>
                     </>
@@ -6170,7 +6041,7 @@ export default function App() {
                   <button
                     onClick={() => { stopSpeaking(); setSpeakingId(null); setLiveOpen(true); }}
                     title="محادثة صوتية مباشرة"
-                    className="tool-capsule h-10 w-10 shrink-0 bg-[#2563EB] text-white shadow-[0_0_20px_rgba(37,99,235,0.65)] transition-all hover:bg-[#3B82F6]"
+                    className="tool-capsule h-10 w-10 shrink-0 bg-[#059669] text-white shadow-[0_0_20px_rgba(37,99,235,0.65)] transition-all hover:bg-[#3B82F6]"
                   >
                     <Icon icon={PhoneCall} weight="fill" className="h-[22px] w-[22px]" />
                   </button>
@@ -6195,7 +6066,7 @@ export default function App() {
                       onClick={handleSend}
                       disabled={isLoading || attachmentBusy || (!input.trim() && !attachment)}
                       title="إرسال"
-                      className="tool-capsule h-11 w-11 shrink-0 bg-gradient-to-br from-[#2563EB] to-[#3B82F6] text-white shadow-[0_0_22px_rgba(37,99,235,0.65)] transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-30"
+                      className="tool-capsule h-11 w-11 shrink-0 bg-gradient-to-br from-[#059669] to-[#3B82F6] text-white shadow-[0_0_22px_rgba(37,99,235,0.65)] transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-30"
                     >
                       <DuotoneSend className="h-[22px] w-[22px]" />
                     </button>
@@ -6216,67 +6087,23 @@ export default function App() {
             <p className="mt-1.5 text-sm leading-relaxed text-[var(--text-muted)]">هل أنت متأكد أنك تريد تسجيل الخروج؟</p>
             <div className="mt-5 flex gap-2">
               <button onClick={() => setShowLogoutConfirm(false)} className="flex-1 rounded-full border border-[var(--border-color)] bg-[var(--bg-elev)] px-4 py-2.5 text-sm text-[var(--text-main)] transition-colors hover:bg-[var(--hover-tint)]">إلغاء</button>
-              <button onClick={handleSignOut} className="flex-1 rounded-full bg-gradient-to-l from-[#2563EB] to-[#4F46E5] px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-[#2563EB]/30 transition-all hover:brightness-110">تأكيد تسجيل الخروج</button>
+              <button onClick={handleSignOut} className="flex-1 rounded-full bg-gradient-to-l from-[#059669] to-[#4F46E5] px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-[#059669]/30 transition-all hover:brightness-110">تأكيد تسجيل الخروج</button>
             </div>
           </div>
         </div>
       )}
+
       {galleryOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 md:p-6" onClick={() => setGalleryOpen(false)}>
-          <div
-            className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-[var(--border-color)] px-4 py-3">
-              <h2 className="inline-flex items-center gap-2 text-base font-bold">
-                <Icon icon={ImageIcon} className="h-4 w-4 text-[#38BDF8]" />
-                معرض صوري <span className="text-xs font-normal text-[var(--text-dim)]">({galleryImages.length})</span>
-              </h2>
-              <button onClick={() => setGalleryOpen(false)} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
-                <Icon icon={X} className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="overflow-y-auto p-3 md:p-4">
-              {galleryImages.length === 0 ? (
-                <p className="py-16 text-center text-sm text-[var(--text-dim)]">لم تولّد أي صورة بعد — فعّل وضع الصور واطلب صورة من محادثاتك.</p>
-              ) : (
-                <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-                  {galleryImages.map((img) => (
-                    <div key={img.id} className="msg-bubble-dark overflow-hidden rounded-2xl">
-                      <img src={img.src} alt={img.prompt} loading="lazy" className="block h-36 w-full object-cover" />
-                      <div className="space-y-1.5 p-2">
-                        <p dir="ltr" title={img.prompt} className="line-clamp-2 text-[10px] leading-relaxed text-[var(--text-muted)]">{img.prompt}</p>
-                        <p className="truncate text-[10px] text-[var(--text-dim)]">{img.sessionTitle}</p>
-                        <div className="flex gap-1">
-                          <button
-                            onClick={() => void downloadImage(img.src, `velox-gallery-${img.id}`)}
-                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-[var(--inverse-bg)] py-1 text-[10px] font-semibold text-[var(--inverse-text)] transition-colors hover:opacity-90"
-                          >
-                            <Icon icon={DownloadSimple} className="h-4 w-4" /> تحميل
-                          </button>
-                          <button
-                            onClick={() => void copyPrompt(img.prompt, img.id)}
-                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-[var(--bg-elev)] py-1 text-[10px] text-[var(--text-soft)] transition-colors hover:bg-[var(--bg-hover)]"
-                          >
-                            {copiedId === img.id ? (
-                              <>
-                                <Icon icon={Check} className="h-4 w-4" /> تم النسخ
-                              </>
-                            ) : (
-                              <>
-                                <Icon icon={Copy} className="h-4 w-4" /> البرومبت
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        <GalleryModal
+          images={(currentUser?.sessions || [])
+            .flatMap((s) =>
+              s.messages
+                .filter((m) => Boolean(m.image))
+                .map((m) => ({ id: m.id, src: m.image as string, prompt: m.imagePrompt || m.content, sessionTitle: s.title, timestamp: m.timestamp }))
+            )
+            .sort((a, b) => b.timestamp - a.timestamp)}
+          onClose={() => setGalleryOpen(false)}
+        />
       )}
 
       {agentTeamOpen && (
@@ -6332,7 +6159,7 @@ export default function App() {
                       aria-pressed={active}
                       className={`flex flex-col items-center gap-1 rounded-xl border px-2 py-2.5 text-center transition-colors ${
                         active
-                          ? 'border-[#38BDF8]/60 bg-[#38BDF8]/10 text-[#0284C7] dark:text-[#7DD3FC]'
+                          ? 'border-[#10B981]/60 bg-[#10B981]/10 text-[#0284C7] dark:text-[#34D399]'
                           : 'border-[var(--border-color)] bg-[var(--bg-elev)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
                       }`}
                     >
@@ -6366,7 +6193,7 @@ export default function App() {
                 className="mb-1 w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
               />
               <div className="flex gap-1">
-                <button onClick={savePinDraft} className="flex-1 rounded-lg bg-[#2563EB] py-1 text-xs text-white hover:bg-[#1D4ED8]">حفظ الرمز</button>
+                <button onClick={savePinDraft} className="flex-1 rounded-lg bg-[#059669] py-1 text-xs text-white hover:bg-[#1D4ED8]">حفظ الرمز</button>
                 {currentUser.settings.pinCode && (
                   <button
                     onClick={async () => {
@@ -6389,7 +6216,7 @@ export default function App() {
               onClick={() => setPrivacyOpen(true)}
               className="flex w-full items-center gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-3 py-2.5 text-right text-xs text-[var(--text-main)] transition-colors hover:bg-[var(--hover-tint)]"
             >
-              <Icon icon={ShieldCheck} className="h-4 w-4 shrink-0 text-[#38BDF8]" />
+              <Icon icon={ShieldCheck} className="h-4 w-4 shrink-0 text-[#10B981]" />
               <span className="flex-1">
                 <span className="block font-semibold">سياسة الخصوصية والأمان</span>
                 <span className="block text-[10px] text-[var(--text-muted)]">كيف نحمي محادثاتك وبياناتك</span>
@@ -6397,9 +6224,9 @@ export default function App() {
             </button>
             <button
               onClick={() => setGuardianOpen(true)}
-              className="flex w-full items-center gap-2 rounded-xl border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-3 py-2.5 text-right text-xs text-[var(--text-main)] transition-colors hover:bg-[#38BDF8]/20"
+              className="flex w-full items-center gap-2 rounded-xl border border-[#10B981]/40 bg-[#10B981]/10 px-3 py-2.5 text-right text-xs text-[var(--text-main)] transition-colors hover:bg-[#10B981]/20"
             >
-              <Icon icon="shieldAlert" className="h-4 w-4 shrink-0 text-[#38BDF8]" />
+              <Icon icon="shieldAlert" className="h-4 w-4 shrink-0 text-[#10B981]" />
               <span className="flex-1">
                 <span className="block font-semibold">🛡️ مراقب التطبيق الذكي</span>
                 <span className="block text-[10px] text-[var(--text-muted)]">حالة النظام، سجل الأعطال، والإصلاح التلقائي</span>
@@ -6423,7 +6250,7 @@ export default function App() {
               >
                 <Icon icon={Trash} className="h-4.5 w-4.5" /> حذف السجل
               </button>
-              <button onClick={() => setSettingsOpen(false)} className="mr-auto rounded-lg bg-[#2563EB] px-4 py-1.5 text-xs text-white hover:bg-[#1D4ED8]">تم</button>
+              <button onClick={() => setSettingsOpen(false)} className="mr-auto rounded-lg bg-[#059669] px-4 py-1.5 text-xs text-white hover:bg-[#1D4ED8]">تم</button>
             </div>
             <div className="border-t border-[var(--border-color)] pt-3">
               <label className="mb-1 block text-xs font-semibold text-[var(--text-strong)]">
@@ -6431,7 +6258,7 @@ export default function App() {
               </label>
               <p className="mb-2 text-[10px] text-[var(--text-muted)]">
                 {externalEmail
-                  ? <>البريد المرتبط: <span className="text-[#0284C7] dark:text-[#7DD3FC]">{externalEmail}</span> {emailVerifiedAt && <span className="opacity-60">(موثّق)</span>}</>
+                  ? <>البريد المرتبط: <span className="text-[#0284C7] dark:text-[#34D399]">{externalEmail}</span> {emailVerifiedAt && <span className="opacity-60">(موثّق)</span>}</>
                   : 'لم تربط بريداً خارجياً بعد. الربط يتيح استعادة كلمة المرور وحذف الحساب بدون تسجيل الدخول.'}
                 {pendingEmail && <span className="block text-amber-500">بانتظار التوثيق: {pendingEmail}</span>}
               </p>
@@ -6451,7 +6278,7 @@ export default function App() {
                 autoComplete="current-password"
                 className="mb-1 w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
               />
-              {emailLinkMsg && <p className={`mb-1 text-[10px] ${emailLinkOk ? 'text-[#38BDF8]' : 'text-red-500'}`}>{emailLinkMsg}</p>}
+              {emailLinkMsg && <p className={`mb-1 text-[10px] ${emailLinkOk ? 'text-[#10B981]' : 'text-red-500'}`}>{emailLinkMsg}</p>}
               <button
                 disabled={emailLinkBusy}
                 onClick={async () => {
@@ -6477,7 +6304,7 @@ export default function App() {
                   } catch { setEmailLinkMsg('تعذّر الاتصال بالخادم.'); setEmailLinkOk(false); }
                   setEmailLinkBusy(false);
                 }}
-                className="w-full rounded-lg bg-[#2563EB] py-1.5 text-xs text-white hover:bg-[#1D4ED8] disabled:opacity-50"
+                className="w-full rounded-lg bg-[#059669] py-1.5 text-xs text-white hover:bg-[#1D4ED8] disabled:opacity-50"
               >
                 {emailLinkBusy ? 'جارٍ الإرسال...' : externalEmail ? 'تغيير البريد' : 'ربط البريد'}
               </button>
@@ -6518,7 +6345,7 @@ export default function App() {
           <div className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-5 text-sm text-[var(--text-main)]">
             <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2">
               <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--text-strong)]">
-                <Icon icon={ShieldCheck} className="h-4 w-4 text-[#38BDF8]" /> سياسة الخصوصية والأمان
+                <Icon icon={ShieldCheck} className="h-4 w-4 text-[#10B981]" /> سياسة الخصوصية والأمان
               </h2>
               <button onClick={() => setPrivacyOpen(false)} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
                 <Icon icon={X} className="h-4 w-4" />
@@ -6530,7 +6357,7 @@ export default function App() {
             <div className="space-y-2.5 text-xs leading-relaxed">
               <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] p-3">
                 <p className="mb-1 inline-flex items-center gap-1.5 font-semibold text-[var(--text-strong)]">
-                  <Icon icon={Lock} className="h-3.5 w-3.5 text-[#38BDF8]" /> تشفير كامل أثناء النقل (HTTPS)
+                  <Icon icon={Lock} className="h-3.5 w-3.5 text-[#10B981]" /> تشفير كامل أثناء النقل (HTTPS)
                 </p>
                 <p className="text-[var(--text-muted)]">
                   تُنقل جميع محادثاتك ورسائلك عبر اتصال مشفّر بـ HTTPS (TLS)، ولا يسمح التطبيق بأي اتصال HTTP غير مشفّر، ما يحمي بياناتك من التنصّت أو الاعتراض.
@@ -6538,7 +6365,7 @@ export default function App() {
               </div>
               <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] p-3">
                 <p className="mb-1 inline-flex items-center gap-1.5 font-semibold text-[var(--text-strong)]">
-                  <Icon icon={User} className="h-3.5 w-3.5 text-[#38BDF8]" /> مصادقة سحابية معزولة لكل مستخدم
+                  <Icon icon={User} className="h-3.5 w-3.5 text-[#10B981]" /> مصادقة سحابية معزولة لكل مستخدم
                 </p>
                 <p className="text-[var(--text-muted)]">
                   يتم تسجيل الدخول عبر مصادقة سحابية آمنة، وبيانات كل حساب معزولة تماماً عن بقية المستخدمين، ولا يمكن لأي مستخدم آخر الوصول إلى محادثاتك أو إعداداتك.
@@ -6546,7 +6373,7 @@ export default function App() {
               </div>
               <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] p-3">
                 <p className="mb-1 inline-flex items-center gap-1.5 font-semibold text-[var(--text-strong)]">
-                  <Icon icon={ShieldCheck} className="h-3.5 w-3.5 text-[#38BDF8]" /> لا بيع ولا إعلانات — ومعالجات تقنية موضحة
+                  <Icon icon={ShieldCheck} className="h-3.5 w-3.5 text-[#10B981]" /> لا بيع ولا إعلانات — ومعالجات تقنية موضحة
                 </p>
                 <p className="text-[var(--text-muted)]">
                   لا نبيع بياناتك ولا نستخدمها للإعلانات ولا نشاركها لأغراض تسويقية. لتقديم الخدمة فقط، تُرسل محادثاتك ومستنداتك وصورك إلى معالجات تقنية: Google Gemini للردود، وCloudflare لتوليد الصور، وPollinations كبديل احتياطي عند تعثّر الأساسي، وSupabase للمصادقة والتخزين، وVercel للاستضافة. عند تفعيل بحث الويب تُرسل استعلامات البحث فقط إلى DuckDuckGo وWikipedia وOpen-Meteo، وإذا ضبطت Webhook تُرسل نتيجة المهمة إلى رابطك أنت.
@@ -6554,10 +6381,10 @@ export default function App() {
               </div>
               <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] p-3">
                 <p className="mb-1 inline-flex items-center gap-1.5 font-semibold text-[var(--text-strong)]">
-                  <Icon icon={Lock} className="h-3.5 w-3.5 text-[#38BDF8]" /> حفظ محلي وسحابي — وحذف بيدك
+                  <Icon icon={Lock} className="h-3.5 w-3.5 text-[#10B981]" /> حفظ محلي وسحابي — وحذف بيدك
                 </p>
                 <p className="text-[var(--text-muted)]">
-                  تُحفظ محادثاتك محلياً في قبو مشفّر على جهازك، وتُزامَن سحابياً (بدون الصور الكبيرة) للوصول إليها من أجهزتك الأخرى. يمكنك حذف السجل محلياً من الإعدادات، أو حذف حسابك وكل بياناته المرتبطة نهائياً من «حذف الحساب نهائياً» هنا أو من صفحة حذف الحساب العامة. السياسة الكاملة: ‏<a href="/privacy" className="text-[#0284C7] underline dark:text-[#7DD3FC]">‏/privacy</a>‏.
+                  تُحفظ محادثاتك محلياً في قبو مشفّر على جهازك، وتُزامَن سحابياً (بدون الصور الكبيرة) للوصول إليها من أجهزتك الأخرى. يمكنك حذف السجل محلياً من الإعدادات، أو حذف حسابك وكل بياناته المرتبطة نهائياً من «حذف الحساب نهائياً» هنا أو من صفحة حذف الحساب العامة. السياسة الكاملة: ‏<a href="/privacy" className="text-[#0284C7] underline dark:text-[#34D399]">‏/privacy</a>‏.
                 </p>
               </div>
             </div>
@@ -6565,7 +6392,7 @@ export default function App() {
               تُحفظ محادثاتك محلياً مشفّرة، وتُزامَن نصوصها سحابياً لراحتك، ويمكنك حذف سجلها أو حسابك بالكامل في أي وقت من هذا القسم. باستخدامك التطبيق فإنك توافق على هذه السياسة.
             </p>
             <div className="flex justify-end border-t border-[var(--border-color)] pt-2">
-              <button onClick={() => setPrivacyOpen(false)} className="rounded-lg bg-[#2563EB] px-4 py-1.5 text-xs text-white hover:bg-[#1D4ED8]">فهمت</button>
+              <button onClick={() => setPrivacyOpen(false)} className="rounded-lg bg-[#059669] px-4 py-1.5 text-xs text-white hover:bg-[#1D4ED8]">فهمت</button>
             </div>
           </div>
         </div>
@@ -6625,16 +6452,16 @@ export default function App() {
               key={alert.id}
               className={`rounded-2xl border-2 p-4 shadow-2xl backdrop-blur-md ${
                 alert.status === 'completed'
-                  ? 'border-[#38BDF8]/50 bg-[#0B1220] text-[#E0F2FE]'
+                  ? 'border-[#10B981]/50 bg-[#0B1220] text-[#E0F2FE]'
                   : 'border-red-400/50 bg-red-900/90 text-red-100'
               }`}
             >
               <div className="flex items-start gap-3 velox-msg-in">
                 <div className={`mt-0.5 shrink-0 rounded-full p-1.5 ${
-                  alert.status === 'completed' ? 'bg-[#2563EB]/25' : 'bg-red-500/20'
+                  alert.status === 'completed' ? 'bg-[#059669]/25' : 'bg-red-500/20'
                 }`}>
                   {alert.status === 'completed' ? (
-                    <Icon icon={CheckCircle} className="h-5 w-5 text-[#38BDF8]" />
+                    <Icon icon={CheckCircle} className="h-5 w-5 text-[#10B981]" />
                   ) : (
                     <Icon icon={XCircle} className="h-5 w-5 text-red-400" />
                   )}
@@ -6642,7 +6469,7 @@ export default function App() {
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-bold">{alert.title}</p>
                   <p className={`mt-0.5 text-xs font-medium ${
-                    alert.status === 'completed' ? 'text-[#7DD3FC]' : 'text-red-300'
+                    alert.status === 'completed' ? 'text-[#34D399]' : 'text-red-300'
                   }`}>
                     {alert.status === 'completed' ? 'اكتملت المهمة بنجاح' : 'فشل تنفيذ المهمة'}
                   </p>
@@ -6681,182 +6508,3 @@ export default function App() {
   );
 }
 
-function DeleteAccountModal({
-  onClose,
-  onDelete,
-}: {
-  onClose: () => void;
-  onDelete: (password: string) => Promise<void>;
-}) {
-  const [password, setPassword] = useState('');
-  const [confirmText, setConfirmText] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  const handleDelete = async () => {
-    if (busy) return;
-    if (confirmText.trim() !== 'DELETE') {
-      setError('اكتب DELETE كما هي للتأكيد.');
-      return;
-    }
-    if (!confirm('حذف الحساب نهائياً؟ لا يمكن التراجع وستُمحى كل محادثاتك وبياناتك.')) return;
-    setBusy(true);
-    setError('');
-    try {
-      await onDelete(password);
-    } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : 'تعذّر حذف الحساب الآن. أعد المحاولة.');
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-[65] flex items-center justify-center bg-black/60 p-4">
-      <div className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl border border-red-500/40 bg-[var(--bg-panel)] p-5 text-sm text-[var(--text-main)]">
-        <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2">
-          <h2 className="inline-flex items-center gap-2 text-base font-bold text-red-500">
-            <Icon icon={Trash} className="h-4 w-4" /> حذف الحساب نهائياً
-          </h2>
-          <button onClick={onClose} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
-            <Icon icon={X} className="h-4 w-4" />
-          </button>
-        </div>
-        <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-          سيُحذف حسابك وجميع بياناته المرتبطة (المحادثات السحابية، المهام، الاشتراكات، البلاغات) نهائياً من الخادم ومن هذا الجهاز. لا يمكن استرجاع الحساب بعد الحذف.
-        </p>
-        <div>
-          <label className="mb-1 block text-xs text-[var(--text-muted)]">أعد إدخال كلمة المرور للتأكيد:</label>
-          <input
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-xs text-[var(--text-muted)]">اكتب DELETE للتأكيد:</label>
-          <input
-            type="text"
-            value={confirmText}
-            onChange={(e) => setConfirmText(e.target.value)}
-            placeholder="DELETE"
-            dir="ltr"
-            className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-left text-xs text-[var(--text-main)] focus:outline-none"
-          />
-        </div>
-        {error && <p className="text-xs text-red-500 dark:text-red-300">{error}</p>}
-        <div className="flex justify-end gap-2 border-t border-[var(--border-color)] pt-2">
-          <button onClick={onClose} disabled={busy} className="rounded-lg bg-[var(--bg-elev)] px-3 py-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-main)]">إلغاء</button>
-          <button
-            onClick={() => void handleDelete()}
-            disabled={busy}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50"
-          >
-            {busy && <Icon icon={CircleNotch} className="h-3.5 w-3.5 animate-spin" />} حذف نهائي
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-const REPORT_REASONS: Array<{ id: string; label: string }> = [
-  { id: 'offensive', label: 'محتوى مسيء أو فظ' },
-  { id: 'hateful', label: 'كراهية أو تمييز' },
-  { id: 'sexual', label: 'محتوى جنسي غير لائق' },
-  { id: 'violent', label: 'عنف أو محتوى صادم' },
-  { id: 'misinformation', label: 'معلومات مضللة' },
-  { id: 'spam', label: 'محتوى مزعج أو دعائي' },
-  { id: 'privacy', label: 'ينتهك الخصوصية' },
-  { id: 'copyright', label: 'حقوق نشر' },
-  { id: 'other', label: 'سبب آخر' },
-];
-
-function ReportContentModal({
-  message,
-  onClose,
-  onSubmit,
-}: {
-  message: Message;
-  onClose: () => void;
-  onSubmit: (reason: string, details: string) => Promise<void>;
-}) {
-  const [reason, setReason] = useState('offensive');
-  const [details, setDetails] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  const handleSubmit = async () => {
-    if (busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      await onSubmit(reason, details.trim());
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : 'تعذّر إرسال البلاغ الآن. أعد المحاولة.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-[65] flex items-center justify-center bg-black/60 p-4">
-      <div className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-5 text-sm text-[var(--text-main)]">
-        <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2">
-          <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--text-strong)]">
-            <Icon icon={Flag} className="h-4 w-4 text-red-500" /> إبلاغ عن محتوى مسيء
-          </h2>
-          <button onClick={onClose} title="إغلاق" className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)]">
-            <Icon icon={X} className="h-4 w-4" />
-          </button>
-        </div>
-        <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-          سيراجع فريقنا هذا المحتوى المولّد ويتخذ الإجراء المناسب. لا حاجة لذكر اسمك.
-        </p>
-        <div>
-          <label className="mb-1 block text-xs text-[var(--text-muted)]">سبب البلاغ:</label>
-          <div className="grid grid-cols-2 gap-1.5">
-            {REPORT_REASONS.map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                onClick={() => setReason(r.id)}
-                aria-pressed={reason === r.id}
-                className={`rounded-lg border px-2.5 py-1.5 text-right text-[11px] transition-colors ${
-                  reason === r.id
-                    ? 'border-red-500/50 bg-red-500/15 text-red-600 dark:text-red-300'
-                    : 'border-[var(--border-color)] bg-[var(--bg-elev)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
-                }`}
-              >
-                {r.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div>
-          <label className="mb-1 block text-xs text-[var(--text-muted)]">تفاصيل إضافية (اختياري):</label>
-          <textarea
-            rows={3}
-            value={details}
-            onChange={(e) => setDetails(e.target.value.slice(0, 1000))}
-            placeholder="اشرح باختصار لماذا هذا المحتوى مسيء…"
-            className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
-          />
-        </div>
-        {error && <p className="text-xs text-red-500 dark:text-red-300">{error}</p>}
-        <div className="flex justify-end gap-2 border-t border-[var(--border-color)] pt-2">
-          <button onClick={onClose} className="rounded-lg bg-[var(--bg-elev)] px-3 py-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-main)]">إلغاء</button>
-          <button
-            onClick={() => void handleSubmit()}
-            disabled={busy}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50"
-          >
-            {busy && <Icon icon={CircleNotch} className="h-3.5 w-3.5 animate-spin" />} إرسال البلاغ
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}

@@ -430,7 +430,7 @@ export function PulseScannerModal({ onClose }: PulseScannerModalProps) {
           {mode === 'camera' && !isMeasuring && (
             <div className="space-y-3">
               <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-elev)]/40 p-5 text-center">
-                <Icon icon="camera" className="mx-auto h-10 w-10 text-[#38BDF8]" />
+                <Icon icon="camera" className="mx-auto h-10 w-10 text-[#10B981]" />
                 <p className="mt-3 text-sm font-medium text-[var(--text-main)]">القياس بالكاميرا الخلفية والفلاش (PPG)</p>
                 <p className="mt-1 text-xs text-[var(--text-dim)]">
                   غطِّ عدسة الكاميرا بإصبعك بلطف، وسيضيء الفلاش تلقائياً إن كان مدعوماً.
@@ -571,7 +571,7 @@ export function PulseScannerModal({ onClose }: PulseScannerModalProps) {
             <div className="space-y-3 text-center">
               <div className="flex items-center justify-center gap-2">
                 <span className="text-5xl font-bold text-[var(--text-strong)]">{bpm}</span>
-                <span className="text-sm font-semibold text-[#38BDF8]">BPM</span>
+                <span className="text-sm font-semibold text-[#10B981]">BPM</span>
               </div>
               {(() => {
                 const { label, color } = classifyBpm(bpm);
@@ -593,7 +593,7 @@ export function PulseScannerModal({ onClose }: PulseScannerModalProps) {
                 </button>
                 <button
                   onClick={analyzeWithAI}
-                  className="flex-1 rounded-xl py-2 text-xs font-medium text-white bg-[#2563EB] hover:bg-[#1D4ED8]"
+                  className="flex-1 rounded-xl py-2 text-xs font-medium text-white bg-[#059669] hover:bg-[#1D4ED8]"
                 >
                   تحليل النتيجة مع Velox AI
                 </button>
