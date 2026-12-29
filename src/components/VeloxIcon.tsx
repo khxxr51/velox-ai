@@ -19,7 +19,7 @@ export const VeloxIcons = {
 export type VeloxIconType = (typeof VeloxIcons)[keyof typeof VeloxIcons];
 
 // 3D Glass & Duotone Gradient icon set.
-// Primary gradient: red/silver crystal logo colors → glass surface with duotone fills.
+// Primary gradient: emerald smoked-obsidian crystal glass — duotone fills.
 // Each icon uses layered fills: base glass tint + accent duotone + specular highlight,
 // all referenced through currentColor so Tailwind text-* classes still tint the icon.
 const GLASS_TINT = '#10b981';        // emerald crystal base

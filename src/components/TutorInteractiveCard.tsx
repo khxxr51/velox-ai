@@ -15,8 +15,8 @@ interface TutorInteractiveCardProps {
   onClose: () => void;
 }
 
-const CARD_COLOR = 'border-[#10B981]/20 bg-[#10B981]/10';
-const QUIZ_COLOR = 'border-[#A78BFA]/20 bg-[#A78BFA]/10';
+const CARD_COLOR = 'border-[#34d399]/20 bg-[#34d399]/10';
+const QUIZ_COLOR = 'border-[#34d399]/20 bg-[#34d399]/10';
 
 function copyText(text: string) {
   return navigator.clipboard.writeText(text);
@@ -41,11 +41,11 @@ function TutorCardStage({ section, active }: { section: TutorFlashcard; active: 
         className="flex w-full items-center justify-between px-4 py-3 text-left transition-colors hover:bg-white/[0.03]"
       >
         <div className="flex items-center gap-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-full border border-[#10B981]/20 bg-white/[0.08] text-[#10B981]">
+          <div className="flex h-8 w-8 items-center justify-center rounded-full border border-[#34d399]/20 bg-white/[0.08] text-[#34d399]">
             <VeloxIcon icon={StudyIcon} className="h-4 w-4" />
           </div>
           <div>
-            <div className="text-sm font-semibold text-[#10B981]">بطاقة مراجعة</div>
+            <div className="text-sm font-semibold text-[#34d399]">بطاقة مراجعة</div>
             <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">Flashcard</div>
           </div>
         </div>
@@ -55,7 +55,7 @@ function TutorCardStage({ section, active }: { section: TutorFlashcard; active: 
       {open && (
         <div className="border-t border-[var(--border-color)] bg-[var(--bg-elev)] p-4">
           <div className="mb-2 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-main)]">
-            <span className="font-semibold text-[#10B981]">س: </span>{section.q}
+            <span className="font-semibold text-[#34d399]">س: </span>{section.q}
           </div>
           <div className="mb-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-main)]">
             <span className="font-semibold text-[#34D399]">ج: </span>{section.a}
@@ -94,18 +94,18 @@ function TutorQuizStage({ question, index, selected, onSelect }: { question: Tut
     <div key={index} className={`my-3 overflow-hidden rounded-xl border ${QUIZ_COLOR}`}>
       <div className="border-b border-[var(--border-color)] bg-white/[0.03] px-4 py-3">
         <div className="flex items-center gap-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-full border border-[#A78BFA]/20 bg-white/[0.08] text-[#A78BFA]">
+          <div className="flex h-8 w-8 items-center justify-center rounded-full border border-[#34d399]/20 bg-white/[0.08] text-[#34d399]">
             <VeloxIcon icon={Check} className="h-4 w-4" />
           </div>
           <div>
-            <div className="text-sm font-semibold text-[#A78BFA]">سؤال الاختبار {index + 1}</div>
+            <div className="text-sm font-semibold text-[#34d399]">سؤال الاختبار {index + 1}</div>
             <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">Quiz</div>
           </div>
         </div>
       </div>
       <div className="p-4">
         <div className="mb-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text-main)]">
-          <span className="font-semibold text-[#A78BFA]">س{index + 1}: </span>{question.q}
+          <span className="font-semibold text-[#34d399]">س{index + 1}: </span>{question.q}
         </div>
         <div className="space-y-2">
           {question.options.map((opt, i) => {
@@ -265,7 +265,7 @@ export function TutorInteractiveCard({ flashcards, quiz, open, onClose }: TutorI
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#059669] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8]"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#059669] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#064e3b]"
             >
               إغلاق
             </button>

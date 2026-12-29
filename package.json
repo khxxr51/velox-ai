@@ -31,8 +31,10 @@
       "main": "desktop/main.cjs"
     },
     "win": {
-      "target": "nsis",
-      "icon": "desktop/velox-real.ico"
+      "target": "portable",
+      "icon": "desktop/velox-real.ico",
+      "sign": null,
+      "signAndEditExecutable": false
     },
     "nsis": {
       "oneClick": true,

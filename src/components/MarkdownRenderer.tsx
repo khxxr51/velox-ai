@@ -53,7 +53,7 @@ function CodeBlock({ language, code }: CodeBlockProps) {
           <button
             type="button"
             onClick={handleCopyCode}
-            className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/70"
+            className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#34d399]/70"
           >
             {copied ? (
               <>
@@ -71,7 +71,7 @@ function CodeBlock({ language, code }: CodeBlockProps) {
             <button
               type="button"
               onClick={() => setPreviewOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/70"
+              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#34d399]/70"
             >
               <VeloxIcon icon={Play} className="h-3.5 w-3.5" />
               <span>معاينة حية</span>
@@ -259,7 +259,7 @@ function TableChart({
               onClick={() => onSelectColumn(col)}
               className={`rounded-full border px-2 py-0.5 text-[10px] transition-colors ${
                 col === activeColumn
-                  ? "border-[#10B981]/50 bg-[#10B981]/20 text-[#0284C7] dark:text-[#34D399]"
+                  ? "border-[#10B981]/50 bg-[#10B981]/20 text-[#34d399] dark:text-[#6ee7b7]"
                   : "border-[var(--md-border)] text-[var(--md-text-dim)] hover:bg-[var(--md-surface-2)]"
               }`}
             >
@@ -322,7 +322,7 @@ function TableBlock({ headers, rows, blockKey }: TableBlockProps) {
             type="button"
             onClick={() => downloadCsv(headers, rows)}
             title="تحميل الجدول كملف Excel متوافق (.csv بترميز UTF-8)"
-            className="inline-flex items-center gap-1 rounded-md border border-[#10B981]/40 bg-[#10B981]/15 px-2 py-1 text-[11px] font-medium text-[#0284C7] transition-colors hover:bg-[#10B981]/25 dark:text-[#34D399]"
+            className="inline-flex items-center gap-1 rounded-md border border-[#10B981]/40 bg-[#10B981]/15 px-2 py-1 text-[11px] font-medium text-[#34d399] transition-colors hover:bg-[#10B981]/25 dark:text-[#6ee7b7]"
           >
             <VeloxIcon icon={File} className="h-3.5 w-3.5" />
             Excel
@@ -335,7 +335,7 @@ function TableBlock({ headers, rows, blockKey }: TableBlockProps) {
               title={chartOpen ? "إخفاء الرسم البياني" : "عرض البيانات كرسم بياني أعمدة"}
               className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
                 chartOpen
-                  ? "border-sky-500/50 bg-sky-500/20 text-sky-600 dark:text-sky-300"
+                  ? "border-[#34d399]/50 bg-[#34d399]/20 text-[#34d399] dark:text-[#6ee7b7]"
                   : "border-[var(--md-border)] text-[var(--md-text-dim)] hover:bg-[var(--md-surface-2)]"
               }`}
             >

@@ -15,17 +15,17 @@ export interface AgentTeamSection {
 }
 
 const STAGE_LABELS: Record<AgentTeamSection['stage'], { ar: string; en: string; color: string }> = {
-  researcher: { ar: 'الباحث', en: 'Researcher', color: 'text-[#10B981]' },
-  architect: { ar: 'المهندس المعماري', en: 'Architect', color: 'text-[#A78BFA]' },
-  executor: { ar: 'المنفذ', en: 'Executor', color: 'text-[#34D399]' },
-  reviewer: { ar: 'المدقق', en: 'Reviewer', color: 'text-[#34D399]' },
+  researcher: { ar: 'الباحث', en: 'Researcher', color: 'text-[#34d399]' },
+  architect: { ar: 'المهندس المعماري', en: 'Architect', color: 'text-[#34d399]' },
+  executor: { ar: 'المنفذ', en: 'Executor', color: 'text-[#34d399]' },
+  reviewer: { ar: 'المدقق', en: 'Reviewer', color: 'text-[#34d399]' },
 };
 
 const GRADIENT_COLORS: Record<AgentTeamSection['stage'], string> = {
-  researcher: 'bg-[#10B981]/10 border-[#10B981]/20',
-  architect: 'bg-[#A78BFA]/10 border-[#A78BFA]/20',
-  executor: 'bg-[#34D399]/10 border-[#34D399]/20',
-  reviewer: 'bg-[#34D399]/10 border-[#34D399]/20',
+  researcher: 'bg-[#34d399]/10 border-[#34d399]/20',
+  architect: 'bg-[#34d399]/10 border-[#34d399]/20',
+  executor: 'bg-[#34d399]/10 border-[#34d399]/20',
+  reviewer: 'bg-[#34d399]/10 border-[#34d399]/20',
 };
 
 function copyText(text: string) {
@@ -152,7 +152,7 @@ export function AgentTeamCard({ sections, open, onClose }: AgentTeamCardProps) {
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#059669] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8]"
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#059669] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#14532d]"
           >
             إغلاق
           </button>

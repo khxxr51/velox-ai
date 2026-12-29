@@ -593,7 +593,7 @@ export function PulseScannerModal({ onClose }: PulseScannerModalProps) {
                 </button>
                 <button
                   onClick={analyzeWithAI}
-                  className="flex-1 rounded-xl py-2 text-xs font-medium text-white bg-[#059669] hover:bg-[#1D4ED8]"
+                  className="flex-1 rounded-xl py-2 text-xs font-medium text-white bg-[#059669] hover:bg-[#064e3b]"
                 >
                   تحليل النتيجة مع Velox AI
                 </button>

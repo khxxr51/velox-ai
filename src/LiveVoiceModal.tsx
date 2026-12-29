@@ -194,9 +194,9 @@ export function LiveVoiceModal({ onClose, onSend }: LiveVoiceModalProps) {
   const ringColor = isListening
     ? 'bg-[#10B981]/25'
     : isThinking
-      ? 'bg-sky-500/25'
+      ? 'bg-[#34d399]/25'
       : isSpeaking
-        ? 'bg-violet-500/25'
+        ? 'bg-[#6ee7b7]/25'
         : 'bg-white/10';
 
   return (
@@ -219,9 +219,9 @@ export function LiveVoiceModal({ onClose, onSend }: LiveVoiceModalProps) {
               isListening
                 ? 'border-[#10B981]/60 bg-[#10B981]/15'
                 : isThinking
-                  ? 'border-sky-400/60 bg-sky-500/15'
+                  ? 'border-[#34d399]/60 bg-[#34d399]/15'
                   : isSpeaking
-                    ? 'border-violet-400/60 bg-violet-500/15'
+                    ? 'border-[#6ee7b7]/60 bg-[#6ee7b7]/15'
                     : 'border-white/15 bg-white/5'
             }`}
           >
@@ -242,7 +242,7 @@ export function LiveVoiceModal({ onClose, onSend }: LiveVoiceModalProps) {
           )}
           {lastBot && (
             <div className="max-h-28 overflow-y-auto rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-xs leading-relaxed text-slate-300">
-              <span className="ml-1 text-sky-400">Velox:</span>
+              <span className="ml-1 text-[#34d399]">Velox:</span>
               {lastBot}
             </div>
           )}

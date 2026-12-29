@@ -63,7 +63,7 @@ export function PromptLibraryModal({ onClose, onPick }: PromptLibraryModalProps)
                       key={tpl.id}
                       type="button"
                       onClick={() => onPick(tpl.prompt)}
-                      className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev-2)] p-3 text-right transition-colors hover:border-sky-400/50 hover:bg-[var(--hover-tint)]"
+                      className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev-2)] p-3 text-right transition-colors hover:border-[#34d399]/50 hover:bg-[var(--hover-tint)]"
                     >
                       <span className="block text-xs font-semibold text-[var(--text-strong)]">{tpl.title}</span>
                       <span className="mt-1 line-clamp-2 block text-[11px] leading-relaxed text-[var(--text-dim)]">{tpl.prompt}</span>

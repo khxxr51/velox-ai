@@ -3,6 +3,7 @@ import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 
 import { VeloxIcon, VeloxIcons } from './components/VeloxIcon';
 import type { VeloxIconType } from './components/VeloxIcon';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
+import { VeloxRobot } from './components/VeloxRobot';
 import { LiveVoiceModal } from './LiveVoiceModal';
 import { GuardianModal } from './components/GuardianModal';
 import { getSpeechRecognition, isSpeechSynthesisSupported, speakText, stopSpeaking } from './lib/speech';
@@ -1370,7 +1371,7 @@ function scheduledTaskStatus(task: ScheduledTask): { label: string; className: s
     return { label: 'قيد التنفيذ', className: 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300' };
   }
   if (task.last_status === 'completed') {
-    return { label: 'مكتملة', className: 'border-sky-400/40 bg-sky-400/10 text-sky-600 dark:text-sky-300' };
+    return { label: 'مكتملة', className: 'border-[#34d399]/40 bg-[#34d399]/10 text-[#34d399] dark:text-[#6ee7b7]' };
   }
   if (task.last_status === 'timeout') {
     return { label: 'انتهت المهلة', className: 'border-orange-500/40 bg-orange-500/10 text-orange-600 dark:text-orange-300' };
@@ -2534,7 +2535,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
               className={`rounded-lg px-3 py-1.5 text-[11px] font-medium transition-colors disabled:opacity-60 ${
                 pushSubscribed
                   ? 'border border-red-500/30 text-red-500 hover:bg-red-500/10'
-                  : 'bg-[#059669] text-white hover:bg-[#1D4ED8]'
+                  : 'bg-[#059669] text-white hover:bg-[#064e3b]'
               }`}
             >
               {pushLoading
@@ -2609,7 +2610,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
             </div>
           )}
           {notice && (
-            <div className="flex items-start gap-1.5 rounded-lg border border-sky-400/30 bg-sky-400/10 px-3 py-2 text-[11px] text-[#0284C7] dark:text-[#34D399]">
+            <div className="flex items-start gap-1.5 rounded-lg border border-[#34d399]/30 bg-[#34d399]/10 px-3 py-2 text-[11px] text-[#34d399] dark:text-[#6ee7b7]">
               <Icon icon={CheckCircle} className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>{notice}</span>
             </div>
@@ -2694,7 +2695,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                   type="button"
                   onClick={() => void createTask()}
                   disabled={saving}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#059669] px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:opacity-60"
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#059669] px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-[#064e3b] disabled:opacity-60"
                 >
                   {saving ? <Icon icon={CircleNotch} className="h-3.5 w-3.5 animate-spin" /> : <Icon icon={Plus} className="h-4.5 w-4.5" />}
                   {saving ? 'جارٍ الإنشاء…' : 'إنشاء المهمة'}
@@ -2819,7 +2820,7 @@ function ScheduledTasksModal({ onClose }: { onClose: () => void }) {
                         type="button"
                         onClick={() => void runNow(task)}
                         disabled={running || !task.is_active}
-                        className="inline-flex items-center gap-1 rounded-lg bg-[#059669] px-2.5 py-1 text-[10px] font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:opacity-50"
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#059669] px-2.5 py-1 text-[10px] font-medium text-white transition-colors hover:bg-[#064e3b] disabled:opacity-50"
                       >
                         {running ? <Icon icon={CircleNotch} className="h-3 w-3 animate-spin" /> : <Icon icon={Play} className="h-4 w-4" />}
                         {running ? 'جارٍ التشغيل…' : 'تشغيل الآن'}
@@ -2941,7 +2942,7 @@ function AuthPromptModal({
           <button
             type="submit"
             disabled={lockRemaining > 0 || busy}
-            className="w-full rounded-xl bg-gradient-to-l from-[#059669] to-[#3B82F6] py-2.5 text-sm font-semibold text-white shadow-lg shadow-[#059669]/30 transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+            className="w-full rounded-xl bg-gradient-to-l from-[#059669] to-[#059669] py-2.5 text-sm font-semibold text-white shadow-lg shadow-[#059669]/30 transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {busy ? 'جارٍ التحقق...' : 'تسجيل الدخول'}
           </button>
@@ -2964,7 +2965,7 @@ function AuthPromptModal({
         <button
           type="button"
           onClick={onSwitchToRegister}
-          className="w-full text-center text-xs text-[#0284C7] hover:text-[#10B981] dark:text-[#10B981]"
+          className="w-full text-center text-xs text-[#34d399] hover:text-[#6ee7b7] dark:text-[#6ee7b7]"
         >
           إنشاء حساب جديد
         </button>
@@ -5259,7 +5260,7 @@ export default function App() {
           <button
             onClick={() => void handleVaultUnlock()}
             disabled={pinLockRemaining > 0 || vaultBusy}
-            className="w-full rounded-xl bg-[#059669] py-2 text-sm text-white hover:bg-[#1D4ED8] disabled:opacity-50"
+            className="w-full rounded-xl bg-[#059669] py-2 text-sm text-white hover:bg-[#064e3b] disabled:opacity-50"
           >
             {vaultBusy ? 'جارٍ التحقق...' : 'فك القفل'}
           </button>
@@ -5270,9 +5271,9 @@ export default function App() {
 
   if (!currentUser) {
     return (
-      <div dir="rtl" style={{ background: '#05070E' }} className="relative flex min-h-dvh flex-col overflow-hidden text-[var(--text-main)]">
+      <div dir="rtl" style={{ background: '#02120e' }} className="relative flex min-h-dvh flex-col overflow-hidden text-[var(--text-main)]">
         <div className="relative w-full shrink-0 overflow-hidden">
-          <img src="velox-robot.svg" alt="" aria-hidden="true" draggable={false} className="velox-robot-float block h-[52dvh] max-h-[520px] min-h-[300px] w-full object-cover object-top" />
+          <VeloxRobot className="velox-robot-float block h-[52dvh] max-h-[520px] min-h-[300px] w-full object-cover object-top" />
           <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[#111522] to-transparent" />
         </div>
         <div className="auth-sheet relative z-10 -mt-6 flex flex-1 flex-col px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-5">
@@ -5312,7 +5313,7 @@ export default function App() {
             </label>
             {authError && <p className="text-xs text-red-500 dark:text-red-400">{authError}</p>}
             {authMode === 'login' && (
-              <a href="/delete-account" className="block text-left text-xs text-[#0284C7]/70 hover:text-[#10B981] dark:text-[#10B981]/70 dark:hover:text-[#34D399]">نسيت كلمة المرور؟</a>
+              <a href="/delete-account" className="block text-left text-xs text-[#34d399]/70 hover:text-[#6ee7b7] dark:text-[#6ee7b7]/70 dark:hover:text-[#6ee7b7]">نسيت كلمة المرور؟</a>
             )}
             {loginLockRemaining > 0 && (
               <p className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
@@ -5322,7 +5323,7 @@ export default function App() {
             <button
               type="submit"
               disabled={loginLockRemaining > 0 || authBusy}
-              className="w-full rounded-2xl bg-gradient-to-l from-[#059669] to-[#3B82F6] py-3 text-sm font-semibold text-white shadow-lg shadow-[#059669]/40 transition-all duration-200 hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+              className="w-full rounded-2xl bg-gradient-to-l from-[#059669] to-[#059669] py-3 text-sm font-semibold text-white shadow-lg shadow-[#059669]/40 transition-all duration-200 hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {authBusy ? 'جارٍ التحقق...' : authMode === 'login' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}
             </button>
@@ -5348,7 +5349,7 @@ export default function App() {
               ))}
             </div>
           )}
-          <button onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }} className="w-full pt-1 text-center text-xs text-[#0284C7] hover:text-[#10B981] dark:text-[#10B981] dark:hover:text-[#34D399]">
+          <button onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }} className="w-full pt-1 text-center text-xs text-[#34d399] hover:text-[#6ee7b7] dark:text-[#6ee7b7] dark:hover:text-[#6ee7b7]">
             {authMode === 'login' ? 'إنشاء حساب جديد' : 'العودة لتسجيل الدخول'}
           </button>
           </div>
@@ -5378,7 +5379,7 @@ export default function App() {
             </p>
           )}
           <div className="flex gap-2">
-            <button onClick={handlePinSubmit} disabled={pinLockRemaining > 0} className="flex-1 rounded-xl bg-[#059669] py-2 text-sm text-white hover:bg-[#1D4ED8] disabled:opacity-50">فتح</button>
+            <button onClick={handlePinSubmit} disabled={pinLockRemaining > 0} className="flex-1 rounded-xl bg-[#059669] py-2 text-sm text-white hover:bg-[#064e3b] disabled:opacity-50">فتح</button>
             <button onClick={() => { setShowLogoutConfirm(true); setSidebarOpen(false); }} className="rounded-xl bg-[var(--bg-elev)] px-4 py-2 text-xs text-[var(--text-soft)] hover:bg-[var(--bg-hover)]">خروج</button>
           </div>
         </div>
@@ -5439,7 +5440,7 @@ export default function App() {
   );
 
   return (
-    <div dir="rtl" style={{ background: '#05070E' }} className="flex h-dvh overflow-hidden pt-[env(safe-area-inset-top,0px)] text-[var(--text-main)]">
+    <div dir="rtl" style={{ background: '#02120e' }} className="flex h-dvh overflow-hidden pt-[env(safe-area-inset-top,0px)] text-[var(--text-main)]">
       {sidebarOpen && <div className="fixed inset-0 z-30 bg-black/60 backdrop-blur-sm" onClick={() => setSidebarOpen(false)} />}
       <aside className={`fixed inset-y-0 right-0 z-40 flex w-[285px] max-w-[88vw] flex-col border-s border-white/10 shadow-2xl shadow-black/60 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xl transition-transform duration-300 ease-out ${sidebarOpen ? 'translate-x-0' : 'translate-x-full'}`} style={{ background: 'linear-gradient(180deg,#0D1120,#070A13)' }}>
         <div className="flex items-center gap-2 px-4 pb-1 pt-4">
@@ -5450,7 +5451,7 @@ export default function App() {
         <div className="space-y-2 p-3">
           <button
             onClick={startNewChat}
-            className="flex w-full items-center justify-between rounded-2xl border border-[#10B981]/30 bg-gradient-to-l from-[#059669]/25 to-[#4F46E5]/10 px-3.5 py-3 text-sm font-semibold text-[var(--text-main)] shadow-[0_0_18px_rgba(37,99,235,0.25)] transition-all duration-200 hover:shadow-[0_0_24px_rgba(37,99,235,0.35)]"
+            className="flex w-full items-center justify-between rounded-2xl border border-[#10B981]/30 bg-gradient-to-l from-[#059669]/25 to-[#064e3b]/10 px-3.5 py-3 text-sm font-semibold text-[var(--text-main)] shadow-[0_0_18px_rgba(16,185,129,0.25)] transition-all duration-200 hover:shadow-[0_0_24px_rgba(16,185,129,0.35)]"
           >
             <span>محادثة جديدة</span>
             <DuotoneNewChat className="h-6 w-6 text-[#34D399]" />
@@ -5466,9 +5467,9 @@ export default function App() {
             onClick={() => { setGalleryOpen(true); setSidebarOpen(false); }}
             className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm text-[var(--text-main)] transition-colors hover:bg-[var(--bg-elev)]"
           >
-            <Icon icon={ImageIcon} weight="fill" className="h-[22px] w-[22px] text-violet-400" />
+            <Icon icon={ImageIcon} weight="fill" className="h-[22px] w-[22px] text-[#34d399]" />
             <span>معرض صوري</span>
-            <span className="mr-auto rounded-full bg-violet-500/20 px-1.5 text-[10px] text-violet-300">{galleryImages.length}</span>
+            <span className="mr-auto rounded-full bg-[#34d399]/20 px-1.5 text-[10px] text-[#6ee7b7]">{galleryImages.length}</span>
           </button>
           <button
             onClick={() => { setTasksOpen(true); setSidebarOpen(false); }}
@@ -5481,7 +5482,7 @@ export default function App() {
           {installEvent && (
             <button
               onClick={() => void promptInstall()}
-              className="flex w-full items-center gap-2 rounded-xl border border-sky-400/30 bg-sky-400/10 px-3 py-2 text-sm text-[#0284C7] dark:text-[#34D399] transition-colors hover:bg-sky-400/25"
+              className="flex w-full items-center gap-2 rounded-xl border border-[#34d399]/30 bg-[#34d399]/10 px-3 py-2 text-sm text-[#34d399] dark:text-[#6ee7b7] transition-colors hover:bg-[#34d399]/25"
             >
               <Icon icon={DownloadSimple} className="h-4 w-4" />
               <span>تثبيت التطبيق</span>
@@ -5592,7 +5593,7 @@ export default function App() {
                   title={persona.label}
                   className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
                     personaId === persona.id
-                      ? 'velox-icon-active border-[#10B981]/50 bg-[#059669]/25 text-[#0284C7] dark:text-[#34D399]'
+                      ? 'velox-icon-active border-[#10B981]/50 bg-[#059669]/25 text-[#34d399] dark:text-[#6ee7b7]'
                       : 'border-transparent text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
                   }`}
                 >
@@ -5617,9 +5618,10 @@ export default function App() {
                 <p className="max-w-sm text-sm leading-relaxed text-[var(--text-muted)]">مساعدك الذكي المتكامل للمحادثة والإبداع</p>
                 <div className="mt-2 grid w-full max-w-md grid-cols-2 gap-2.5">
                   {[
-                    { icon: ImageIcon, label: 'أنشئ صورة', hint: 'صف أي مشهد وسيُرسَم فوراً بأسلوب احترافي', cls: 'col-span-2 border-white/10 text-white', iconCls: 'bg-white/[0.07] text-white', prompt: 'أنشئ صورة لـ ' },
-                    { icon: Lightbulb, label: 'اشرح فكرة', hint: 'تبسيط أي موضوع معقد', cls: 'border-white/10 text-white', iconCls: 'bg-white/[0.07] text-white', prompt: 'اشرح لي ببساطة: ' },
-                    { icon: Translate, label: 'ترجم وُلخّص', hint: 'نصوص ومستندات بأي لغة', cls: 'border-white/10 text-white', iconCls: 'bg-white/[0.07] text-white', prompt: 'لخّص وترجم لي هذا النص: ' },
+                    { icon: Lightbulb, label: 'اشركرة', hint: 'تبسيط أي موضوع معقد', cls: 'border-white/10 text-white', iconCls: 'bg-white/[0.07] text-white', prompt: 'اشر لي ببساطة: ' },
+                    { icon: ImageIcon, label: 'نشا صورة', hint: 'صف أي مشهد وسَيُرسَم فوراً بأسلوب احترافي', cls: 'border-white/10 text-white', iconCls: 'bg-white/[0.07] text-white', prompt: 'نشا صورة لـ ' },
+                    { icon: Translate, label: 'ترجم ولخص', hint: ' texts ومستندات بأي لغة', cls: 'border-white/10 text-white', iconCls: 'bg-white/[0.07] text-white', prompt: 'لخّص وترجم لي هذا النص: ' },
+                    { icon: Sparkle, label: 'المساعد العام الذكي', hint: 'إجابات و firepower دقيق', cls: 'border-white/10 text-white', iconCls: 'bg-white/[0.07] text-white', prompt: '' },
                   ].map((c) => (
                     <button
                       key={c.label}
@@ -5670,7 +5672,7 @@ export default function App() {
                                 <div className="flex shrink-0 items-center gap-1.5">
                                   <button
                                     onClick={() => pinImageForEdit(m.image!)}
-                                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#059669] px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8]"
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#059669] px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#064e3b]"
                                   >
                                     <Icon icon={PencilSimple} className="h-4.5 w-4.5" /> عدّل هذه الصورة
                                   </button>
@@ -5741,7 +5743,7 @@ export default function App() {
                         <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--text-muted)] [animation-delay:-0.15s]" />
                         <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--text-muted)]" />
                       </span>
-                      <span className={`inline-flex items-center gap-1.5 animate-pulse ${statusText.includes('الإنترنت') ? 'text-[#0284C7] dark:text-[#34D399]' : ''}`}>
+                      <span className={`inline-flex items-center gap-1.5 animate-pulse ${statusText.includes('الإنترنت') ? 'text-[#34d399] dark:text-[#6ee7b7]' : ''}`}>
                         {statusText.includes('الإنترنت') && <Icon icon={Globe} className="h-4.5 w-4.5" />}
                         {statusText || 'يفكر...'}
                       </span>
@@ -5778,7 +5780,7 @@ export default function App() {
                     <button
                       key={action.id}
                       onClick={() => void runSmartAction(action)}
-                      className="inline-flex items-center gap-1 rounded-full border border-sky-400/30 bg-sky-400/10 px-2.5 py-1 text-[11px] text-[#0284C7] dark:text-[#34D399] transition-colors hover:bg-sky-400/25"
+                      className="inline-flex items-center gap-1 rounded-full border border-[#34d399]/30 bg-[#34d399]/10 px-2.5 py-1 text-[11px] text-[#34d399] dark:text-[#6ee7b7] transition-colors hover:bg-[#34d399]/25"
                     >
                       <Icon icon={ActionIcon} className="h-4 w-4" /> {action.label}
                     </button>
@@ -5804,7 +5806,7 @@ export default function App() {
                       title={`${size.width} × ${size.height}`}
                       className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
                         imageSize === size.id
-                          ? 'velox-icon-active border-[#10B981]/50 bg-[#059669]/25 text-[#0284C7] dark:text-[#34D399]'
+                          ? 'velox-icon-active border-[#10B981]/50 bg-[#059669]/25 text-[#34d399] dark:text-[#6ee7b7]'
                           : 'border-[var(--border-color)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
                       }`}
                     >
@@ -5823,7 +5825,7 @@ export default function App() {
                       title={style.prompt}
                       className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
                         imageStyle === style.id
-                          ? 'velox-icon-active border-[#10B981]/50 bg-[#059669]/25 text-[#0284C7] dark:text-[#34D399]'
+                          ? 'velox-icon-active border-[#10B981]/50 bg-[#059669]/25 text-[#34d399] dark:text-[#6ee7b7]'
                           : 'border-[var(--border-color)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
                       }`}
                     >
@@ -5842,7 +5844,7 @@ export default function App() {
                       title={model.hint}
                       className={`shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
                         imageModel === model.id
-                          ? 'velox-icon-active border-[#10B981]/50 bg-[#059669]/25 text-[#0284C7] dark:text-[#34D399]'
+                          ? 'velox-icon-active border-[#10B981]/50 bg-[#059669]/25 text-[#34d399] dark:text-[#6ee7b7]'
                           : 'border-[var(--border-color)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
                       }`}
                     >
@@ -5855,7 +5857,7 @@ export default function App() {
             {attachment && (
               <div className="mb-2 flex items-center gap-2">
                 {attachment.docText ? (
-                  <div className="inline-flex max-w-full items-center gap-2 rounded-xl border border-sky-400/30 bg-sky-400/10 px-3 py-2">
+                  <div className="inline-flex max-w-full items-center gap-2 rounded-xl border border-[#34d399]/30 bg-[#34d399]/10 px-3 py-2">
                     <span className="text-base leading-none">📄</span>
                     <div className="min-w-0">
                       <p className="truncate text-xs font-semibold text-[var(--text-main)]" dir="auto">{attachment.name}</p>
@@ -5885,7 +5887,7 @@ export default function App() {
                   title={webSearch ? 'إيقاف البحث في الإنترنت' : 'تفعيل البحث في الإنترنت'}
                   className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                     webSearch
-                      ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#0284C7] dark:text-[#34D399] hover:bg-sky-400/25'
+                      ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#34d399] dark:text-[#6ee7b7] hover:bg-[#10B981]/25'
                       : 'border-[var(--border-color)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
                   }`}
                 >
@@ -5894,7 +5896,7 @@ export default function App() {
                   بحث الويب
                 </button>
                 {isLoading && statusText.includes('الإنترنت') ? (
-                  <span className="animate-pulse text-[10px] text-[#0284C7] dark:text-[#34D399]">يبحث في الإنترنت...</span>
+                  <span className="animate-pulse text-[10px] text-[#34d399] dark:text-[#6ee7b7]">يبحث في الإنترنت...</span>
                 ) : webSearch ? (
                   <span className="hidden text-[10px] text-[var(--text-dim)] sm:inline">أحدث المعلومات من Google تلقائياً</span>
                 ) : null}
@@ -5911,9 +5913,9 @@ export default function App() {
               {attachMenuOpen && (
                 <div className="mb-2 grid grid-cols-4 gap-1.5 rounded-2xl border border-white/10 bg-black/30 p-2">
                   <button onClick={() => { fileInputRef.current?.click(); setAttachMenuOpen(false); }} title="إرفاق صورة أو مستند" className="flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] text-[var(--text-soft)] transition-colors hover:bg-white/[0.06]"><Icon icon={Paperclip} className="h-5 w-5 text-[#10B981]" />مرفقات</button>
-                  <button onClick={() => { setImageMode((v) => !v); setAttachMenuOpen(false); }} title="توليد / تعديل صورة" className={`flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] transition-colors hover:bg-white/[0.06] ${imageMode ? 'text-violet-300' : 'text-[var(--text-soft)]'}`}><DuotoneImage className="h-5 w-5 text-violet-300" />صورة</button>
+                  <button onClick={() => { setImageMode((v) => !v); setAttachMenuOpen(false); }} title="توليد / تعديل صورة" className={`flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] transition-colors hover:bg-white/[0.06] ${imageMode ? 'text-[#6ee7b7]' : 'text-[var(--text-soft)]'}`}><DuotoneImage className="h-5 w-5 text-[#6ee7b7]" />صورة</button>
                   <button onClick={() => { void enhanceInputPrompt(); setAttachMenuOpen(false); }} disabled={enhancing || !input.trim()} title="تحسين النص" className="flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] text-[var(--text-soft)] transition-colors hover:bg-white/[0.06] disabled:opacity-40"><Icon icon={Sparkle} className="h-5 w-5 text-amber-300" />تحسين</button>
-                  <button onClick={() => { setPromptLibOpen(true); setAttachMenuOpen(false); }} title="مكتبة القوالب" className="flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] text-[var(--text-soft)] transition-colors hover:bg-white/[0.06]"><Icon icon={BookOpen} className="h-5 w-5 text-cyan-300" />قوالب</button>
+                  <button onClick={() => { setPromptLibOpen(true); setAttachMenuOpen(false); }} title="مكتبة القوالب" className="flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] text-[var(--text-soft)] transition-colors hover:bg-white/[0.06]"><Icon icon={BookOpen} className="h-5 w-5 text-[#34d399]" />قوالب</button>
                 </div>
               )}
               {editDraftId !== null && (
@@ -6006,15 +6008,15 @@ export default function App() {
                   <button
                     onClick={() => setPromptLibOpen(true)}
                     title="مكتبة القوالب والبرومبتات"
-                    className="tool-capsule h-10 w-10 shrink-0 bg-cyan-500/15 text-cyan-300 shadow-[0_0_14px_rgba(34,211,238,0.22)] transition-colors hover:bg-cyan-500/25"
+                    className="tool-capsule h-10 w-10 shrink-0 bg-[#34d399]/15 text-[#34d399] shadow-[0_0_14px_rgba(52,211,153,0.22)] transition-colors hover:bg-[#34d399]/25"
                   >
                     <Icon icon={BookOpen} weight="fill" className="h-[22px] w-[22px]" />
                   </button>
                   <button
                     onClick={() => setImageMode((v) => !v)}
                     title={imageMode ? 'وضع إنشاء الصور مفعّل' : 'تبديل إنشاء صورة'}
-                    className={`tool-capsule h-10 w-10 shrink-0 text-violet-300 shadow-[0_0_16px_rgba(167,139,250,0.35)] transition-colors ${
-                      imageMode ? 'bg-violet-500/35' : 'bg-violet-500/15 hover:bg-violet-500/25'
+                    className={`tool-capsule h-10 w-10 shrink-0 text-[#6ee7b7] shadow-[0_0_16px_rgba(167,139,250,0.35)] transition-colors ${
+                      imageMode ? 'bg-[#34d399]/35' : 'bg-[#34d399]/15 hover:bg-[#34d399]/25'
                     }`}
                   >
                     <DuotoneImage className="h-[22px] w-[22px]" />
@@ -6041,7 +6043,7 @@ export default function App() {
                   <button
                     onClick={() => { stopSpeaking(); setSpeakingId(null); setLiveOpen(true); }}
                     title="محادثة صوتية مباشرة"
-                    className="tool-capsule h-10 w-10 shrink-0 bg-[#059669] text-white shadow-[0_0_20px_rgba(37,99,235,0.65)] transition-all hover:bg-[#3B82F6]"
+                    className="tool-capsule h-10 w-10 shrink-0 bg-[#059669] text-white shadow-[0_0_20px_rgba(16,185,129,0.65)] transition-all hover:bg-[#059669]"
                   >
                     <Icon icon={PhoneCall} weight="fill" className="h-[22px] w-[22px]" />
                   </button>
@@ -6066,7 +6068,7 @@ export default function App() {
                       onClick={handleSend}
                       disabled={isLoading || attachmentBusy || (!input.trim() && !attachment)}
                       title="إرسال"
-                      className="tool-capsule h-11 w-11 shrink-0 bg-gradient-to-br from-[#059669] to-[#3B82F6] text-white shadow-[0_0_22px_rgba(37,99,235,0.65)] transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-30"
+                      className="tool-capsule h-11 w-11 shrink-0 bg-gradient-to-br from-[#059669] to-[#059669] text-white shadow-[0_0_22px_rgba(16,185,129,0.65)] transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-30"
                     >
                       <DuotoneSend className="h-[22px] w-[22px]" />
                     </button>
@@ -6087,7 +6089,7 @@ export default function App() {
             <p className="mt-1.5 text-sm leading-relaxed text-[var(--text-muted)]">هل أنت متأكد أنك تريد تسجيل الخروج؟</p>
             <div className="mt-5 flex gap-2">
               <button onClick={() => setShowLogoutConfirm(false)} className="flex-1 rounded-full border border-[var(--border-color)] bg-[var(--bg-elev)] px-4 py-2.5 text-sm text-[var(--text-main)] transition-colors hover:bg-[var(--hover-tint)]">إلغاء</button>
-              <button onClick={handleSignOut} className="flex-1 rounded-full bg-gradient-to-l from-[#059669] to-[#4F46E5] px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-[#059669]/30 transition-all hover:brightness-110">تأكيد تسجيل الخروج</button>
+              <button onClick={handleSignOut} className="flex-1 rounded-full bg-gradient-to-l from-[#059669] to-[#064e3b] px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-[#059669]/30 transition-all hover:brightness-110">تأكيد تسجيل الخروج</button>
             </div>
           </div>
         </div>
@@ -6159,7 +6161,7 @@ export default function App() {
                       aria-pressed={active}
                       className={`flex flex-col items-center gap-1 rounded-xl border px-2 py-2.5 text-center transition-colors ${
                         active
-                          ? 'border-[#10B981]/60 bg-[#10B981]/10 text-[#0284C7] dark:text-[#34D399]'
+                          ? 'border-[#10B981]/60 bg-[#10B981]/10 text-[#34d399] dark:text-[#6ee7b7]'
                           : 'border-[var(--border-color)] bg-[var(--bg-elev)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
                       }`}
                     >
@@ -6193,7 +6195,7 @@ export default function App() {
                 className="mb-1 w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
               />
               <div className="flex gap-1">
-                <button onClick={savePinDraft} className="flex-1 rounded-lg bg-[#059669] py-1 text-xs text-white hover:bg-[#1D4ED8]">حفظ الرمز</button>
+                <button onClick={savePinDraft} className="flex-1 rounded-lg bg-[#059669] py-1 text-xs text-white hover:bg-[#064e3b]">حفظ الرمز</button>
                 {currentUser.settings.pinCode && (
                   <button
                     onClick={async () => {
@@ -6240,7 +6242,7 @@ export default function App() {
                   a.download = 'velox-backup.json';
                   a.click();
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600/20 px-3 py-1.5 text-xs text-blue-600 dark:text-blue-300 hover:bg-blue-600/30"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#34d399]/20 px-3 py-1.5 text-xs text-[#34d399] dark:text-[#6ee7b7] hover:bg-[#34d399]/30"
               >
                 <Icon icon={DownloadSimple} className="h-4.5 w-4.5" /> تصدير نسخة
               </button>
@@ -6250,7 +6252,7 @@ export default function App() {
               >
                 <Icon icon={Trash} className="h-4.5 w-4.5" /> حذف السجل
               </button>
-              <button onClick={() => setSettingsOpen(false)} className="mr-auto rounded-lg bg-[#059669] px-4 py-1.5 text-xs text-white hover:bg-[#1D4ED8]">تم</button>
+              <button onClick={() => setSettingsOpen(false)} className="mr-auto rounded-lg bg-[#059669] px-4 py-1.5 text-xs text-white hover:bg-[#064e3b]">تم</button>
             </div>
             <div className="border-t border-[var(--border-color)] pt-3">
               <label className="mb-1 block text-xs font-semibold text-[var(--text-strong)]">
@@ -6258,7 +6260,7 @@ export default function App() {
               </label>
               <p className="mb-2 text-[10px] text-[var(--text-muted)]">
                 {externalEmail
-                  ? <>البريد المرتبط: <span className="text-[#0284C7] dark:text-[#34D399]">{externalEmail}</span> {emailVerifiedAt && <span className="opacity-60">(موثّق)</span>}</>
+                  ? <>البريد المرتبط: <span className="text-[#34d399] dark:text-[#6ee7b7]">{externalEmail}</span> {emailVerifiedAt && <span className="opacity-60">(موثّق)</span>}</>
                   : 'لم تربط بريداً خارجياً بعد. الربط يتيح استعادة كلمة المرور وحذف الحساب بدون تسجيل الدخول.'}
                 {pendingEmail && <span className="block text-amber-500">بانتظار التوثيق: {pendingEmail}</span>}
               </p>
@@ -6304,7 +6306,7 @@ export default function App() {
                   } catch { setEmailLinkMsg('تعذّر الاتصال بالخادم.'); setEmailLinkOk(false); }
                   setEmailLinkBusy(false);
                 }}
-                className="w-full rounded-lg bg-[#059669] py-1.5 text-xs text-white hover:bg-[#1D4ED8] disabled:opacity-50"
+                className="w-full rounded-lg bg-[#059669] py-1.5 text-xs text-white hover:bg-[#064e3b] disabled:opacity-50"
               >
                 {emailLinkBusy ? 'جارٍ الإرسال...' : externalEmail ? 'تغيير البريد' : 'ربط البريد'}
               </button>
@@ -6384,7 +6386,7 @@ export default function App() {
                   <Icon icon={Lock} className="h-3.5 w-3.5 text-[#10B981]" /> حفظ محلي وسحابي — وحذف بيدك
                 </p>
                 <p className="text-[var(--text-muted)]">
-                  تُحفظ محادثاتك محلياً في قبو مشفّر على جهازك، وتُزامَن سحابياً (بدون الصور الكبيرة) للوصول إليها من أجهزتك الأخرى. يمكنك حذف السجل محلياً من الإعدادات، أو حذف حسابك وكل بياناته المرتبطة نهائياً من «حذف الحساب نهائياً» هنا أو من صفحة حذف الحساب العامة. السياسة الكاملة: ‏<a href="/privacy" className="text-[#0284C7] underline dark:text-[#34D399]">‏/privacy</a>‏.
+                  تُحفظ محادثاتك محلياً في قبو مشفّر على جهازك، وتُزامَن سحابياً (بدون الصور الكبيرة) للوصول إليها من أجهزتك الأخرى. يمكنك حذف السجل محلياً من الإعدادات، أو حذف حسابك وكل بياناته المرتبطة نهائياً من «حذف الحساب نهائياً» هنا أو من صفحة حذف الحساب العامة. السياسة الكاملة: ‏<a href="/privacy" className="text-[#34d399] underline dark:text-[#6ee7b7]">‏/privacy</a>‏.
                 </p>
               </div>
             </div>
@@ -6392,7 +6394,7 @@ export default function App() {
               تُحفظ محادثاتك محلياً مشفّرة، وتُزامَن نصوصها سحابياً لراحتك، ويمكنك حذف سجلها أو حسابك بالكامل في أي وقت من هذا القسم. باستخدامك التطبيق فإنك توافق على هذه السياسة.
             </p>
             <div className="flex justify-end border-t border-[var(--border-color)] pt-2">
-              <button onClick={() => setPrivacyOpen(false)} className="rounded-lg bg-[#059669] px-4 py-1.5 text-xs text-white hover:bg-[#1D4ED8]">فهمت</button>
+              <button onClick={() => setPrivacyOpen(false)} className="rounded-lg bg-[#059669] px-4 py-1.5 text-xs text-white hover:bg-[#064e3b]">فهمت</button>
             </div>
           </div>
         </div>

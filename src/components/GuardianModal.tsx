@@ -15,7 +15,7 @@ interface GuardianModalProps {
 const SEVERITY_STYLE: Record<GuardianIncident['severity'], { color: string; icon: VeloxIconType; label: string }> = {
   critical: { color: 'text-red-500 dark:text-red-300', icon: 'shieldAlert', label: 'حرج' },
   warning: { color: 'text-amber-500 dark:text-amber-300', icon: 'shieldAlert', label: 'تحذير' },
-  low: { color: 'text-sky-500 dark:text-sky-300', icon: 'activity', label: 'منخفض' },
+  low: { color: 'text-[#34d399] dark:text-[#6ee7b7]', icon: 'activity', label: 'منخفض' },
 };
 
 const STATUS_LABEL: Record<GuardianHealth['status'], string> = {
@@ -159,7 +159,7 @@ export function GuardianModal({ authAccessToken, onClose, reduceMotion }: Guardi
             <button
               disabled={busy}
               onClick={() => void runAction('health-check-all')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#059669] px-3 py-1.5 text-xs text-white hover:bg-[#1D4ED8] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#059669] px-3 py-1.5 text-xs text-white hover:bg-[#064e3b] disabled:opacity-50"
             >
               <Icon icon="activity" className="h-3.5 w-3.5" /> فحص صحة شامل
             </button>
@@ -227,7 +227,7 @@ export function GuardianModal({ authAccessToken, onClose, reduceMotion }: Guardi
                 return (
                   <li key={incident.id} className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] px-2 py-1.5">
                     <div className="flex items-center gap-1.5">
-                      <span className={`h-1.5 w-1.5 rounded-full ${incident.severity === 'critical' ? 'bg-red-500' : incident.severity === 'warning' ? 'bg-amber-500' : 'bg-sky-500'}`} />
+                      <span className={`h-1.5 w-1.5 rounded-full ${incident.severity === 'critical' ? 'bg-red-500' : incident.severity === 'warning' ? 'bg-amber-500' : 'bg-[#34d399]'}`} />
                       <span className={`text-[10px] font-semibold ${style.color}`}>{style.label}</span>
                       <span className="flex-1 truncate text-[10px] text-[var(--text-muted)]">{incident.scope}</span>
                       <span className="text-[9px] text-[var(--text-muted)]">
@@ -244,7 +244,7 @@ export function GuardianModal({ authAccessToken, onClose, reduceMotion }: Guardi
         </div>
 
         <div className="flex justify-end border-t border-[var(--border-color)] px-4 py-2">
-          <button onClick={onClose} className="rounded-lg bg-[#059669] px-4 py-1.5 text-xs text-white hover:bg-[#1D4ED8]">
+          <button onClick={onClose} className="rounded-lg bg-[#059669] px-4 py-1.5 text-xs text-white hover:bg-[#064e3b]">
             تم
           </button>
         </div>
