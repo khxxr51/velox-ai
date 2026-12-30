@@ -14,6 +14,7 @@ export const VeloxIcons = {
   Translate: 'translate', Trash: 'trash', User: 'user', UserCircle: 'userCircle',
   Speaker: 'speaker', Gear: 'gear', Send: 'send', Envelope: 'envelope', Menu: 'menu',
   Flag: 'flag', X: 'x', CloseCircle: 'closeCircle',
+  Brain: 'brain', Network: 'network', Eye: 'eye', Star: 'star',
 } as const;
 
 export type VeloxIconType = (typeof VeloxIcons)[keyof typeof VeloxIcons];
@@ -90,6 +91,10 @@ const PATHS: Record<VeloxIconType, ReactNode> = {
   flag: <><path d="M5 21V4" stroke={GLASS_ACCENT} strokeWidth="2.2" strokeLinecap="round" fill="none" /><path d="M5 4h13l-2.5 4L18 12H5" fill={GLASS_TINT} stroke="none" /></>,
   x: <path d="m5 5 14 14M19 5 5 19" stroke={GLASS_TINT} strokeWidth="2.8" strokeLinecap="round" fill="none" />,
   closeCircle: <><circle cx="12" cy="12" r="9" fill="none" stroke={GLASS_TINT} strokeWidth="2.2" strokeLinecap="round" /><path d="m9 9 6 6M15 9l-6 6" stroke={GLASS_ACCENT} strokeWidth="2.4" strokeLinecap="round" fill="none" /></>,
+  brain: <><path d="M12 3c-2.5 0-4.5 1.5-5 3.5-.8.2-1.5.7-2 1.3-1 .9-1.3 2.3-.9 3.5.2.5.1 1.1-.2 1.5-.4.4-1 .5-1.5.2-.6-.4-.9-1.1-.9-1.8v-.5c-.7.3-1.2.8-1.5 1.4-1 1.6-.6 3.7.7 5 .7.6 1.6.9 2.5.8.4 1.3 1.4 2.3 2.7 2.7.2 1 .9 1.7 1.8 2.1.8.3 1.7.3 2.5 0 .9-.4 1.6-1.1 1.8-2.1 1.3-.4 2.3-1.4 2.7-2.7.9.1 1.8-.2 2.5-.8 1.3-1.3 1.7-3.4.7-5-.3-.6-.8-1.1-1.5-1.4v.5c0 .7-.3 1.4-.9 1.8-.5.3-1.1.2-1.5-.2-.3-.4-.4-1-.2-1.5.4-1.2.1-2.6-.9-3.5-.5-.6-1.2-1.1-2-1.3-.5-2-2.5-3.5-5-3.5Z" fill="none" stroke={GLASS_TINT} strokeWidth="2.2" strokeLinejoin="round" /><circle cx="8.5" cy="9.5" r="1.1" fill={GLASS_ACCENT} stroke="none" /><circle cx="15.5" cy="9.5" r="1.1" fill={GLASS_ACCENT} stroke="none" /><path d="M9 17c.6-1 2-1.5 3-1.5s2.4.5 3 1.5" stroke={GLASS_ACCENT} strokeWidth="2.2" strokeLinecap="round" fill="none" /></>,
+  network: <><circle cx="6" cy="6" r="2" fill={GLASS_ACCENT} stroke="none" /><circle cx="18" cy="6" r="2" fill={GLASS_ACCENT} stroke="none" /><circle cx="12" cy="18" r="2" fill={GLASS_ACCENT} stroke="none" /><path d="m8 7 4 4M16 7l-4 4M8 17l4-4M16 17l-4-4" stroke={GLASS_TINT} strokeWidth="2.2" strokeLinecap="round" fill="none" /></>,
+  eye: <><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" fill="none" stroke={GLASS_TINT} strokeWidth="2.2" strokeLinejoin="round" /><circle cx="12" cy="12" r="3.5" fill={GLASS_ACCENT} stroke="none" /></>,
+  star: <path d="M12 2l3.2 6.5L22 9.5l-5 5 1.2 6.8L12 18l-6.2 3.8L7 14.5l-5-5 6.8-1Z" fill={GLASS_ACCENT} stroke="none" />,
 };
 
 export function VeloxIcon({ icon, className }: { icon: VeloxIconType; className?: string }) {

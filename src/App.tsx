@@ -5224,23 +5224,29 @@ export default function App() {
 
   if (!vaultReady) {
     return (
-      <div dir="rtl" className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[var(--bg-main)] p-4 text-[var(--text-main)]">
-        <VeloxLogo size={44} />
-        <p className="text-xs text-[var(--text-muted)]">جارٍ فك تشفير البيانات المحلية...</p>
+      <div dir="rtl" className="crystal-bg flex min-h-screen flex-col items-center justify-center gap-3 p-4 text-[var(--text-main)]">
+        <div className="flex h-12 w-12 items-center justify-center">
+          <VeloxLogo size={44} />
+        </div>
+        <p className="text-xs text-[var(--text-muted)]">جارٍ فك تشفير البيانات LOCAL...</p>
       </div>
     );
   }
 
   if (vaultLocked) {
     return (
-      <div dir="rtl" className="flex min-h-screen items-center justify-center bg-[var(--bg-main)] p-4 text-[var(--text-main)]">
-        <div className="w-full max-w-sm space-y-4 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-6 text-center">
-          <div className="flex justify-center"><VeloxLogo size={44} /></div>
-          <h2 className="inline-flex items-center justify-center gap-1.5 text-lg font-bold text-[var(--text-strong)]">
-            <Icon icon={Lock} className="h-4 w-4" /> القفل المحلي
+      <div dir="rtl" className="crystal-bg relative flex min-h-screen items-center justify-center p-4 text-[var(--text-main)]">
+        <div className="auth-card w-full max-w-sm p-6 text-center">
+          <div className="flex justify-center">
+            <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-[#34d399]/40 bg-[#34d399]/15">
+              <VeloxLogo size={40} />
+            </div>
+          </div>
+          <h2 className="mt-4 inline-flex items-center justify-center gap-1.5 text-lg font-bold text-[var(--text-strong)]">
+            <Icon icon={Lock} className="h-4 w-4" /> القflarebbe محلي
           </h2>
-          <p className="text-[11px] text-[var(--text-muted)]">
-            محادثاتك ورموز جلستك مشفّرة بـ AES-GCM 256. أدخل رمز PIN لفك القفل.
+          <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+            مhydrاتك ورموز جلستك مشفّرة بـ AES-GCM 256. أ entered رمز PIN لفك القفل.
           </p>
           <input
             type="password"
@@ -5249,18 +5255,18 @@ export default function App() {
             value={pinInput}
             onChange={(e) => setPinInput(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && void handleVaultUnlock()}
-            className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-4 py-2 text-center text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-[#10B981]/50"
+            className="mt-3 w-full rounded-xl border border-[#34d399]/30 bg-black/30 px-4 py-2 text-center text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-[#34d399]/50"
           />
-          {vaultError && <p className="text-xs text-red-500 dark:text-red-400">{vaultError}</p>}
+          {vaultError && <p className="mt-2 text-xs text-red-500 dark:text-red-400">{vaultError}</p>}
           {pinLockRemaining > 0 && (
-            <p className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
-              <Icon icon={Lock} className="h-4.5 w-4.5" /> الإدخال مقفل — انتظر {pinLockRemaining} ثانية.
+            <p className="mt-2 inline-flex items-center gap-1 text-xs text-amber-400">
+              <Icon icon={Lock} className="h-4.5 w-4.5" /> الإدخل مقفل — انتظار {pinLockRemaining} ثانية.
             </p>
           )}
           <button
             onClick={() => void handleVaultUnlock()}
             disabled={pinLockRemaining > 0 || vaultBusy}
-            className="w-full rounded-xl bg-[#059669] py-2 text-sm text-white hover:bg-[#064e3b] disabled:opacity-50"
+            className="mt-3 w-full rounded-xl bg-[#059669] py-2 text-sm text-white hover:bg-[#064e3b] disabled:opacity-50"
           >
             {vaultBusy ? 'جارٍ التحقق...' : 'فك القفل'}
           </button>
@@ -5356,7 +5362,7 @@ export default function App() {
             </form>
             <div className="my-4 flex items-center gap-3 text-[11px] text-[var(--text-dim)]" aria-hidden="true">
               <span className="h-px flex-1 bg-white/10" />
-              <span>أو</span>
+              <span>أو المتابعة عبر</span>
               <span className="h-px flex-1 bg-white/10" />
             </div>
             <button
@@ -5376,12 +5382,12 @@ export default function App() {
               </div>
             )}
             <button onClick={() => { setAuthMode(authMode === "login" ? "register" : "login"); setAuthError(""); }} className="mt-3 w-full text-center text-xs text-emerald-400 hover:text-emerald-300">
-              {authMode === "login" ? "ليس opposed حساب؟ إنشاء حساب جديد" : "العوده لتسجيل الدخول"}
+              {authMode === "login" ? "ليس حساب؟ إنشاء حساب جديد" : "العوده لتسجيل الدخول"}
             </button>
           </div>
         </div>
       </div>
-    
+
     );
   }
 
@@ -5390,7 +5396,7 @@ export default function App() {
       <div dir="rtl" className="crystal-bg relative flex min-h-screen items-center justify-center p-4 text-[var(--text-main)]">
         <div className="auth-card w-full max-w-sm p-6 text-center">
           <div className="flex justify-center"><VeloxLogo size={44} /></div>
-          <h2 className="mt-3 inline-flex items-center justify-center gap-1.5 text-lg font-bold text-[var(--text-strong)]"><Icon icon={Lock} className="h-4 w-4" /> أدخل رمز PIN</h2>
+          <h2 className="mt-3 inline-flex items-center justify-center gap-1.5 text-lg font-bold text-[var(--text-strong)]"><Icon icon={Lock} className="h-4 w-4" /> أ entered رمز PIN</h2>
           <input
             type="password"
             maxLength={6}
