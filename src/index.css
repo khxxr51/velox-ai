@@ -207,6 +207,36 @@
   .plasma-orb, .plasma-orb::before, .plasma-orb::after, .velox-robot-float { animation: none !important; }
 }
 
+/* Crystal glass frame — dark emerald glass with neon-lit rounded edges */
+.crystal-frame {
+  background: linear-gradient(160deg, rgba(7, 26, 21, 0.82), rgba(4, 17, 14, 0.88) 55%, rgba(2, 12, 10, 0.92));
+  border: 1px solid rgba(110, 231, 199, 0.4);
+  border-radius: 28px;
+  box-shadow:
+    0 0 0 1px rgba(16, 185, 129, 0.18) inset,
+    0 0 30px rgba(16, 185, 129, 0.2),
+    0 18px 50px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(22px) saturate(1.4);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+}
+.crystal-frame-sm {
+  border-radius: 22px;
+}
+.crystal-field {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(110, 231, 199, 0.25);
+  border-radius: 16px;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+.crystal-field:focus-within {
+  border-color: rgba(52, 211, 153, 0.7);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.28), 0 0 22px rgba(16, 185, 129, 0.25);
+  background: rgba(255, 255, 255, 0.07);
+}
+.crystal-field input { background: transparent; color: var(--text-main); font-size: 15px; width: 100%; outline: none; }
+.crystal-field input::placeholder { color: var(--text-dim); }
+
 /* Auth sheet + emerald orb (refs 1x) */
 .auth-sheet {
   background: linear-gradient(180deg, #0c2a20 0%, #08231b 45%, #04170f 100%);
@@ -292,6 +322,19 @@
   transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
 .bento-card:active { transform: scale(0.98); }
+
+/* Crystal glass card — emerald-glowing glass for hero quick-cards */
+.crystal-card {
+  background: linear-gradient(160deg, rgba(52, 211, 153, 0.18), rgba(16, 185, 129, 0.08) 55%, rgba(2, 20, 15, 0.55));
+  border: 1px solid rgba(110, 231, 199, 0.5);
+  box-shadow:
+    0 0 0 1px rgba(16, 185, 129, 0.25) inset,
+    0 0 24px rgba(52, 211, 153, 0.45),
+    0 14px 40px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+}
 .bento-icon-box {
   width: 36px;
   height: 36px;
