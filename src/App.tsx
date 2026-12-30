@@ -5271,14 +5271,14 @@ export default function App() {
 
   if (!currentUser) {
     return (
-      <div dir="rtl" style={{ background: '#02120e' }} className="relative flex min-h-dvh flex-col items-center justify-center overflow-hidden px-4 py-8 text-[var(--text-main)]">
+      <div dir="rtl" className="crystal-bg relative flex min-h-dvh flex-col items-center justify-center overflow-hidden px-4 py-8 text-[var(--text-main)]">
         <div aria-hidden="true" className="pointer-events-none absolute inset-0">
           <div className="absolute -start-20 top-1/4 h-[520px] w-[520px] rounded-full bg-emerald-500/20 blur-[120px]" />
           <div className="absolute end-0 bottom-1/4 h-[420px] w-[420px] rounded-full bg-emerald-700/25 blur-[110px]" />
           <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(16,185,129,0.10),transparent_70%)]" />
         </div>
         <div className="relative z-10 w-full max-w-md">
-          <div className="crystal-frame mb-5 flex flex-col items-center gap-3 rounded-3xl px-6 py-5 text-center">
+          <div className="auth-card mb-5 flex flex-col items-center gap-3 rounded-3xl px-6 py-5 text-center">
             <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-500/15 ring-1 ring-emerald-400/40 shadow-[0_0_30px_rgba(16,185,129,0.45)]">
               <VeloxLogo size={40} />
             </div>
@@ -5287,23 +5287,25 @@ export default function App() {
               <p className="mt-0.5 text-xs leading-relaxed text-[var(--text-muted)]">مرحباً بك في عالم الذكاء الاصطناعي المتكامل</p>
             </div>
           </div>
-          <div className="crystal-frame rounded-3xl p-5">
-            <div className="mb-4 flex rounded-xl bg-black/30 p-1 ring-1 ring-white/10">
+          <div className="auth-card rounded-3xl p-5">
+            <div className="auth-tabs mb-4">
               <button
                 onClick={() => { setAuthMode("login"); setAuthError(""); }}
-                className={`flex-1 rounded-lg py-2 text-sm font-semibold transition-all ${authMode === "login" ? "bg-gradient-to-l from-[#059669] to-[#10b981] text-white shadow-[0_0_18px_rgba(16,185,129,0.4)]" : "text-[var(--text-muted)] hover:bg-white/[0.05]"}`}
+                aria-pressed={authMode === "login"}
+                className="auth-tab"
               >
                 تسجيل الدخول
               </button>
               <button
                 onClick={() => { setAuthMode("register"); setAuthError(""); }}
-                className={`flex-1 rounded-lg py-2 text-sm font-semibold transition-all ${authMode === "register" ? "bg-gradient-to-l from-[#059669] to-[#10b981] text-white shadow-[0_0_18px_rgba(16,185,129,0.4)]" : "text-[var(--text-muted)] hover:bg-white/[0.05]"}`}
+                aria-pressed={authMode === "register"}
+                className="auth-tab"
               >
                 إنشاء حساب
               </button>
             </div>
             <form onSubmit={handleAuth} className="space-y-3">
-              <label className="crystal-field flex items-center gap-2.5 px-4 py-3">
+              <label className="auth-field">
                 <Icon icon={Envelope} className="h-5 w-5 shrink-0 text-emerald-400/80" />
                 <input
                   type="text"
@@ -5313,13 +5315,13 @@ export default function App() {
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
-                  className="w-full bg-transparent text-[15px] text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none"
+                  className="w-full text-[15px] text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none"
                 />
                 <button type="button" onClick={() => setShowPassword((v) => !v)} title={showPassword ? "إخفاء كلمة المرور" : "إظهر كلمة المرور"} className="shrink-0 text-[var(--text-dim)] transition-colors hover:text-[var(--text-main)]">
                   <span className={showPassword ? "opacity-50" : ""}><Icon icon={Lock} className="h-5 w-5" /></span>
                 </button>
               </label>
-              <label className="crystal-field flex items-center gap-2.5 px-4 py-3">
+              <label className="auth-field">
                 <Icon icon={Lock} className="h-5 w-5 shrink-0 text-emerald-400/80" />
                 <input
                   type={showPassword ? "text" : "password"}
@@ -5329,7 +5331,7 @@ export default function App() {
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
-                  className="w-full bg-transparent text-[15px] text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none"
+                  className="w-full text-[15px] text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none"
                 />
                 <span className="shrink-0">
                   {passInput.length > 0 && <Icon icon={Check} className="h-5 w-5 text-emerald-400" />}
@@ -5347,7 +5349,7 @@ export default function App() {
               <button
                 type="submit"
                 disabled={loginLockRemaining > 0 || authBusy}
-                className="w-full rounded-2xl bg-gradient-to-l from-[#059669] to-[#10b981] py-3 text-sm font-semibold text-white shadow-[0_0_24px_rgba(16,185,129,0.5)] transition-all duration-200 hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                className="btn-emerald w-full rounded-2xl py-3 text-sm"
               >
                 {authBusy ? "جارٍ التحقق..." : authMode === "login" ? "تسجيل الدخول" : "brands حساب جديد"}
               </button>
@@ -5361,7 +5363,7 @@ export default function App() {
               type="button"
               onClick={() => void handleGoogleSignIn()}
               disabled={googleBusy || authBusy}
-              className="flex w-full items-center justify-center gap-2.5 rounded-xl border border-white/15 bg-white/[0.05] py-2.5 text-sm font-medium text-[var(--text-main)] transition-all hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-50"
+              className="google-pill rounded-xl py-2.5 text-sm"
             >
               <GoogleIcon size={22} />
               <span>المتابعة باستخدام Google</span>
@@ -5385,27 +5387,27 @@ export default function App() {
 
   if (currentUser.settings.pinCode && !isUnlocked) {
     return (
-      <div dir="rtl" className="flex min-h-screen items-center justify-center bg-[var(--bg-main)] p-4 text-[var(--text-main)]">
-        <div className="w-full max-w-sm space-y-4 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-6 text-center">
+      <div dir="rtl" className="crystal-bg relative flex min-h-screen items-center justify-center p-4 text-[var(--text-main)]">
+        <div className="auth-card w-full max-w-sm p-6 text-center">
           <div className="flex justify-center"><VeloxLogo size={44} /></div>
-          <h2 className="inline-flex items-center justify-center gap-1.5 text-lg font-bold text-[var(--text-strong)]"><Icon icon={Lock} className="h-4 w-4" /> أدخل رمز PIN</h2>
+          <h2 className="mt-3 inline-flex items-center justify-center gap-1.5 text-lg font-bold text-[var(--text-strong)]"><Icon icon={Lock} className="h-4 w-4" /> أدخل رمز PIN</h2>
           <input
             type="password"
             maxLength={6}
             inputMode="numeric"
             value={pinInput}
             onChange={(e) => setPinInput(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && handlePinSubmit()}
-            className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-4 py-2 text-center text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-[#10B981]/50"
+            onKeyDown={(e) => e.key === "Enter" && handlePinSubmit()}
+            className="mt-4 w-full rounded-xl border border-emerald-400/30 bg-black/30 px-4 py-2 text-center text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-emerald-400/50"
           />
           {pinLockRemaining > 0 && (
-            <p className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
-              <Icon icon={Lock} className="h-4.5 w-4.5" /> الإدخال مقفل — انتظر {pinLockRemaining} ثانية.
+            <p className="mt-2 inline-flex items-center gap-1 text-xs text-amber-400">
+              <Icon icon={Lock} className="h-4.5 w-4.5" /> الإدخل مقفل — انتظار {pinLockRemaining} ثانية.
             </p>
           )}
-          <div className="flex gap-2">
-            <button onClick={handlePinSubmit} disabled={pinLockRemaining > 0} className="flex-1 rounded-xl bg-[#059669] py-2 text-sm text-white hover:bg-[#064e3b] disabled:opacity-50">فتح</button>
-            <button onClick={() => { setShowLogoutConfirm(true); setSidebarOpen(false); }} className="rounded-xl bg-[var(--bg-elev)] px-4 py-2 text-xs text-[var(--text-soft)] hover:bg-[var(--bg-hover)]">خروج</button>
+          <div className="mt-4 flex gap-2">
+            <button onClick={handlePinSubmit} disabled={pinLockRemaining > 0} className="btn-emerald flex-1 rounded-xl py-2 text-sm">فتح</button>
+            <button onClick={() => { setShowLogoutConfirm(true); setSidebarOpen(false); }} className="rounded-xl bg-white/[0.05] px-4 py-2 text-xs text-[var(--text-soft)] hover:bg-white/[0.08]">خروج</button>
           </div>
         </div>
       </div>
@@ -5465,9 +5467,9 @@ export default function App() {
   );
 
   return (
-    <div dir="rtl" style={{ background: '#02120e' }} className="flex h-dvh overflow-hidden pt-[env(safe-area-inset-top,0px)] text-[var(--text-main)]">
+    <div dir="rtl" className="crystal-bg flex h-dvh overflow-hidden pt-[env(safe-area-inset-top,0px)] text-[var(--text-main)]">
       {sidebarOpen && <div className="fixed inset-0 z-30 bg-black/60 backdrop-blur-sm" onClick={() => setSidebarOpen(false)} />}
-      <aside className={`fixed inset-y-0 right-0 z-40 flex w-[285px] max-w-[88vw] flex-col border-s border-white/10 shadow-2xl shadow-black/60 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xl transition-transform duration-300 ease-out ${sidebarOpen ? 'translate-x-0' : 'translate-x-full'}`} style={{ background: 'linear-gradient(180deg,#0D1120,#070A13)' }}>
+      <aside className={`sidebar-panel fixed inset-y-0 right-0 z-40 flex w-[285px] max-w-[88vw] flex-col pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] transition-transform duration-300 ease-out ${sidebarOpen ? 'translate-x-0' : 'translate-x-full'}`}>
         <div className="flex items-center gap-2 px-4 pb-1 pt-4">
           <VeloxLogo size={30} />
           <span className="font-display text-[15px] font-semibold text-[var(--text-strong)]">Velox AI</span>
@@ -5476,7 +5478,7 @@ export default function App() {
         <div className="space-y-2 p-3">
           <button
             onClick={startNewChat}
-            className="flex w-full items-center justify-between rounded-2xl border border-[#10B981]/30 bg-gradient-to-l from-[#059669]/25 to-[#064e3b]/10 px-3.5 py-3 text-sm font-semibold text-[var(--text-main)] shadow-[0_0_18px_rgba(16,185,129,0.25)] transition-all duration-200 hover:shadow-[0_0_24px_rgba(16,185,129,0.35)]"
+            className="sidebar-new-chat flex w-full items-center justify-between rounded-2xl px-3.5 py-3 text-sm"
           >
             <span>محادثة جديدة</span>
             <DuotoneNewChat className="h-6 w-6 text-[#34D399]" />
@@ -5633,19 +5635,19 @@ export default function App() {
                 </div>
                 <h2 className="welcome-title font-display text-[26px] font-bold leading-tight text-[var(--text-strong)]">مرحباً، أنا Velox AI</h2>
                 <p className="max-w-sm text-sm leading-relaxed text-[var(--text-muted)]">مساعدك الذكي المتكامل للمحادثة والإبداع</p>
-                <div className="mt-2 grid w-full max-w-md grid-cols-2 gap-2.5">
+                <div className="welcome-grid mt-2">
                   {[
-                    { icon: DuotoneImage, label: 'نشا صورة', hint: 'صف أي مشهد وسيُرسم فوراً بأسلام احترافي', cls: 'crystal-card border-emerald-300/50 bg-gradient-to-b from-emerald-400/15 to-emerald-600/10 text-[#34d399]', iconCls: 'bg-emerald-500/20 text-[#34d399]', prompt: 'نشا صورة لً ' },
-                    { icon: Lightbulb, label: 'اشركة', hint: 'تبسيط أي موضوع معقد', cls: 'crystal-card border-emerald-300/50 bg-gradient-to-b from-emerald-400/15 to-emerald-600/10 text-[#34d399]', iconCls: 'bg-emerald-500/20 text-[#34d399]', prompt: 'اشر لي ببساطة: ' },
-                    { icon: Translate, label: 'ترجم ولخص', hint: ' مستندات بأي لغة', cls: 'crystal-card border-emerald-300/50 bg-gradient-to-b from-emerald-400/15 to-emerald-600/10 text-[#34d399]', iconCls: 'bg-emerald-500/20 text-[#34d399]', prompt: 'لخمص وترجم لي هذا النص: ' },
-                    { icon: Sparkle, label: 'المساعال الذكي', hint: 'إجابات و firepower دقيق', cls: 'crystal-card border-emerald-300/50 bg-gradient-to-b from-emerald-400/15 to-emerald-600/10 text-[#34d399]', iconCls: 'bg-emerald-500/20 text-[#34d399]', prompt: '' },
+                    { icon: DuotoneImage, label: 'نشا صورة', hint: 'صف أي مشهد وسأرسمه فوراً', cls: 'crystal-card border-emerald-300/50 bg-gradient-to-b from-emerald-400/15 to-emerald-600/10 text-[#34d399]', iconCls: 'bg-emerald-500/20 text-[#34d399]', prompt: 'نشا صورة لً ' },
+                    { icon: Lightbulb, label: 'اشرح فكرة', hint: 'تبسيط أي موضوع معقد', cls: 'crystal-card border-emerald-300/50 bg-gradient-to-b from-emerald-400/15 to-emerald-600/10 text-[#34d399]', iconCls: 'bg-emerald-500/20 text-[#34d399]', prompt: 'اشر لي ببساطة: ' },
+                    { icon: Translate, label: 'ترجم ولخّص', hint: 'نصوص ومستندات بأي لغة', cls: 'crystal-card border-emerald-300/50 bg-gradient-to-b from-emerald-400/15 to-emerald-600/10 text-[#34d399]', iconCls: 'bg-emerald-500/20 text-[#34d399]', prompt: 'لخمص وترجم لي هذا النص: ' },
+                    { icon: Sparkle, label: 'المساعد العام الذكي', hint: 'إجابات و solutions فورية دقيقة', cls: 'crystal-card border-emerald-300/50 bg-gradient-to-b from-emerald-400/15 to-emerald-600/10 text-[#34d399]', iconCls: 'bg-emerald-500/20 text-[#34d399]', prompt: '' },
                   ].map((c) => (
                     <button
                       key={c.label}
                       onClick={() => setInput(c.prompt)}
-                      className={`welcome-card crystal-card relative flex flex-col items-start gap-1.5 px-4 py-3.5 text-right ${c.cls} shadow-[0_0_22px_rgba(52,211,153,0.35)] transition-all hover:shadow-[0_0_30px_rgba(52,211,153,0.55)] hover:brightness-110`}
+                      className={`welcome-card relative flex flex-col items-start gap-1.5 px-4 py-3.5 text-right`}
                     >
-                      <span className={`bento-icon-box ${c.iconCls ?? 'bg-emerald-500/20 text-[#34d399]'}`}><Icon icon={c.icon} className="h-5 w-5" /></span>
+                      <span className="welcome-card-icon"><VeloxIcon icon={c.icon as VeloxIconType} className="h-5 w-5" /></span>
                       <span className="bento-arrow absolute end-3 top-3 text-[#34d399]"><ArrowUpRightGlyph className="h-3.5 w-3.5" /></span>
                       <span className="text-sm font-semibold text-[var(--text-strong)]">{c.label}</span>
                       <span className="text-[11px] leading-snug text-[var(--text-muted)]">{c.hint}</span>
@@ -5919,7 +5921,7 @@ export default function App() {
                 ) : null}
               </div>
             )}
-            <div className="composer-glow composer-capsule flex flex-col px-3 pb-2.5 pt-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] gap-2">
+            <div className="composer-box flex flex-col px-3 pb-3 pt-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] gap-2">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -5962,7 +5964,7 @@ export default function App() {
                 placeholder={imageMode ? 'صف الصورة التي تريد إنشاءها...' : 'اكتب رسالتك لـ Velox AI...'}
                 className="max-h-48 min-h-[3.25rem] min-w-0 w-full resize-none bg-transparent px-1.5 py-2 text-[16px] leading-relaxed text-[var(--text-main)] placeholder:text-[var(--text-dim)] focus:outline-none"
               />
-              <div className="composer-footer-bar mt-1.5 flex flex-wrap items-center justify-between gap-1.5 px-1 pb-1">
+              <div className="composer-tools mt-1.5 flex flex-wrap items-center justify-between gap-1.5 px-1 pb-1">
                 <div className="flex items-center gap-1.5">
                   <button
                     onClick={() => setAttachMenuOpen((v) => !v)}
@@ -6101,12 +6103,12 @@ title="إرفاق file"
       {tasksOpen && <ScheduledTasksModal onClose={() => setTasksOpen(false)} />}
 
       {settingsOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+        <div className="modal-backdrop">
           <motion.div
             initial={reduceMotion ? false : { opacity: 0, y: 10, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             transition={{ duration: 0.22, ease: 'easeOut' }}
-            className="glass-card max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-[24px] p-5 text-sm text-[var(--text-main)]"
+            className="modal-card max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-[28px] p-5 text-sm text-[var(--text-main)]"
           >
             <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2">
               <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--text-strong)]">
@@ -6128,11 +6130,7 @@ title="إرفاق file"
                       type="button"
                       onClick={() => setThemeMode(theme.id)}
                       aria-pressed={active}
-                      className={`flex flex-col items-center gap-1 rounded-xl border px-2 py-2.5 text-center transition-colors ${
-                        active
-                          ? 'border-[#10B981]/60 bg-[#10B981]/10 text-[#34d399] dark:text-[#6ee7b7]'
-                          : 'border-[var(--border-color)] bg-[var(--bg-elev)] text-[var(--text-muted)] hover:bg-[var(--hover-tint)] hover:text-[var(--text-main)]'
-                      }`}
+                      className="theme-chip"
                     >
                       <Icon icon={ThemeIcon} className="h-4 w-4" />
                       <span className="text-[10px] font-medium leading-tight">{theme.label}</span>
@@ -6148,7 +6146,7 @@ title="إرفاق file"
                 rows={2}
                 value={currentUser.settings.customInstructions}
                 onChange={(e) => updateCurrentUser((u) => ({ ...u, settings: { ...u.settings, customInstructions: e.target.value } }))}
-                className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
+                className="w-full rounded-lg border border-emerald-400/30 bg-black/30 p-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-emerald-400/50"
               />
             </div>
             {/* قسم مفاتيح AI الخاصة مخفي مؤقتاً (المنطق في الخلفية يبقى فعّالاً) */}
@@ -6161,7 +6159,7 @@ title="إرفاق file"
                 value={pinDraft}
                 onChange={(e) => setPinDraft(e.target.value)}
                 placeholder={currentUser.settings.pinCode ? 'مضبوط ✓ — أدخل رقماً جديداً' : 'اختياري'}
-                className="mb-1 w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
+                className="mb-1 w-full rounded-lg border border-emerald-400/30 bg-black/30 p-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-emerald-400/50"
               />
               <div className="flex gap-1">
                 <button onClick={savePinDraft} className="flex-1 rounded-lg bg-[#059669] py-1 text-xs text-white hover:bg-[#064e3b]">حفظ الرمز</button>
@@ -6185,7 +6183,7 @@ title="إرفاق file"
             </div>
             <button
               onClick={() => setPrivacyOpen(true)}
-              className="flex w-full items-center gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] px-3 py-2.5 text-right text-xs text-[var(--text-main)] transition-colors hover:bg-[var(--hover-tint)]"
+              className="flex w-full items-center gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/10 px-3 py-2.5 text-right text-xs text-[var(--text-main)] transition-colors hover:bg-emerald-500/20"
             >
               <Icon icon={ShieldCheck} className="h-4 w-4 shrink-0 text-[#10B981]" />
               <span className="flex-1">
@@ -6195,7 +6193,7 @@ title="إرفاق file"
             </button>
             <button
               onClick={() => setGuardianOpen(true)}
-              className="flex w-full items-center gap-2 rounded-xl border border-[#10B981]/40 bg-[#10B981]/10 px-3 py-2.5 text-right text-xs text-[var(--text-main)] transition-colors hover:bg-[#10B981]/20"
+              className="flex w-full items-center gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/10 px-3 py-2.5 text-right text-xs text-[var(--text-main)] transition-colors hover:bg-emerald-500/20"
             >
               <Icon icon="shieldAlert" className="h-4 w-4 shrink-0 text-[#10B981]" />
               <span className="flex-1">
@@ -6203,7 +6201,7 @@ title="إرفاق file"
                 <span className="block text-[10px] text-[var(--text-muted)]">حالة النظام، سجل الأعطال، والإصلاح التلقائي</span>
               </span>
             </button>
-            <div className="flex gap-2 border-t border-[var(--border-color)] pt-2">
+            <div className="flex gap-2 border-t border-emerald-400/20 pt-2">
               <button
                 onClick={() => {
                   const a = document.createElement('a');
@@ -6211,7 +6209,7 @@ title="إرفاق file"
                   a.download = 'velox-backup.json';
                   a.click();
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#34d399]/20 px-3 py-1.5 text-xs text-[#34d399] dark:text-[#6ee7b7] hover:bg-[#34d399]/30"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/20 px-3 py-1.5 text-xs text-[#34d399] hover:bg-emerald-500/30"
               >
                 <Icon icon={DownloadSimple} className="h-4.5 w-4.5" /> تصدير نسخة
               </button>
@@ -6221,7 +6219,7 @@ title="إرفاق file"
               >
                 <Icon icon={Trash} className="h-4.5 w-4.5" /> حذف السجل
               </button>
-              <button onClick={() => setSettingsOpen(false)} className="mr-auto rounded-lg bg-[#059669] px-4 py-1.5 text-xs text-white hover:bg-[#064e3b]">تم</button>
+              <button onClick={() => setSettingsOpen(false)} className="mr-auto rounded-lg btn-emerald rounded-lg px-4 py-1.5 text-xs">تم</button>
             </div>
             <div className="border-t border-[var(--border-color)] pt-3">
               <label className="mb-1 block text-xs font-semibold text-[var(--text-strong)]">
@@ -6239,7 +6237,7 @@ title="إرفاق file"
                 onChange={(e) => setEmailLinkInput(e.target.value)}
                 placeholder="بريدك الخارجي (مثل: user@gmail.com)"
                 dir="ltr"
-                className="mb-1 w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
+                className="mb-1 w-full rounded-lg border border-emerald-400/30 bg-black/30 p-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-emerald-400/50"
               />
               <input
                 type="password"
@@ -6247,7 +6245,7 @@ title="إرفاق file"
                 onChange={(e) => setEmailLinkPassword(e.target.value)}
                 placeholder="كلمة المرور الحالية للتأكيد"
                 autoComplete="current-password"
-                className="mb-1 w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-elev)] p-2 text-xs text-[var(--text-main)] focus:outline-none"
+                className="mb-1 w-full rounded-lg border border-emerald-400/30 bg-black/30 p-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-emerald-400/50"
               />
               {emailLinkMsg && <p className={`mb-1 text-[10px] ${emailLinkOk ? 'text-[#10B981]' : 'text-red-500'}`}>{emailLinkMsg}</p>}
               <button
@@ -6275,7 +6273,7 @@ title="إرفاق file"
                   } catch { setEmailLinkMsg('تعذّر الاتصال بالخادم.'); setEmailLinkOk(false); }
                   setEmailLinkBusy(false);
                 }}
-                className="w-full rounded-lg bg-[#059669] py-1.5 text-xs text-white hover:bg-[#064e3b] disabled:opacity-50"
+                className="w-full rounded-lg btn-emerald py-1.5 text-xs disabled:opacity-50"
               >
                 {emailLinkBusy ? 'جارٍ الإرسال...' : externalEmail ? 'تغيير البريد' : 'ربط البريد'}
               </button>
@@ -6312,8 +6310,8 @@ title="إرفاق file"
       )}
 
       {privacyOpen && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4">
-          <div className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] p-5 text-sm text-[var(--text-main)]">
+        <div className="modal-backdrop">
+          <div className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-[28px] modal-card p-5 text-sm text-[var(--text-main)]">
             <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2">
               <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--text-strong)]">
                 <Icon icon={ShieldCheck} className="h-4 w-4 text-[#10B981]" /> سياسة الخصوصية والأمان
@@ -6326,7 +6324,7 @@ title="إرفاق file"
               خصوصيتك وأمان بياناتك هما أولويتنا القصوى في Velox AI. توضح هذه السياسة كيف نتعامل مع محادثاتك ومعلوماتك.
             </p>
             <div className="space-y-2.5 text-xs leading-relaxed">
-              <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-elev)] p-3">
+              <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 p-3">
                 <p className="mb-1 inline-flex items-center gap-1.5 font-semibold text-[var(--text-strong)]">
                   <Icon icon={Lock} className="h-3.5 w-3.5 text-[#10B981]" /> تشفير كامل أثناء النقل (HTTPS)
                 </p>
@@ -6363,7 +6361,7 @@ title="إرفاق file"
               تُحفظ محادثاتك محلياً مشفّرة، وتُزامَن نصوصها سحابياً لراحتك، ويمكنك حذف سجلها أو حسابك بالكامل في أي وقت من هذا القسم. باستخدامك التطبيق فإنك توافق على هذه السياسة.
             </p>
             <div className="flex justify-end border-t border-[var(--border-color)] pt-2">
-              <button onClick={() => setPrivacyOpen(false)} className="rounded-lg bg-[#059669] px-4 py-1.5 text-xs text-white hover:bg-[#064e3b]">فهمت</button>
+              <button onClick={() => setPrivacyOpen(false)} className="rounded-lg btn-emerald rounded-lg px-4 py-1.5 text-xs">فهمت</button>
             </div>
           </div>
         </div>

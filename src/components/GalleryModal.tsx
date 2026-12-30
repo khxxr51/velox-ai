@@ -68,13 +68,13 @@ export function GalleryModal({ images, onClose }: GalleryModalProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 md:p-6" onClick={onClose}>
+    <div className="modal-backdrop" onClick={onClose}>
       <div
-        className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-2xl border border-[var(--border-color)] bg-[var(--bg-panel)] shadow-2xl"
+        className="modal-card flex max-h-[88vh] w-full max-w-3xl flex-col rounded-[28px]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[var(--border-color)] px-4 py-3">
-          <h2 className="inline-flex items-center gap-2 text-base font-bold">
+        <div className="flex items-center justify-between border-b border-emerald-400/20 px-4 py-3">
+          <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--text-strong)]">
             <Icon icon="image" className="h-4 w-4 text-[#10B981]" />
             معرض صوري <span className="text-xs font-normal text-[var(--text-dim)]">({images.length})</span>
           </h2>
@@ -84,11 +84,11 @@ export function GalleryModal({ images, onClose }: GalleryModalProps) {
         </div>
         <div className="overflow-y-auto p-3 md:p-4">
           {images.length === 0 ? (
-            <p className="py-16 text-center text-sm text-[var(--text-dim)]">لم تولّد أي صورة بعد — فعّل وضع الصور واطلب صورة من محادثاتك.</p>
+            <p className="py-16 text-center text-sm text-[var(--text-dim)]">لم تولّد أي صورة بعد — فعّل وضع الصور واطلب صورة من م conversationsتك.</p>
           ) : (
             <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
               {images.map((img) => (
-                <div key={img.id} className="msg-bubble-dark overflow-hidden rounded-2xl">
+                <div key={img.id} className="overflow-hidden rounded-2xl border border-emerald-400/30 bg-emerald-500/10">
                   <img src={img.src} alt={img.prompt} loading="lazy" className="block h-36 w-full object-cover" />
                   <div className="space-y-1.5 p-2">
                     <p dir="ltr" title={img.prompt} className="line-clamp-2 text-[10px] leading-relaxed text-[var(--text-muted)]">{img.prompt}</p>
@@ -96,13 +96,13 @@ export function GalleryModal({ images, onClose }: GalleryModalProps) {
                     <div className="flex gap-1">
                       <button
                         onClick={() => void downloadImage(img.src, `velox-gallery-${img.id}`)}
-                        className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-[var(--inverse-bg)] py-1 text-[10px] font-semibold text-[var(--inverse-text)] transition-colors hover:opacity-90"
+                        className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-emerald-500/20 py-1 text-[10px] font-semibold text-[#34d399] transition-colors hover:bg-emerald-500/30"
                       >
                         <Icon icon="download" className="h-4 w-4" /> تحميل
                       </button>
                       <button
                         onClick={() => void handleCopy(img.prompt, img.id)}
-                        className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-[var(--bg-elev)] py-1 text-[10px] text-[var(--text-soft)] transition-colors hover:bg-[var(--bg-hover)]"
+                        className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-emerald-400/30 bg-black/30 py-1 text-[10px] text-[var(--text-soft)] transition-colors hover:bg-emerald-500/20"
                       >
                         {copiedId === img.id ? (
                           <>
