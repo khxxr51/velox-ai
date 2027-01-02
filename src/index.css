@@ -135,6 +135,7 @@
 ::-webkit-scrollbar-thumb:hover { background: rgba(52, 211, 153, 0.4); }
 
 .velox-glass-icon { vertical-align: middle; flex-shrink: 0; }
+.velox-glass-icon-3d { vertical-align: middle; flex-shrink: 0; display: block; }
 .velox-icon-active,
 .velox-icon-active .velox-glass-icon { color: #34d399; }
 

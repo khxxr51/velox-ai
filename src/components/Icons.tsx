@@ -33,3 +33,8 @@ export function DuotoneNewChat({ className }: { className?: string }) {
 export function DuotoneSettings({ className }: { className?: string }) {
   return <Icon icon="gear" className={className} />;
 }
+
+// Backwards-compatible alias used in App.tsx for the muted-bell glyph.
+export function BellSlash({ className }: { className?: string }) {
+  return <Icon icon="bellOff" className={className} />;
+}
